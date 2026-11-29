@@ -451,7 +451,7 @@ export const NuraHeader: React.FC<NuraHeaderProps> = ({
 
       {/* Collaboration Share Modal */}
       {showShareModal && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50">
           <div className="bg-[#24272b] border border-zinc-700 rounded-lg p-5 w-96 shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <div className="flex items-center space-x-2">

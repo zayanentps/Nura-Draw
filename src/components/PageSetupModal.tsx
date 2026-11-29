@@ -166,7 +166,7 @@ export const PageSetupModal: React.FC<PageSetupModalProps> = ({
   const bleedPreviewOffset = Math.max(2, Math.min(10, (bleedPx / Math.max(widthPx, heightPx)) * maxPreviewDim * 1.5));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 animate-in fade-in duration-150">
       <div
         className={`w-full max-w-3xl rounded-sm shadow-2xl border flex flex-col overflow-hidden max-h-[92vh] ${
           isDark

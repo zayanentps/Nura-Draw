@@ -16,7 +16,8 @@ import {
   IconShapeBackMinusFront,
   IconShapeBoundary,
 } from './NuraTopPanelIcons';
-import type { ShapeOperation } from '../utils/shapingEngine';
+import { canShapeSelection, type ShapeOperation } from '../utils/shapingEngine';
+import { canBreakApartText } from '../utils/textBreakApart';
 
 export interface NuraContextMenuProps {
   x: number;
@@ -28,8 +29,11 @@ export interface NuraContextMenuProps {
   // History & Clipboard status
   onUndo?: () => void;
   onRedo?: () => void;
+  onRepeat?: () => void;
   canUndo?: boolean;
   canRedo?: boolean;
+  canRepeat?: boolean;
+  repeatLabel?: string;
   canPaste?: boolean;
   // Core Clipboard & Edit actions
   onCut?: () => void;
@@ -83,8 +87,11 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
   onClose,
   onUndo,
   onRedo,
+  onRepeat,
   canUndo = false,
   canRedo = false,
+  canRepeat = false,
+  repeatLabel = 'Repeat',
   canPaste = false,
   onCut,
   onCopy,
@@ -131,6 +138,7 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
   const hasSelection = !!selectedObject;
   const isGroup = !!selectedObject && selectedObject.type === 'group';
   const isMultiSelect = !!selectedObject && selectedObject.type === 'activeselection';
+  const canShape = canShapeSelection(selectedObject);
   const isSymmetryGroup = !!(selectedObject && (selectedObject as any).isSymmetryGroup);
   const isPC =
     selectedObject &&
@@ -246,6 +254,23 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
           </button>
 
           <button
+            disabled={!canRepeat}
+            onClick={() => handleAction(onRepeat)}
+            className="w-full flex items-center justify-between px-2 py-1 text-left hover:bg-[#0078d7] hover:text-white disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-inherit group cursor-pointer transition-colors"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none">
+                  <path d="M12.5 5.5A4.8 4.8 0 1 0 12.8 9.8" stroke="#0078D4" strokeWidth="1.4" strokeLinecap="round" />
+                  <path d="M10.2 2.8L13.4 5.2L9.8 6.8V2.8Z" fill="#0078D4" />
+                </svg>
+              </span>
+              <span>{repeatLabel || 'Repeat'}</span>
+            </div>
+            <span className="font-mono text-[10px] text-zinc-500 group-hover:text-white pl-3">Ctrl+R</span>
+          </button>
+
+          <button
             disabled={!canPaste}
             onClick={() => handleAction(onPaste)}
             className="w-full flex items-center justify-between px-2 py-1 text-left hover:bg-[#0078d7] hover:text-white disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-inherit group cursor-pointer transition-colors"
@@ -323,7 +348,27 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
         </>
       ) : (
         <>
-          {/* Object Context Menu matching screenshot */}
+          {/* Object Context Menu */}
+          {/* 0. Repeat Last Command */}
+          <button
+            disabled={!canRepeat}
+            onClick={() => handleAction(onRepeat)}
+            className="w-full flex items-center justify-between px-2 py-1 text-left hover:bg-[#0078d7] hover:text-white disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-inherit group cursor-pointer transition-colors"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none">
+                  <path d="M12.5 5.5A4.8 4.8 0 1 0 12.8 9.8" stroke="#0078D4" strokeWidth="1.4" strokeLinecap="round" />
+                  <path d="M10.2 2.8L13.4 5.2L9.8 6.8V2.8Z" fill="#0078D4" />
+                </svg>
+              </span>
+              <span>{repeatLabel || 'Repeat'}</span>
+            </div>
+            <span className="font-mono text-[10px] text-zinc-500 group-hover:text-white pl-3">Ctrl+R</span>
+          </button>
+
+          <div className={`h-px my-1 ${isDark ? 'bg-zinc-700' : 'bg-zinc-200'}`} />
+
           {/* 1. Convert to Curves */}
           <button
             disabled={!hasSelection}
@@ -366,6 +411,7 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
         disabled={
           !hasSelection ||
           (selectedObject?.type !== 'group' &&
+            !canBreakApartText(selectedObject) &&
             !(
               selectedObject?.type === 'path' &&
               Array.isArray((selectedObject as any).path) &&
@@ -392,23 +438,25 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
         <>
           <div className={`h-px my-1 ${isDark ? 'bg-zinc-700' : 'bg-zinc-200'}`} />
           {isMultiSelect && (
+            <button
+              onClick={() => handleAction(onGroup)}
+              className="w-full flex items-center justify-between px-2 py-1 text-left hover:bg-[#0078d7] hover:text-white group cursor-pointer transition-colors font-medium"
+            >
+              <div className="flex items-center gap-2.5">
+                <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                  <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none">
+                    <rect x="3" y="3" width="5" height="5" fill="#FFFFFF" stroke="currentColor" strokeWidth="1.1" />
+                    <rect x="8" y="8" width="5" height="5" fill="#50E6FF" stroke="#0078D4" strokeWidth="1.1" />
+                    <rect x="1.5" y="1.5" width="13" height="13" stroke="#0078D4" strokeWidth="1" strokeDasharray="2 1.4" />
+                  </svg>
+                </span>
+                <span><span className="underline">G</span>roup Objects</span>
+              </div>
+              <span className="font-mono text-[10px] text-zinc-500 group-hover:text-white pl-3">Ctrl+G</span>
+            </button>
+          )}
+          {canShape && (
             <>
-              <button
-                onClick={() => handleAction(onGroup)}
-                className="w-full flex items-center justify-between px-2 py-1 text-left hover:bg-[#0078d7] hover:text-white group cursor-pointer transition-colors font-medium"
-              >
-                <div className="flex items-center gap-2.5">
-                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
-                    <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none">
-                      <rect x="3" y="3" width="5" height="5" fill="#FFFFFF" stroke="currentColor" strokeWidth="1.1" />
-                      <rect x="8" y="8" width="5" height="5" fill="#50E6FF" stroke="#0078D4" strokeWidth="1.1" />
-                      <rect x="1.5" y="1.5" width="13" height="13" stroke="#0078D4" strokeWidth="1" strokeDasharray="2 1.4" />
-                    </svg>
-                  </span>
-                  <span><span className="underline">G</span>roup Objects</span>
-                </div>
-                <span className="font-mono text-[10px] text-zinc-500 group-hover:text-white pl-3">Ctrl+G</span>
-              </button>
               <button
                 onClick={() => handleAction(() => onShapeOperation?.('combine'))}
                 className="w-full flex items-center justify-between px-2 py-1 text-left hover:bg-[#0078d7] hover:text-white group cursor-pointer transition-colors"
@@ -547,6 +595,24 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
           <span><span className="underline">C</span>opy</span>
         </div>
         <span className="font-mono text-[10px] text-zinc-500 group-hover:text-white pl-3">Ctrl+C</span>
+      </button>
+
+      {/* 5b. Duplicate */}
+      <button
+        disabled={!hasSelection}
+        onClick={() => handleAction(onDuplicate)}
+        className="w-full flex items-center justify-between px-2 py-1 text-left hover:bg-[#0078d7] hover:text-white disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-inherit group cursor-pointer transition-colors"
+      >
+        <div className="flex items-center gap-2.5">
+          <span className="w-4 h-4 flex items-center justify-center shrink-0">
+            <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none">
+              <rect x="2" y="4.5" width="8" height="9" fill="#E1DFDD" stroke="currentColor" strokeWidth="1.1" />
+              <rect x="6" y="1.8" width="8" height="9" fill="#50E6FF" fillOpacity="0.45" stroke="#0078D4" strokeWidth="1.1" />
+            </svg>
+          </span>
+          <span>Dup<span className="underline">l</span>icate</span>
+        </div>
+        <span className="font-mono text-[10px] text-zinc-500 group-hover:text-white pl-3">Ctrl+D</span>
       </button>
 
       {/* 6. Delete */}

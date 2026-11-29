@@ -9,6 +9,7 @@ import { AlignDocker } from './AlignDocker';
 import { HintsDocker } from './HintsDocker';
 import { AiGenerateDocker } from './AiGenerateDocker';
 import { ExtendedWindowDockers, ExtendedDockerId } from './ExtendedWindowDockers';
+import type { ShapeOperation } from '../../utils/shapingEngine';
 
 export type DockerId =
   | 'properties'
@@ -60,6 +61,7 @@ interface DockersSidebarProps {
   onAddPage?: () => void;
   onSelectTool?: (tool: any) => void;
   onConvertToCurves?: () => void;
+  onShapeOperation?: (op: ShapeOperation) => void;
   onGroup?: () => void;
   onUngroup?: () => void;
   onEnterGroupEdit?: (target?: fabric.FabricObject) => void;
@@ -90,6 +92,7 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
   onAddPage,
   onSelectTool,
   onConvertToCurves,
+  onShapeOperation,
   onGroup,
   onUngroup,
   onEnterGroupEdit,
@@ -330,6 +333,7 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
                 onAddPage={onAddPage}
                 onSelectTool={onSelectTool}
                 onConvertToCurves={onConvertToCurves}
+                onShapeOperation={onShapeOperation}
                 theme={theme}
                 onRefresh={onRefresh}
               />

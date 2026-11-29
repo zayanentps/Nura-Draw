@@ -223,7 +223,7 @@ export const FountainFillModal: React.FC<FountainFillModalProps> = ({
     : 'bg-white border-zinc-300 text-zinc-900';
 
   return (
-    <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+    <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
       <div className={`w-[460px] max-w-[95vw] rounded-lg border shadow-2xl overflow-hidden ${panelBg}`}>
         {/* Header */}
         <div

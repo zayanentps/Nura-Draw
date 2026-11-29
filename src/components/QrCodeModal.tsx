@@ -183,7 +183,7 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
   const labelCls = `text-[11px] font-medium ${isDark ? 'text-zinc-200' : 'text-zinc-700'}`;
 
   return (
-    <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-[120] select-none font-sans p-4">
+    <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-[120] select-none font-sans p-4">
       <div className={`w-[780px] max-w-[96vw] max-h-[92vh] rounded-sm border shadow-2xl flex flex-col overflow-hidden ${panelBg}`}>
         {/* NuraDraw Title Bar */}
         <div

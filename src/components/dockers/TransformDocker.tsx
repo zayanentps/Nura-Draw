@@ -12,7 +12,14 @@ import {
 import * as fabric from 'fabric';
 import { PageConfig, ThemeMode } from '../../types';
 import { UNITS_DATA, pxToUnit, unitToPx } from '../../utils/units';
-import { ensureObjectId } from '../../utils/canvasHelpers';
+import {
+  ensureObjectId,
+  getObjectAnchorCoords,
+  setObjectAnchorPosition,
+  rotateObjectWithOrigin,
+  flipObjectWithOrigin,
+  skewObjectWithOrigin,
+} from '../../utils/canvasHelpers';
 
 export type TransformTab = 'position' | 'rotate' | 'scale' | 'size' | 'skew';
 
@@ -180,79 +187,55 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
             top: (activeObj.top || 0) + dyPx,
           });
         } else {
-          const col = anchor % 3;
-          const row = Math.floor(anchor / 3);
           const targetAbsX = unitToPx(posX, pageConfig.units);
           const targetAbsY = unitToPx(posY, pageConfig.units);
-          const bound = activeObj.getBoundingRect();
-          const currentAnchorX = bound.left + (col / 2) * bound.width;
-          const currentAnchorY = bound.top + (row / 2) * bound.height;
-          const shiftX = targetAbsX - currentAnchorX;
-          const shiftY = targetAbsY - currentAnchorY;
-          activeObj.set({
-            left: (activeObj.left || 0) + shiftX,
-            top: (activeObj.top || 0) + shiftY,
-          });
+          setObjectAnchorPosition(activeObj, anchor, targetAbsX, targetAbsY);
         }
       } else if (activeTab === 'rotate') {
-        const rad = (rotateAngle * Math.PI) / 180;
-        const anchorPt = getObjectAnchorPoint(activeObj, anchor);
-        const cos = Math.cos(rad);
-        const sin = Math.sin(rad);
-
-        const currentLeft = activeObj.left || 0;
-        const currentTop = activeObj.top || 0;
-        const relX = currentLeft - anchorPt.x;
-        const relY = currentTop - anchorPt.y;
-        const newLeft = relX * cos - relY * sin + anchorPt.x;
-        const newTop = relX * sin + relY * cos + anchorPt.y;
-
-        activeObj.set({
-          angle: ((activeObj.angle || 0) + rotateAngle) % 360,
-          left: newLeft,
-          top: newTop,
-        });
+        rotateObjectWithOrigin(activeObj, anchor, ((activeObj.angle || 0) + rotateAngle) % 360);
       } else if (activeTab === 'scale') {
         const factorX = scaleXPercent / 100;
         const factorY = scaleYPercent / 100;
-        const anchorPt = getObjectAnchorPoint(activeObj, anchor);
-
-        const currentLeft = activeObj.left || 0;
-        const currentTop = activeObj.top || 0;
-        const newScaleX = (activeObj.scaleX || 1) * factorX;
-        const newScaleY = (activeObj.scaleY || 1) * factorY;
-
+        const before = getObjectAnchorCoords(activeObj, anchor);
         activeObj.set({
-          scaleX: newScaleX,
-          scaleY: newScaleY,
-          left: anchorPt.x + (currentLeft - anchorPt.x) * factorX,
-          top: anchorPt.y + (currentTop - anchorPt.y) * factorY,
+          scaleX: (activeObj.scaleX || 1) * factorX,
+          scaleY: (activeObj.scaleY || 1) * factorY,
+        });
+        activeObj.setCoords();
+        const after = getObjectAnchorCoords(activeObj, anchor);
+        activeObj.set({
+          left: (activeObj.left || 0) + (before.x - after.x),
+          top: (activeObj.top || 0) + (before.y - after.y),
         });
       } else if (activeTab === 'size') {
         const targetWPx = unitToPx(sizeWidth, pageConfig.units);
         const targetHPx = unitToPx(sizeHeight, pageConfig.units);
-        const bound = activeObj.getBoundingRect();
-        const factorX = targetWPx / (bound.width || 1);
-        const factorY = targetHPx / (bound.height || 1);
-        const anchorPt = getObjectAnchorPoint(activeObj, anchor);
-
-        const currentLeft = activeObj.left || 0;
-        const currentTop = activeObj.top || 0;
+        const before = getObjectAnchorCoords(activeObj, anchor);
+        const factorX = targetWPx / (before.bound.width || 1);
+        const factorY = targetHPx / (before.bound.height || 1);
         activeObj.set({
           scaleX: (activeObj.scaleX || 1) * factorX,
           scaleY: (activeObj.scaleY || 1) * factorY,
-          left: anchorPt.x + (currentLeft - anchorPt.x) * factorX,
-          top: anchorPt.y + (currentTop - anchorPt.y) * factorY,
+        });
+        activeObj.setCoords();
+        const after = getObjectAnchorCoords(activeObj, anchor);
+        activeObj.set({
+          left: (activeObj.left || 0) + (before.x - after.x),
+          top: (activeObj.top || 0) + (before.y - after.y),
         });
       } else if (activeTab === 'skew') {
-        activeObj.set({
-          skewX: (activeObj.skewX || 0) + skewH,
-          skewY: (activeObj.skewY || 0) + skewV,
-        });
+        skewObjectWithOrigin(
+          activeObj,
+          anchor,
+          (activeObj.skewX || 0) + skewH,
+          (activeObj.skewY || 0) + skewV,
+          useAnchorPoint
+        );
       }
 
       activeObj.setCoords();
       canvas.requestRenderAll();
+      (canvas as any).fire('object:modified', { target: activeObj });
       onRefresh?.();
       return;
     }
@@ -350,9 +333,9 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
     if (!canvas) return;
     const obj = canvas.getActiveObject();
     if (!obj) return;
-    obj.set('flipX', !obj.flipX);
-    obj.setCoords();
+    flipObjectWithOrigin(obj, anchor, 'x');
     canvas.requestRenderAll();
+    (canvas as any).fire('object:modified', { target: obj });
     onRefresh?.();
   };
 
@@ -361,9 +344,9 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
     if (!canvas) return;
     const obj = canvas.getActiveObject();
     if (!obj) return;
-    obj.set('flipY', !obj.flipY);
-    obj.setCoords();
+    flipObjectWithOrigin(obj, anchor, 'y');
     canvas.requestRenderAll();
+    (canvas as any).fire('object:modified', { target: obj });
     onRefresh?.();
   };
 

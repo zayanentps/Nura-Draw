@@ -1690,3 +1690,176 @@ export function applyEnvelopeToObject(
   canvas.requestRenderAll();
 }
 
+export type OriginXAxis = 'left' | 'center' | 'right';
+export type OriginYAxis = 'top' | 'center' | 'bottom';
+
+export function resolveOriginAxes(anchorIdx: number): {
+  index: number;
+  col: 0 | 1 | 2;
+  row: 0 | 1 | 2;
+  originX: OriginXAxis;
+  originY: OriginYAxis;
+} {
+  const safe = Number.isFinite(anchorIdx)
+    ? Math.max(0, Math.min(8, Math.round(anchorIdx)))
+    : 4;
+  const col = (safe % 3) as 0 | 1 | 2;
+  const row = Math.floor(safe / 3) as 0 | 1 | 2;
+  const originX: OriginXAxis = col === 0 ? 'left' : col === 1 ? 'center' : 'right';
+  const originY: OriginYAxis = row === 0 ? 'top' : row === 1 ? 'center' : 'bottom';
+  return { index: safe, col, row, originX, originY };
+}
+
+export function getObjectAnchorCoords(
+  obj: fabric.FabricObject,
+  anchorIdx: number
+): {
+  x: number;
+  y: number;
+  bound: { left: number; top: number; width: number; height: number };
+} {
+  obj.setCoords();
+  const bound = obj.getBoundingRect();
+  const { col, row } = resolveOriginAxes(anchorIdx);
+  return {
+    x: bound.left + (col / 2) * bound.width,
+    y: bound.top + (row / 2) * bound.height,
+    bound,
+  };
+}
+
+export function setObjectAnchorPosition(
+  obj: fabric.FabricObject,
+  anchorIdx: number,
+  targetX?: number,
+  targetY?: number
+): { x: number; y: number } {
+  const before = getObjectAnchorCoords(obj, anchorIdx);
+  const nextX = targetX !== undefined && Number.isFinite(targetX) ? targetX : before.x;
+  const nextY = targetY !== undefined && Number.isFinite(targetY) ? targetY : before.y;
+  const dx = nextX - before.x;
+  const dy = nextY - before.y;
+  if (Math.abs(dx) > 1e-6 || Math.abs(dy) > 1e-6) {
+    obj.set({
+      left: (obj.left || 0) + dx,
+      top: (obj.top || 0) + dy,
+    });
+    obj.setCoords();
+  }
+  const after = getObjectAnchorCoords(obj, anchorIdx);
+  return { x: after.x, y: after.y };
+}
+
+export function resizeObjectWithOrigin(
+  obj: fabric.FabricObject,
+  anchorIdx: number,
+  nextWidth?: number,
+  nextHeight?: number
+): { x: number; y: number; width: number; height: number } {
+  const before = getObjectAnchorCoords(obj, anchorIdx);
+  if (nextWidth !== undefined && Number.isFinite(nextWidth) && nextWidth > 0 && (obj.width || 0) > 0) {
+    obj.set('scaleX', nextWidth / (obj.width || 1));
+  }
+  if (nextHeight !== undefined && Number.isFinite(nextHeight) && nextHeight > 0 && (obj.height || 0) > 0) {
+    obj.set('scaleY', nextHeight / (obj.height || 1));
+  }
+  obj.setCoords();
+  const after = getObjectAnchorCoords(obj, anchorIdx);
+  const dx = before.x - after.x;
+  const dy = before.y - after.y;
+  if (Math.abs(dx) > 1e-6 || Math.abs(dy) > 1e-6) {
+    obj.set({
+      left: (obj.left || 0) + dx,
+      top: (obj.top || 0) + dy,
+    });
+    obj.setCoords();
+  }
+  const finalAnchor = getObjectAnchorCoords(obj, anchorIdx);
+  return {
+    x: finalAnchor.x,
+    y: finalAnchor.y,
+    width: (obj.width || 0) * (obj.scaleX || 1),
+    height: (obj.height || 0) * (obj.scaleY || 1),
+  };
+}
+
+export function rotateObjectWithOrigin(
+  obj: fabric.FabricObject,
+  anchorIdx: number,
+  nextAngle: number
+): { x: number; y: number; angle: number } {
+  const { originX, originY } = resolveOriginAxes(anchorIdx);
+  obj.setCoords();
+  const pivot = obj.getPositionByOrigin(originX, originY);
+  obj.set('angle', nextAngle);
+  obj.setPositionByOrigin(pivot, originX, originY);
+  obj.setCoords();
+  const finalAnchor = getObjectAnchorCoords(obj, anchorIdx);
+  return {
+    x: finalAnchor.x,
+    y: finalAnchor.y,
+    angle: obj.angle || 0,
+  };
+}
+
+export function flipObjectWithOrigin(
+  obj: fabric.FabricObject,
+  anchorIdx: number,
+  axis: 'x' | 'y'
+): { x: number; y: number; angle: number } {
+  const anchor = getObjectAnchorCoords(obj, anchorIdx);
+  const center = obj.getCenterPoint();
+  const curAngle = obj.angle || 0;
+  if (axis === 'x') {
+    obj.set('flipX', !obj.flipX);
+    if (Math.abs(curAngle) > 1e-6) {
+      obj.set('angle', ((-curAngle) % 360 + 360) % 360);
+    }
+    const newCenter = new fabric.Point(2 * anchor.x - center.x, center.y);
+    obj.setPositionByOrigin(newCenter, 'center', 'center');
+  } else {
+    obj.set('flipY', !obj.flipY);
+    if (Math.abs(curAngle) > 1e-6) {
+      obj.set('angle', ((-curAngle) % 360 + 360) % 360);
+    }
+    const newCenter = new fabric.Point(center.x, 2 * anchor.y - center.y);
+    obj.setPositionByOrigin(newCenter, 'center', 'center');
+  }
+  obj.setCoords();
+  const finalAnchor = getObjectAnchorCoords(obj, anchorIdx);
+  return {
+    x: finalAnchor.x,
+    y: finalAnchor.y,
+    angle: obj.angle || 0,
+  };
+}
+
+export function skewObjectWithOrigin(
+  obj: fabric.FabricObject,
+  anchorIdx: number,
+  nextSkewX: number,
+  nextSkewY: number,
+  useAnchor: boolean = true
+): { x: number; y: number } {
+  const before = useAnchor ? getObjectAnchorCoords(obj, anchorIdx) : null;
+  obj.set({
+    skewX: nextSkewX,
+    skewY: nextSkewY,
+  });
+  obj.setCoords();
+  if (before) {
+    const after = getObjectAnchorCoords(obj, anchorIdx);
+    const dx = before.x - after.x;
+    const dy = before.y - after.y;
+    if (Math.abs(dx) > 1e-6 || Math.abs(dy) > 1e-6) {
+      obj.set({
+        left: (obj.left || 0) + dx,
+        top: (obj.top || 0) + dy,
+      });
+      obj.setCoords();
+    }
+  }
+  const finalAnchor = getObjectAnchorCoords(obj, anchorIdx);
+  return { x: finalAnchor.x, y: finalAnchor.y };
+}
+

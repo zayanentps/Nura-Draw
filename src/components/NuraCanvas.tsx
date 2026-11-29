@@ -21,6 +21,8 @@ import {
   SymmetryConfig,
   ParametricState,
   SmartFillConfig,
+  PendingImportItem,
+  ImportPlacementSpec,
 } from '../types';
 import { getSymmetryAxisLines } from '../utils/symmetryEngine';
 import { computeParametricOverlays } from '../utils/parametricEngine';
@@ -42,6 +44,8 @@ import {
   formatDimensionValue,
   createConnectorObject,
   applyDistortToObject,
+  getObjectAnchorCoords,
+  resolveOriginAxes,
 } from '../utils/canvasHelpers';
 import { reflowLinkedTextsForPath } from '../utils/fitTextToPath';
 import { sliceObjectByLineSegment, cropObjectToRectTight } from '../utils/vectorSplit';
@@ -1079,8 +1083,11 @@ interface NuraCanvasProps {
   // History & Clipboard actions
   onUndo?: () => void;
   onRedo?: () => void;
+  onRepeat?: () => void;
   canUndo?: boolean;
   canRedo?: boolean;
+  canRepeat?: boolean;
+  repeatLabel?: string;
   canPaste?: boolean;
   onCanvasModified?: () => void;
   // Context Menu Action callbacks
@@ -1140,6 +1147,11 @@ interface NuraCanvasProps {
   onOpenParametersManager?: () => void;
   smartFillConfig?: SmartFillConfig;
   onNotifyToast?: (msg: string) => void;
+  objectOrigin?: number;
+  pendingImport?: PendingImportItem | null;
+  onPlacePendingImport?: (spec: ImportPlacementSpec) => void;
+  onCancelPendingImport?: () => void;
+  onImportDroppedFile?: (file: File) => void;
 }
 
 export const NuraCanvas: React.FC<NuraCanvasProps> = ({
@@ -1186,8 +1198,11 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   onUngroupAll,
   onUndo,
   onRedo,
+  onRepeat,
   canUndo = false,
   canRedo = false,
+  canRepeat = false,
+  repeatLabel = 'Repeat',
   canPaste = false,
   onCanvasModified,
   onCut,
@@ -1243,7 +1258,22 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   onOpenParametersManager,
   smartFillConfig,
   onNotifyToast,
+  objectOrigin = 4,
+  pendingImport = null,
+  onPlacePendingImport,
+  onCancelPendingImport,
+  onImportDroppedFile,
 }) => {
+  const objectOriginRef = useRef<number>(objectOrigin);
+  objectOriginRef.current = objectOrigin;
+  const pendingImportRef = useRef<PendingImportItem | null>(pendingImport);
+  pendingImportRef.current = pendingImport;
+  const onPlacePendingImportRef = useRef(onPlacePendingImport);
+  onPlacePendingImportRef.current = onPlacePendingImport;
+  const onCancelPendingImportRef = useRef(onCancelPendingImport);
+  onCancelPendingImportRef.current = onCancelPendingImport;
+  const onImportDroppedFileRef = useRef(onImportDroppedFile);
+  onImportDroppedFileRef.current = onImportDroppedFile;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const deskRef = useRef<HTMLDivElement | null>(null);
   const canvasElementRef = useRef<HTMLCanvasElement | null>(null);
@@ -1986,6 +2016,25 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     hoverHandleKey: string | null;
   } | null>(null);
   const [curveMarquee, setCurveMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const [importMarquee, setImportMarquee] = useState<{
+    dragX1: number;
+    dragY1: number;
+    dragX2: number;
+    dragY2: number;
+    fitX: number;
+    fitY: number;
+    fitW: number;
+    fitH: number;
+    freeStretch: boolean;
+  } | null>(null);
+  const importDragRef = useRef<{
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+    didDrag: boolean;
+    freeStretch: boolean;
+  } | null>(null);
   const [zoomMarquee, setZoomMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const zoomDragRef = useRef<{
     startClientX: number;
@@ -2003,6 +2052,76 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   onCurveStateChangeRef.current = onCurveStateChange;
   const onCanvasModifiedRef = useRef(onCanvasModified);
   onCanvasModifiedRef.current = onCanvasModified;
+
+  const lockObjForShapeTool = useCallback((obj: fabric.FabricObject | null | undefined) => {
+    if (!obj) return;
+    if ((obj as any).isGuideline) {
+      obj.selectable = false;
+      obj.evented = false;
+      return;
+    }
+    obj.selectable = false;
+    obj.evented = true;
+    obj.set({
+      hasControls: false,
+      hasBorders: obj.type !== 'path',
+      lockMovementX: true,
+      lockMovementY: true,
+    });
+    obj.setCoords();
+  }, []);
+
+  const hitTestCurveTargets = useCallback(
+    (data: EditableCurveData, px: number, py: number, curZoom: number, selectedNodes: number[]) => {
+      const hitTol = 12 / curZoom;
+      const handleSepTol = 4 / curZoom;
+
+      let bestNode: { node: EditableCurveData['nodes'][number]; dist: number } | null = null;
+      for (const node of data.nodes) {
+        const d = Math.hypot(node.x - px, node.y - py);
+        if (d <= hitTol && (!bestNode || d < bestNode.dist)) {
+          bestNode = { node, dist: d };
+        }
+      }
+
+      let bestHandle: {
+        node: EditableCurveData['nodes'][number];
+        which: 'cp1' | 'cp2';
+        dist: number;
+      } | null = null;
+      const showAllHandles = data.nodes.length <= 24;
+      for (const node of data.nodes) {
+        if (!showAllHandles && !selectedNodes.includes(node.cmdIndex)) continue;
+        const candidates: { h: typeof node.inHandle; which: 'cp1' | 'cp2' }[] = [
+          { h: node.outHandle, which: 'cp1' },
+          { h: node.inHandle, which: 'cp2' },
+        ];
+        for (const c of candidates) {
+          if (!c.h) continue;
+          // Skip collapsed handles that sit right on top of their own node
+          if (Math.hypot(c.h.x - node.x, c.h.y - node.y) <= handleSepTol) continue;
+          const d = Math.hypot(c.h.x - px, c.h.y - py);
+          if (d <= hitTol && (!bestHandle || d < bestHandle.dist)) {
+            bestHandle = { node, which: c.which, dist: d };
+          }
+        }
+      }
+
+      if (bestNode && bestHandle) {
+        if (bestHandle.dist + 1.5 / curZoom < bestNode.dist) {
+          return { kind: 'handle' as const, node: bestHandle.node, which: bestHandle.which };
+        }
+        return { kind: 'node' as const, node: bestNode.node };
+      }
+      if (bestNode) return { kind: 'node' as const, node: bestNode.node };
+      if (bestHandle) return { kind: 'handle' as const, node: bestHandle.node, which: bestHandle.which };
+
+      const segHit = findClosestSegmentHit(data, px, py, hitTol);
+      if (segHit) return { kind: 'segment' as const, segHit };
+      return null;
+    },
+    []
+  );
 
   const syncCurveOverlay = useCallback(
     (
@@ -2122,18 +2241,31 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       const active = canvas.getActiveObject();
       onSelectionChange(active || null);
       if (activeToolRef.current === 'shape') {
-        if (active && active.type === 'path') {
+        if (active) {
+          if (active.type === 'activeselection' && typeof (active as any).getObjects === 'function') {
+            (active as any).getObjects().forEach((sub: fabric.FabricObject) => lockObjForShapeTool(sub));
+          } else {
+            lockObjForShapeTool(active);
+          }
+        }
+        if (
+          active &&
+          active.type === 'path' &&
+          !(active as any).isDimension &&
+          !(active as any).isGuideline
+        ) {
           syncCurveOverlay(active as fabric.Path);
         } else {
           syncCurveOverlay(null);
         }
       }
       if (active) {
+        const anchorPt = getObjectAnchorCoords(active, objectOriginRef.current);
         if (active.type === 'activeselection') {
-          // Multi-selection: show collective bounding dimensions
+          // Multi-selection: show collective bounding dimensions anchored to Object Origin
           onUpdateProperties({
-            x: Math.round(active.left || 0),
-            y: Math.round(active.top || 0),
+            x: Math.round(anchorPt.x),
+            y: Math.round(anchorPt.y),
             width: Math.round((active.width || 0) * (active.scaleX || 1)),
             height: Math.round((active.height || 0) * (active.scaleY || 1)),
             angle: Math.round(active.angle || 0),
@@ -2144,17 +2276,17 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           const textChild = children.find((c: any) => c.type === 'i-text' || c.type === 'text');
           const lineChild = children.find((c: any) => c.type === 'line' || c.type === 'path');
           onUpdateProperties({
-            x: active.left || 0,
-            y: active.top || 0,
+            x: anchorPt.x,
+            y: anchorPt.y,
             width: (active.width || 0) * (active.scaleX || 1),
             height: (active.height || 0) * (active.scaleY || 1),
             angle: active.angle || 0,
             fill:
               dimData?.textColor ||
-              (textChild && typeof textChild.fill === 'string' ? textChild.fill : '#0f172a'),
+              (textChild && typeof textChild.fill === 'string' ? textChild.fill : '#000000'),
             stroke:
               dimData?.strokeColor ||
-              (lineChild && typeof lineChild.stroke === 'string' ? lineChild.stroke : '#1e293b'),
+              (lineChild && typeof lineChild.stroke === 'string' ? lineChild.stroke : '#000000'),
             strokeWidth: lineChild?.strokeWidth || 1.6,
             opacity: active.opacity !== undefined ? active.opacity : 1,
             rx: 0,
@@ -2229,12 +2361,12 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
               }
             : {};
           onUpdateProperties({
-            x: active.left || 0,
-            y: active.top || 0,
+            x: anchorPt.x,
+            y: anchorPt.y,
             width: (active.width || 0) * (active.scaleX || 1),
             height: (active.height || 0) * (active.scaleY || 1),
             angle: active.angle || 0,
-            fill: typeof active.fill === 'string' ? active.fill : '#00a651',
+            fill: typeof active.fill === 'string' ? active.fill : isTextObj ? '#000000' : 'transparent',
             stroke: typeof active.stroke === 'string' ? active.stroke : '#000000',
             ...(isTextObj && !resolvedSw ? {} : { strokeWidth: resolvedSw }),
             opacity: active.opacity !== undefined ? active.opacity : 1,
@@ -2305,6 +2437,9 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     };
 
     canvas.on('object:modified', handleModified);
+    (canvas as any).on('parametric:updated', () => {
+      setParamOverlayTick((t) => (t + 1) % 10000);
+    });
     (canvas as any).on('history:restored', () => {
       setShadowOverlay(null);
       setContourOverlay(null);
@@ -2314,7 +2449,27 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       setBlockShadowOverlay(null);
       setDimOverlay(null);
       setCadHud(null);
-      syncCurveOverlay(null);
+      setEditingDim(null);
+      setParamOverlayTick((t) => (t + 1) % 10000);
+      if (activeToolRef.current === 'shape') {
+        canvas.selection = false;
+        canvas.forEachObject((obj) => lockObjForShapeTool(obj));
+        const restoredActive = canvas.getActiveObject();
+        if (
+          restoredActive &&
+          restoredActive.type === 'path' &&
+          !(restoredActive as any).isDimension &&
+          !(restoredActive as any).isGuideline
+        ) {
+          selectedNodeIndicesRef.current = [];
+          activeSegmentRef.current = null;
+          syncCurveOverlay(restoredActive as fabric.Path);
+        } else {
+          syncCurveOverlay(null);
+        }
+      } else {
+        syncCurveOverlay(null);
+      }
     });
     (canvas as any).on('envelope:updated', (ev: any) => {
       if (activeToolRef.current === 'envelope') {
@@ -2344,6 +2499,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             selectable: activeToolRef.current === 'pick' || activeToolRef.current === 'freehand_pick',
             evented: activeToolRef.current === 'pick' || activeToolRef.current === 'freehand_pick',
           });
+        } else if (activeToolRef.current === 'shape') {
+          lockObjForShapeTool(e.target);
         }
         keepGuidelinesOnTop(canvas);
         if (!isRemoteUpdateRef.current) {
@@ -2353,6 +2510,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     });
     canvas.on('object:removed', () => {
       onObjectsCountChange?.(canvas.getObjects().length);
+      setParamOverlayTick((t) => (t + 1) % 10000);
     });
     canvas.on('path:created', (e: any) => {
       if (e?.path) {
@@ -2434,7 +2592,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         });
         if (mode === 'wireframe') {
           o.fill = 'transparent';
-          o.stroke = '#1e293b';
+          o.stroke = '#000000';
           o.strokeWidth = 1 / curZoom;
           o.shadow = null;
         } else {
@@ -2697,19 +2855,29 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
 
     if (activeTool === 'artistic_media') {
       canvas.freeDrawingBrush = new fabric.PencilBrush(canvas);
-      canvas.freeDrawingBrush.color = currentStroke || '#1e293b';
+      canvas.freeDrawingBrush.color =
+        currentStroke && currentStroke !== 'transparent' ? currentStroke : '#000000';
       canvas.freeDrawingBrush.width = Math.max(
         6,
         (properties.strokeWidth && properties.strokeWidth > 0 ? properties.strokeWidth : 0.25) * 4
       );
     }
 
-    if (powerClipPicking || fitTextPicking) {
+    if (!pendingImport) {
+      importDragRef.current = null;
+      setImportMarquee(null);
+    }
+
+    if (powerClipPicking || fitTextPicking || pendingImport) {
       canvas.selection = false;
       canvas.defaultCursor = 'crosshair';
+      canvas.hoverCursor = 'crosshair';
+      if (pendingImport) {
+        canvas.isDrawingMode = false;
+      }
       canvas.forEachObject((obj) => {
         obj.selectable = false;
-        obj.evented = true; // allow clicking to select target container or path
+        obj.evented = !pendingImport; // block selecting existing objects while placing import
       });
       canvas.requestRenderAll();
       return;
@@ -2785,22 +2953,14 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       setAddNodeHoverPreview(null);
       const curActive = canvas.getActiveObject();
       canvas.forEachObject((obj) => {
-        if ((obj as any).isGuideline) {
-          obj.selectable = false;
-          obj.evented = false;
-          return;
-        }
-        obj.selectable = false;
-        obj.evented = true;
-        obj.set({
-          hasControls: false,
-          hasBorders: obj.type !== 'path',
-          lockMovementX: true,
-          lockMovementY: true,
-        });
-        obj.setCoords();
+        lockObjForShapeTool(obj);
       });
-      if (curActive && curActive.type === 'path') {
+      if (
+        curActive &&
+        curActive.type === 'path' &&
+        !(curActive as any).isDimension &&
+        !(curActive as any).isGuideline
+      ) {
         selectedNodeIndicesRef.current = [];
         activeSegmentRef.current = null;
         syncCurveOverlay(curActive as fabric.Path);
@@ -3042,7 +3202,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       });
       canvas.requestRenderAll();
     }
-  }, [activeTool, currentStroke, properties.strokeWidth, powerClipPicking, fitTextPicking, syncCurveOverlay, commitAndCloseTransparencyPopup, openTransparencyPopupForTarget]);
+  }, [activeTool, currentStroke, properties.strokeWidth, powerClipPicking, fitTextPicking, pendingImport, syncCurveOverlay, commitAndCloseTransparencyPopup, openTransparencyPopupForTarget]);
 
   // Register NuraDraw Shape Tool Property Bar action handler
   useEffect(() => {
@@ -3335,6 +3495,40 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         return;
       }
 
+      // Interactive Import Placement mode: start drag-to-window tracking (or wait for double-click original size)
+      if (pendingImportRef.current) {
+        if (evt.button !== 0) return;
+        const curSnap = snapConfigRef.current;
+        const curZoom = zoomLevelRef.current || 1;
+        let sx = pointer.x;
+        let sy = pointer.y;
+        if (curSnap?.enabled) {
+          const osnap = findNearestOsnapPoint(
+            pointer.x,
+            pointer.y,
+            canvas.getObjects(),
+            null,
+            pageConfigRef.current,
+            curSnap,
+            curZoom,
+            null
+          );
+          if (osnap) {
+            sx = osnap.x;
+            sy = osnap.y;
+          }
+        }
+        importDragRef.current = {
+          startX: sx,
+          startY: sy,
+          currX: sx,
+          currY: sy,
+          didDrag: false,
+          freeStretch: evt.shiftKey,
+        };
+        return;
+      }
+
       // Pan with middle mouse button or Pan tool
       if (evt.button === 1 || activeTool === 'pan') {
         isPanningRef.current = true;
@@ -3372,23 +3566,86 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         return osnap ? { x: osnap.x, y: osnap.y } : { x: rawPt.x, y: rawPt.y };
       };
 
-      // Shape Tool (F10): Manual Add Node Anywhere + Bezier Handle + Node + Segment + Window Selection
+      // Shape Tool (F10): Manual Add Node Anywhere + Bezier Handle + Node + Segment + Multi-Path Direct Edit + Window Selection
       if (activeTool === 'shape') {
+        (canvas as any)._currentTransform = null;
+        canvas.selection = false;
         const curPath = activeCurvePathRef.current;
         const curData = curveDataRef.current;
-        const hitTol = 10 / curZoom;
+        const hitTol = 12 / curZoom;
+
+        if (curPath) lockObjForShapeTool(curPath);
+
+        const startDragFromHit = (
+          targetPath: fabric.Path,
+          hit: NonNullable<ReturnType<typeof hitTestCurveTargets>>,
+          preserveMultiSelect: boolean
+        ) => {
+          lockObjForShapeTool(targetPath);
+          if (targetPath !== curPath) {
+            canvas.setActiveObject(targetPath);
+            onSelectionChange(targetPath);
+            selectedNodeIndicesRef.current = [];
+          }
+          if (hit.kind === 'handle') {
+            selectedNodeIndicesRef.current = [hit.node.cmdIndex];
+            activeSegmentRef.current = null;
+            curveDragRef.current = {
+              mode: 'handle',
+              nodeCmdIndex: hit.node.cmdIndex,
+              which: hit.which,
+              didMutate: false,
+            };
+            syncCurveOverlay(targetPath);
+            return;
+          }
+          if (hit.kind === 'node') {
+            if (preserveMultiSelect && evt.shiftKey) {
+              const exists = selectedNodeIndicesRef.current.includes(hit.node.cmdIndex);
+              selectedNodeIndicesRef.current = exists
+                ? selectedNodeIndicesRef.current.filter((id) => id !== hit.node.cmdIndex)
+                : [...selectedNodeIndicesRef.current, hit.node.cmdIndex];
+            } else if (!preserveMultiSelect || !selectedNodeIndicesRef.current.includes(hit.node.cmdIndex)) {
+              selectedNodeIndicesRef.current = [hit.node.cmdIndex];
+            }
+            activeSegmentRef.current = null;
+            curveDragRef.current = {
+              mode: 'node',
+              lastX: pointer.x,
+              lastY: pointer.y,
+              startX: pointer.x,
+              startY: pointer.y,
+              origNodeX: hit.node.x,
+              origNodeY: hit.node.y,
+              primaryCmdIndex: hit.node.cmdIndex,
+              didMutate: false,
+            };
+            syncCurveOverlay(targetPath);
+            return;
+          }
+          selectedNodeIndicesRef.current = [];
+          activeSegmentRef.current = { cmdIndex: hit.segHit.seg.cmdIndex, t: hit.segHit.t };
+          curveDragRef.current = {
+            mode: 'segment',
+            cmdIndex: hit.segHit.seg.cmdIndex,
+            t: hit.segHit.t,
+            didMutate: false,
+          };
+          syncCurveOverlay(targetPath);
+        };
 
         if (curPath && curData) {
-          const isOverExistingHandleOrNode = curData.nodes.some(
-            (n) =>
-              Math.hypot(n.x - pointer.x, n.y - pointer.y) <= hitTol ||
-              (n.inHandle && Math.hypot(n.inHandle.x - pointer.x, n.inHandle.y - pointer.y) <= hitTol) ||
-              (n.outHandle && Math.hypot(n.outHandle.x - pointer.x, n.outHandle.y - pointer.y) <= hitTol)
-          );
+          const hitCur = hitTestCurveTargets(curData, pointer.x, pointer.y, curZoom, selectedNodeIndicesRef.current);
 
           // 0. Manual Add-Node Mode (or Alt+Click on segment): add point on segment immediately
-          if ((addNodeModeRef.current || evt.altKey) && !isOverExistingHandleOrNode) {
-            const segHit = findClosestSegmentHit(curData, pointer.x, pointer.y, 16 / curZoom);
+          if (
+            (addNodeModeRef.current || evt.altKey) &&
+            (!hitCur || hitCur.kind === 'segment')
+          ) {
+            const segHit =
+              hitCur?.kind === 'segment'
+                ? hitCur.segHit
+                : findClosestSegmentHit(curData, pointer.x, pointer.y, 16 / curZoom);
             if (segHit) {
               const inserted = addNodeOnPath(curPath, segHit.seg.cmdIndex, segHit.t);
               if (inserted !== null) {
@@ -3404,76 +3661,49 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             }
           }
 
-          // 1. Hit-test Bezier Handles of currently active curve
-          for (const node of curData.nodes) {
-            const candidates: { h: typeof node.inHandle; which: 'cp1' | 'cp2' }[] = [
-              { h: node.outHandle, which: 'cp1' },
-              { h: node.inHandle, which: 'cp2' },
-            ];
-            for (const c of candidates) {
-              if (!c.h) continue;
-              if (Math.hypot(c.h.x - pointer.x, c.h.y - pointer.y) <= hitTol) {
-                selectedNodeIndicesRef.current = [node.cmdIndex];
-                activeSegmentRef.current = null;
-                curveDragRef.current = {
-                  mode: 'handle',
-                  nodeCmdIndex: node.cmdIndex,
-                  which: c.which,
-                  didMutate: false,
-                };
-                syncCurveOverlay(curPath);
-                return;
-              }
-            }
-          }
-
-          // 2. Hit-test Curve Nodes
-          for (const node of curData.nodes) {
-            if (Math.hypot(node.x - pointer.x, node.y - pointer.y) <= hitTol) {
-              if (evt.shiftKey) {
-                const exists = selectedNodeIndicesRef.current.includes(node.cmdIndex);
-                selectedNodeIndicesRef.current = exists
-                  ? selectedNodeIndicesRef.current.filter((id) => id !== node.cmdIndex)
-                  : [...selectedNodeIndicesRef.current, node.cmdIndex];
-              } else if (!selectedNodeIndicesRef.current.includes(node.cmdIndex)) {
-                selectedNodeIndicesRef.current = [node.cmdIndex];
-              }
-              activeSegmentRef.current = null;
-              curveDragRef.current = {
-                mode: 'node',
-                lastX: pointer.x,
-                lastY: pointer.y,
-                startX: pointer.x,
-                startY: pointer.y,
-                origNodeX: node.x,
-                origNodeY: node.y,
-                primaryCmdIndex: node.cmdIndex,
-                didMutate: false,
-              };
-              syncCurveOverlay(curPath);
-              return;
-            }
-          }
-
-          // 3. Hit-test Curve / Line Segments (Direct NuraDraw segment bending)
-          const segHit = findClosestSegmentHit(curData, pointer.x, pointer.y, hitTol);
-          if (segHit) {
-            selectedNodeIndicesRef.current = [];
-            activeSegmentRef.current = { cmdIndex: segHit.seg.cmdIndex, t: segHit.t };
-            curveDragRef.current = {
-              mode: 'segment',
-              cmdIndex: segHit.seg.cmdIndex,
-              t: segHit.t,
-              didMutate: false,
-            };
-            syncCurveOverlay(curPath);
+          // 1. Hit-test Nodes, Visible Handles, and Segments on currently active curve
+          if (hitCur) {
+            startDragFromHit(curPath, hitCur, true);
             return;
           }
         }
 
-        // 4. Start Window Selection (marquee box) unconditionally on drag;
+        // 2. Direct Multi-Path Node / Handle / Segment Picking across any visible editable curve
+        const candidates = [...canvas.getObjects()]
+          .reverse()
+          .filter(
+            (o): o is fabric.Path =>
+              o !== curPath &&
+              o.type === 'path' &&
+              o.visible !== false &&
+              !(o as any).isDimension &&
+              !(o as any).isGuideline &&
+              !(o as any).excludeFromExport
+          );
+        for (const candidate of candidates) {
+          const br = typeof candidate.getBoundingRect === 'function' ? candidate.getBoundingRect() : null;
+          if (
+            br &&
+            (pointer.x < br.left - hitTol ||
+              pointer.x > br.left + br.width + hitTol ||
+              pointer.y < br.top - hitTol ||
+              pointer.y > br.top + br.height + hitTol)
+          ) {
+            continue;
+          }
+          const cData = extractEditableCurveData(candidate);
+          const cHit = hitTestCurveTargets(cData, pointer.x, pointer.y, curZoom, []);
+          if (cHit) {
+            startDragFromHit(candidate, cHit, false);
+            canvas.requestRenderAll();
+            return;
+          }
+        }
+
+        // 3. Start Window Selection (marquee box) unconditionally on drag;
         // if user only clicks (< 4px drag) on another object or open-curve extension, handle it on mouse:up!
         const target = resolveEventTarget(canvas, evt, opt);
+        if (target) lockObjForShapeTool(target);
         curveDragRef.current = {
           mode: 'marquee',
           startX: pointer.x,
@@ -3631,7 +3861,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           charSpacing: properties.charSpacing || 0,
           lineHeight: properties.lineHeight || 1.16,
           textBackgroundColor: properties.textBackgroundColor || 'transparent',
-          fill: currentFill === 'transparent' ? '#000000' : currentFill,
+          fill: '#000000',
           stroke: undefined,
           strokeWidth: 0,
         });
@@ -3689,7 +3919,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           const d = `M ${p1.x} ${p1.y} Q ${cx.toFixed(2)} ${cy.toFixed(2)} ${p2.x} ${p2.y}`;
           const pathObj = new fabric.Path(d, {
             fill: 'transparent',
-            stroke: currentStroke || '#000000',
+            stroke: currentStroke && currentStroke !== 'transparent' ? currentStroke : '#000000',
             strokeWidth: properties.strokeWidth && properties.strokeWidth > 0 ? properties.strokeWidth : 0.25,
             strokeUniform: true,
             selectable: true,
@@ -3868,7 +4098,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           if (bezierPreviewRef.current) canvas.remove(bezierPreviewRef.current);
           const pathObj = new fabric.Path(pathStr, {
             fill: 'transparent',
-            stroke: currentStroke || '#000000',
+            stroke: currentStroke && currentStroke !== 'transparent' ? currentStroke : '#000000',
             strokeWidth: properties.strokeWidth && properties.strokeWidth > 0 ? properties.strokeWidth : 0.25,
             strokeUniform: true,
             selectable: true,
@@ -3989,7 +4219,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             top: startPt.y - sw / 2,
             originX: 'left',
             originY: 'top',
-            fill: currentFill === 'transparent' ? '#ffc20e' : currentFill,
+            fill: currentFill,
             stroke: currentStroke || '#000000',
             strokeWidth: sw,
             strokeUniform: true,
@@ -4055,7 +4285,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           pt.y,
           {
             config: dimensionConfigRef.current,
-            strokeColor: currentStroke || '#1e293b',
+            strokeColor: currentStroke && currentStroke !== 'transparent' ? currentStroke : '#000000',
           }
         );
         if (isPowerClipEditing) {
@@ -4104,7 +4334,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           curStep.p2.y,
           pt.x,
           'Callout',
-          currentStroke || '#1e293b'
+          currentStroke && currentStroke !== 'transparent' ? currentStroke : '#000000'
         );
         if (isPowerClipEditing) {
           (calloutObj as any).isPowerClipContent = true;
@@ -4201,7 +4431,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
 
         if (Math.hypot(endPt.x - startPt.x, endPt.y - startPt.y) >= 1) {
           const lineObj = new fabric.Line([startPt.x, startPt.y, endPt.x, endPt.y], {
-            stroke: currentStroke || '#000000',
+            stroke: currentStroke && currentStroke !== 'transparent' ? currentStroke : '#000000',
             strokeWidth: properties.strokeWidth && properties.strokeWidth > 0 ? properties.strokeWidth : 0.25,
             strokeUniform: true,
             objectCaching: false,
@@ -4228,8 +4458,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         const curStep = dimStepRef.current;
         const dimCfg = dimensionConfigRef.current;
         const strokeClr =
-          dimCfg?.strokeColor || (currentStroke && currentStroke !== 'transparent' ? currentStroke : '#1e293b');
-        const textClr = dimCfg?.textColor || '#0f172a';
+          dimCfg?.strokeColor || (currentStroke && currentStroke !== 'transparent' ? currentStroke : '#000000');
+        const textClr = dimCfg?.textColor || '#000000';
         const fontSz = dimCfg?.fontSize || 13;
         const fontFam = dimCfg?.fontFamily || 'Montserrat';
 
@@ -4375,7 +4605,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         lastDrawnPointRef.current = startPt;
 
         const tempLine = new fabric.Line([startPt.x, startPt.y, startPt.x, startPt.y], {
-          stroke: '#f97316',
+          stroke: currentStroke && currentStroke !== 'transparent' ? currentStroke : '#000000',
           strokeWidth: properties.strokeWidth && properties.strokeWidth > 0 ? properties.strokeWidth : 0.25,
           strokeUniform: true,
         });
@@ -4393,7 +4623,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           left: startPt.x,
           top: startPt.y,
           fill: 'transparent',
-          stroke: currentStroke || '#000000',
+          stroke: currentStroke && currentStroke !== 'transparent' ? currentStroke : '#000000',
           strokeWidth: properties.strokeWidth && properties.strokeWidth > 0 ? properties.strokeWidth : 0.25,
           strokeUniform: true,
         });
@@ -5331,7 +5561,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         return;
       }
     },
-    [activeTool, currentFill, currentStroke, properties, zoomLevel, pan, onZoomChange, onSelectTool, onUpdateProperties, onSampleColors, powerClipPicking, onPickPowerClipContainer, fitTextPicking, onPickFitTextPath, isPowerClipEditing, onSelectionChange, onCanvasModified, syncCurveOverlay, commitAndCloseTransparencyPopup, openTransparencyPopupForTarget]
+    [activeTool, currentFill, currentStroke, properties, zoomLevel, pan, onZoomChange, onSelectTool, onUpdateProperties, onSampleColors, powerClipPicking, onPickPowerClipContainer, fitTextPicking, onPickFitTextPath, isPowerClipEditing, onSelectionChange, onCanvasModified, syncCurveOverlay, commitAndCloseTransparencyPopup, openTransparencyPopupForTarget, lockObjForShapeTool, hitTestCurveTargets]
   );
 
   const handleMouseMove = useCallback(
@@ -5353,6 +5583,75 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
 
       const currentSnap = snapConfigRef.current;
       const curZoom = zoomLevelRef.current || 1;
+
+      // Interactive Import Placement hover & drag window preview
+      if (pendingImportRef.current) {
+        const item = pendingImportRef.current;
+        const drag = importDragRef.current;
+        if (drag && (evt.buttons & 1) === 1) {
+          let tx = pointer.x;
+          let ty = pointer.y;
+          if (currentSnap?.enabled) {
+            const osnap = findNearestOsnapPoint(
+              pointer.x,
+              pointer.y,
+              canvas.getObjects(),
+              null,
+              pageConfigRef.current,
+              currentSnap,
+              curZoom,
+              null
+            );
+            if (osnap) {
+              tx = osnap.x;
+              ty = osnap.y;
+            }
+          }
+          drag.currX = tx;
+          drag.currY = ty;
+          drag.freeStretch = evt.shiftKey;
+          const dist = Math.hypot(tx - drag.startX, ty - drag.startY);
+          if (dist >= 6 / curZoom) {
+            drag.didDrag = true;
+          }
+          if (drag.didDrag) {
+            const rawW = Math.max(1, Math.abs(tx - drag.startX));
+            const rawH = Math.max(1, Math.abs(ty - drag.startY));
+            let fitW = rawW;
+            let fitH = rawH;
+            if (!evt.shiftKey && item.origWidth > 0 && item.origHeight > 0) {
+              const s = Math.min(rawW / item.origWidth, rawH / item.origHeight);
+              fitW = Math.max(1, item.origWidth * s);
+              fitH = Math.max(1, item.origHeight * s);
+            }
+            const fitX = tx >= drag.startX ? drag.startX : drag.startX - fitW;
+            const fitY = ty >= drag.startY ? drag.startY : drag.startY - fitH;
+            setImportMarquee({
+              dragX1: Math.min(drag.startX, tx),
+              dragY1: Math.min(drag.startY, ty),
+              dragX2: Math.max(drag.startX, tx),
+              dragY2: Math.max(drag.startY, ty),
+              fitX,
+              fitY,
+              fitW,
+              fitH,
+              freeStretch: evt.shiftKey,
+            });
+            setCadHud({
+              x: tx,
+              y: ty,
+              text: `${Math.round(fitW)} × ${Math.round(fitH)} px${evt.shiftKey ? ' (Free)' : ''}`,
+            });
+          }
+        } else {
+          setCadHud({
+            x: pointer.x,
+            y: pointer.y,
+            text: `Drag window to size • Double-click for ${Math.round(item.origWidth)}×${Math.round(item.origHeight)}`,
+          });
+        }
+        return;
+      }
 
       // Shape Tool (F10): Node / Handle / Direct Segment Dragging + Marquee + Hover Detection
       if (activeTool === 'shape') {
@@ -5508,30 +5807,22 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           }
 
           setAddNodeHoverPreview((prev) => (prev ? null : prev));
-          const hitTol = 10 / curZoom;
-          let hoverHandleKey: string | null = null;
-          let hoverNodeCmd: number | null = null;
-
-          for (const node of curData.nodes) {
-            if (node.outHandle && Math.hypot(node.outHandle.x - pointer.x, node.outHandle.y - pointer.y) <= hitTol) {
-              hoverHandleKey = `${node.cmdIndex}-cp1`;
-              break;
-            }
-            if (node.inHandle && Math.hypot(node.inHandle.x - pointer.x, node.inHandle.y - pointer.y) <= hitTol) {
-              hoverHandleKey = `${node.cmdIndex}-cp2`;
-              break;
-            }
-          }
-          if (!hoverHandleKey) {
-            for (const node of curData.nodes) {
-              if (Math.hypot(node.x - pointer.x, node.y - pointer.y) <= hitTol) {
-                hoverNodeCmd = node.cmdIndex;
-                break;
-              }
-            }
-          }
-          const segHit = !hoverHandleKey && hoverNodeCmd === null ? findClosestSegmentHit(curData, pointer.x, pointer.y, hitTol) : null;
-          canvas.defaultCursor = hoverHandleKey || hoverNodeCmd !== null ? 'pointer' : segHit ? 'move' : 'default';
+          const hoverHit = hitTestCurveTargets(
+            curData,
+            pointer.x,
+            pointer.y,
+            curZoom,
+            selectedNodeIndicesRef.current
+          );
+          const hoverHandleKey =
+            hoverHit?.kind === 'handle' ? `${hoverHit.node.cmdIndex}-${hoverHit.which}` : null;
+          const hoverNodeCmd = hoverHit?.kind === 'node' ? hoverHit.node.cmdIndex : null;
+          canvas.defaultCursor =
+            hoverHit?.kind === 'handle' || hoverHit?.kind === 'node'
+              ? 'pointer'
+              : hoverHit?.kind === 'segment'
+              ? 'move'
+              : 'default';
           setCurveOverlay((prev) => {
             if (!prev) return prev;
             if (prev.hoverNodeCmd === hoverNodeCmd && prev.hoverHandleKey === hoverHandleKey) return prev;
@@ -6593,7 +6884,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
               if (bezierPreviewRef.current) canvas.remove(bezierPreviewRef.current);
               const pathObj = new fabric.Path(pathStr, {
                 fill: 'transparent',
-                stroke: currentStroke || '#000000',
+                stroke: currentStroke && currentStroke !== 'transparent' ? currentStroke : '#000000',
                 strokeWidth: properties.strokeWidth && properties.strokeWidth > 0 ? properties.strokeWidth : 0.25,
                 strokeUniform: true,
                 selectable: true,
@@ -7072,7 +7363,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         setActivePolarGuide((prev) => (prev ? null : prev));
       }
     },
-    [onCursorMove, activeTool]
+    [onCursorMove, activeTool, hitTestCurveTargets]
   );
 
   const handleMouseUp = useCallback(
@@ -7087,6 +7378,38 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       setActiveSnapMarkers([]);
       setActivePolarGuide(null);
       setCadHud(null);
+
+      // Finalize Interactive Import Placement drag window (single click waits cleanly for double-click or next drag)
+      if (pendingImportRef.current) {
+        const d = importDragRef.current;
+        const item = pendingImportRef.current;
+        importDragRef.current = null;
+        setImportMarquee(null);
+        if (d && d.didDrag) {
+          const rawW = Math.abs(d.currX - d.startX);
+          const rawH = Math.abs(d.currY - d.startY);
+          const curZoom = zoomLevelRef.current || 1;
+          if (Math.max(rawW, rawH) >= 8 / curZoom) {
+            let fitW = Math.max(1, rawW);
+            let fitH = Math.max(1, rawH);
+            if (!d.freeStretch && item.origWidth > 0 && item.origHeight > 0) {
+              const s = Math.min(rawW / item.origWidth, rawH / item.origHeight);
+              fitW = Math.max(1, item.origWidth * s);
+              fitH = Math.max(1, item.origHeight * s);
+            }
+            const fitX = d.currX >= d.startX ? d.startX : d.startX - fitW;
+            const fitY = d.currY >= d.startY ? d.startY : d.startY - fitH;
+            onPlacePendingImportRef.current?.({
+              mode: 'window',
+              x: fitX,
+              y: fitY,
+              width: fitW,
+              height: fitH,
+            });
+          }
+        }
+        return;
+      }
 
       // Finalize Interactive Drop Shadow drag (or apply default shadow on click if target had none)
       if (activeTool === 'shadow' && shadowDragRef.current) {
@@ -7340,7 +7663,10 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
 
         const curZoom = zoomLevelRef.current || 1;
         const curFill = currentFillRef.current;
-        const curStroke = currentStrokeRef.current || '#000000';
+        const curStroke =
+          currentStrokeRef.current && currentStrokeRef.current !== 'transparent'
+            ? currentStrokeRef.current
+            : '#000000';
         const curProps = propertiesRef.current;
         const sw = curProps.strokeWidth && curProps.strokeWidth > 0 ? curProps.strokeWidth : 0.25;
 
@@ -7485,7 +7811,14 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             if (inside.length === 0) {
               const allPaths = [...canvas.getObjects()]
                 .reverse()
-                .filter((o): o is fabric.Path => o.type === 'path' && o.visible !== false);
+                .filter(
+                  (o): o is fabric.Path =>
+                    o.type === 'path' &&
+                    o.visible !== false &&
+                    !(o as any).isDimension &&
+                    !(o as any).isGuideline &&
+                    !(o as any).excludeFromExport
+                );
               for (const candidatePath of allPaths) {
                 const cData = extractEditableCurveData(candidatePath);
                 const cInside = cData.nodes
@@ -7494,6 +7827,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                 if (cInside.length > 0) {
                   targetPath = candidatePath;
                   inside = cInside;
+                  lockObjForShapeTool(candidatePath);
                   canvas.setActiveObject(candidatePath);
                   onSelectionChange(candidatePath);
                   break;
@@ -7515,9 +7849,14 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             // Simple click without drag: switch clicked object, extend open curve in Add Point mode, or clear node selection
             const clicked = drag.clickedTarget;
             if (clicked && clicked !== curPath) {
+              lockObjForShapeTool(clicked);
               canvas.setActiveObject(clicked);
               onSelectionChange(clicked);
-              if (clicked.type === 'path') {
+              if (
+                clicked.type === 'path' &&
+                !(clicked as any).isDimension &&
+                !(clicked as any).isGuideline
+              ) {
                 selectedNodeIndicesRef.current = [];
                 activeSegmentRef.current = null;
                 syncCurveOverlay(clicked as fabric.Path);
@@ -7561,8 +7900,21 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           return;
         }
 
+        setActiveSnapMarkers([]);
+        setActivePolarGuide(null);
+        setCadHud(null);
         if (drag.didMutate && curPath) {
+          lockObjForShapeTool(curPath);
           syncCurveOverlay(curPath);
+          reflowLinkedTextsForPath(canvas, curPath);
+          const anchorPt = getObjectAnchorCoords(curPath, objectOriginRef.current);
+          onUpdateProperties({
+            x: anchorPt.x,
+            y: anchorPt.y,
+            width: (curPath.width || 0) * (curPath.scaleX || 1),
+            height: (curPath.height || 0) * (curPath.scaleY || 1),
+            angle: curPath.angle || 0,
+          });
           canvas.requestRenderAll();
           onCanvasModified?.();
           socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
@@ -7702,7 +8054,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             endPt.x,
             endPt.y,
             properties.strokeWidth && properties.strokeWidth > 0 ? properties.strokeWidth : 0.25,
-            currentStroke || '#334155'
+            currentStroke && currentStroke !== 'transparent' ? currentStroke : '#000000'
           );
           canvas.add(connObj);
           canvas.setActiveObject(connObj);
@@ -7765,13 +8117,29 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         onCanvasModified?.();
       }
     },
-    [activeTool, onSelectTool, isPowerClipEditing, onCanvasModified, onSelectionChange]
+    [activeTool, onSelectTool, isPowerClipEditing, onCanvasModified, onSelectionChange, onUpdateProperties, lockObjForShapeTool]
   );
 
-  // Double-click handler: PowerClip Edit mode, Bezier finish, or Page Setup
+  // Double-click handler: Import Original Size, PowerClip Edit mode, Bezier finish, or Page Setup
   const handleDoubleClick = useCallback(
     (opt?: any) => {
       const canvas = fabricRef.current;
+
+      // Double-clicking anywhere during Import Placement places object at 100% original size
+      if (pendingImportRef.current && canvas) {
+        const pointer = opt?.e
+          ? canvas.getScenePoint(opt.e as MouseEvent)
+          : { x: (pageConfigRef.current?.width || 612) / 2, y: (pageConfigRef.current?.height || 792) / 2 };
+        importDragRef.current = null;
+        setImportMarquee(null);
+        setCadHud(null);
+        onPlacePendingImportRef.current?.({
+          mode: 'original',
+          x: pointer.x,
+          y: pointer.y,
+        });
+        return;
+      }
 
       // Shape Tool Double-Click:
       // - Double-click node -> Delete node
@@ -7812,14 +8180,36 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             }
             return;
           }
-        } else {
-          const hitTarget = resolveEventTarget(canvas, opt.e, opt);
-          if (hitTarget && hitTarget.type !== 'path' && onConvertToCurves) {
-            canvas.setActiveObject(hitTarget);
-            onSelectionChange(hitTarget);
-            onConvertToCurves();
-            return;
-          }
+        }
+
+        const hitTarget = resolveEventTarget(canvas, opt.e, opt);
+        if (
+          hitTarget &&
+          hitTarget.type !== 'path' &&
+          !(hitTarget as any).isDimension &&
+          !(hitTarget as any).isGuideline &&
+          onConvertToCurves
+        ) {
+          canvas.setActiveObject(hitTarget);
+          onSelectionChange(hitTarget);
+          onConvertToCurves();
+          return;
+        }
+        if (
+          hitTarget &&
+          hitTarget !== curPath &&
+          hitTarget.type === 'path' &&
+          !(hitTarget as any).isDimension &&
+          !(hitTarget as any).isGuideline
+        ) {
+          lockObjForShapeTool(hitTarget);
+          canvas.setActiveObject(hitTarget);
+          onSelectionChange(hitTarget);
+          selectedNodeIndicesRef.current = [];
+          activeSegmentRef.current = null;
+          syncCurveOverlay(hitTarget as fabric.Path);
+          canvas.requestRenderAll();
+          return;
         }
       }
 
@@ -7887,6 +8277,23 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         return;
       }
 
+      // Double-clicking a Curve (fabric.Path) with Pick tool enters Shape Tool node editing immediately
+      if (
+        (activeTool === 'pick' || activeTool === 'freehand_pick') &&
+        target &&
+        target.type === 'path' &&
+        !isPC &&
+        !isSymGroup &&
+        !(target as any).isDimension &&
+        !(target as any).isGuideline &&
+        !(target as any).isTextOnPath
+      ) {
+        canvas?.setActiveObject(target);
+        onSelectionChange(target);
+        onSelectTool('shape');
+        return;
+      }
+
       if (['bezier', 'pen', 'b_spline', 'polyline'].includes(activeTool) && bezierNodesRef.current.length > 0) {
         if (bezierPreviewRef.current && canvas) {
           const obj = bezierPreviewRef.current;
@@ -7951,6 +8358,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       onSelectionChange,
       syncCurveOverlay,
       applyCropRegionToCanvas,
+      lockObjForShapeTool,
     ]
   );
 
@@ -8337,6 +8745,28 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     const canvas = fabricRef.current;
     if (!canvas) return;
 
+    const handleBeforeTransform = (opt: any) => {
+      if (activeToolRef.current === 'shape') {
+        (canvas as any)._currentTransform = null;
+        if (opt?.transform) {
+          opt.transform.action = '';
+        }
+        return;
+      }
+      const t = opt?.transform;
+      if (!t || t.action !== 'rotate' || !t.target || (t.target as any).isGuideline) return;
+      const centeredKey = (canvas as any).centeredKey;
+      const altCentered = centeredKey && opt?.e?.[centeredKey];
+      if (altCentered) return;
+      const { originX, originY } = resolveOriginAxes(objectOriginRef.current);
+      t.originX = originX;
+      t.originY = originY;
+      if (t.original) {
+        t.original.originX = originX;
+        t.original.originY = originY;
+      }
+    };
+
     const handleObjectRotating = (e: any) => {
       const target = e?.target as fabric.FabricObject | undefined;
       if (target) {
@@ -8349,9 +8779,10 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             text: `Guide ∠ ${deg}°`,
           });
         } else {
+          const anchorPt = getObjectAnchorCoords(target, objectOriginRef.current);
           setCadHud({
-            x: target.left || 0,
-            y: target.top || 0,
+            x: anchorPt.x,
+            y: anchorPt.y,
             text: `∠ ${deg}°`,
           });
         }
@@ -8369,6 +8800,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     canvas.on('mouse:move', handleMouseMove);
     canvas.on('mouse:up', handleMouseUp);
     canvas.on('mouse:dblclick', handleDoubleClick);
+    canvas.on('before:transform', handleBeforeTransform);
     canvas.on('object:moving', handleObjectMoving);
     canvas.on('object:scaling', handleObjectScaling);
     canvas.on('object:rotating', handleObjectRotating);
@@ -8388,7 +8820,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         return;
       }
 
-      if (activeToolRef.current === 'zoom') {
+      if (!pendingImportRef.current && activeToolRef.current === 'zoom') {
         const desk = deskRef.current;
         const rect = desk ? desk.getBoundingClientRect() : { left: 0, top: 0 };
         const screenX = e.clientX - rect.left;
@@ -8546,7 +8978,14 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           if (inside.length === 0) {
             const allPaths = [...canvas.getObjects()]
               .reverse()
-              .filter((o): o is fabric.Path => o.type === 'path' && o.visible !== false);
+              .filter(
+                (o): o is fabric.Path =>
+                  o.type === 'path' &&
+                  o.visible !== false &&
+                  !(o as any).isDimension &&
+                  !(o as any).isGuideline &&
+                  !(o as any).excludeFromExport
+              );
             for (const candidatePath of allPaths) {
               const cData = extractEditableCurveData(candidatePath);
               const cInside = cData.nodes
@@ -8555,6 +8994,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
               if (cInside.length > 0) {
                 targetPath = candidatePath;
                 inside = cInside;
+                lockObjForShapeTool(candidatePath);
                 canvas.setActiveObject(candidatePath);
                 onSelectionChange(candidatePath);
                 break;
@@ -8596,22 +9036,52 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
 
     const handleContextMenu = (e: MouseEvent) => {
       e.preventDefault();
+      if (pendingImportRef.current) {
+        e.stopPropagation();
+        return;
+      }
       if (activeToolRef.current === 'zoom') {
         e.stopPropagation();
         return;
       }
+      const curActive = canvas.getActiveObject();
       const target = resolveEventTarget(canvas, e);
-      if (target && typeof canvas.setActiveObject === 'function') {
-        canvas.setActiveObject(target);
-        canvas.requestRenderAll();
-        onSelectionChange(target);
-      } else {
-        const active = canvas.getActiveObject();
-        if (active) {
-          canvas.discardActiveObject();
-          canvas.requestRenderAll();
-          onSelectionChange(null);
+
+      if (curActive && curActive.type === 'activeselection') {
+        const scenePt = canvas.getScenePoint(e);
+        const members =
+          typeof (curActive as fabric.ActiveSelection).getObjects === 'function'
+            ? (curActive as fabric.ActiveSelection).getObjects()
+            : [];
+        const br =
+          typeof curActive.getBoundingRect === 'function' ? curActive.getBoundingRect() : null;
+        const inActiveBBox =
+          !!br &&
+          scenePt.x >= br.left &&
+          scenePt.x <= br.left + br.width &&
+          scenePt.y >= br.top &&
+          scenePt.y <= br.top + br.height;
+        const hitsMember =
+          !!target &&
+          (target === curActive ||
+            members.includes(target) ||
+            (target as any).group === curActive);
+        if (inActiveBBox || hitsMember) {
+          setContextMenuPos({ x: e.clientX, y: e.clientY });
+          return;
         }
+      }
+
+      if (target && typeof canvas.setActiveObject === 'function') {
+        if (target !== curActive) {
+          canvas.setActiveObject(target);
+          canvas.requestRenderAll();
+          onSelectionChange(target);
+        }
+      } else if (curActive) {
+        canvas.discardActiveObject();
+        canvas.requestRenderAll();
+        onSelectionChange(null);
       }
       setContextMenuPos({ x: e.clientX, y: e.clientY });
     };
@@ -8627,6 +9097,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       canvas.off('mouse:move', handleMouseMove);
       canvas.off('mouse:up', handleMouseUp);
       canvas.off('mouse:dblclick', handleDoubleClick);
+      canvas.off('before:transform', handleBeforeTransform);
       canvas.off('object:moving', handleObjectMoving);
       canvas.off('object:scaling', handleObjectScaling);
       canvas.off('object:rotating', handleObjectRotating);
@@ -8826,8 +9297,21 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         <div
           ref={deskRef}
           onContextMenu={(e) => {
-            if (activeTool === 'zoom') {
+            if (activeTool === 'zoom' || pendingImport) {
               e.preventDefault();
+            }
+          }}
+          onDragOver={(e) => {
+            if (e.dataTransfer?.types?.includes('Files')) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+            }
+          }}
+          onDrop={(e) => {
+            const file = e.dataTransfer?.files?.[0];
+            if (file && onImportDroppedFileRef.current) {
+              e.preventDefault();
+              onImportDroppedFileRef.current(file);
             }
           }}
           className="flex-1 relative overflow-hidden flex items-center justify-center"
@@ -10968,10 +11452,12 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                           top: `${my}px`,
                           transform: 'translate(-50%, -50%)',
                         }}
-                        className="absolute z-25 pointer-events-auto flex items-center gap-1"
+                        onMouseDown={(e) => e.stopPropagation()}
+                        className="absolute z-[25] pointer-events-auto flex items-center gap-1"
                       >
                         <button
                           type="button"
+                          onMouseDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
                             setEditingDim({
@@ -11008,10 +11494,12 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                           top: `${by}px`,
                           transform: 'translate(-50%, -50%)',
                         }}
-                        className="absolute z-25 pointer-events-auto"
+                        onMouseDown={(e) => e.stopPropagation()}
+                        className="absolute z-[25] pointer-events-auto"
                       >
                         <button
                           type="button"
+                          onMouseDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();
                             onOpenParametersManager?.();
@@ -11043,8 +11531,9 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                         top: `${editingDim.y}px`,
                         transform: 'translate(-50%, -50%)',
                       }}
+                      onMouseDown={(e) => e.stopPropagation()}
                       onClick={(e) => e.stopPropagation()}
-                      className="absolute z-35 pointer-events-auto flex items-center gap-1 bg-slate-900 border border-cyan-400 rounded px-2 py-1 shadow-xl text-white"
+                      className="absolute z-[35] pointer-events-auto flex items-center gap-1 bg-slate-900 border border-cyan-400 rounded px-2 py-1 shadow-xl text-white"
                     >
                       <span className="text-[10px] font-mono text-cyan-300 font-semibold">
                         {editingDim.name} =
@@ -11231,6 +11720,47 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             );
           })()}
 
+          {/* Interactive Import Placement Window Preview */}
+          {importMarquee && pendingImport && (() => {
+            const sx1 = pan.x + importMarquee.dragX1 * zoomLevel;
+            const sy1 = pan.y + importMarquee.dragY1 * zoomLevel;
+            const sw = Math.max(1, (importMarquee.dragX2 - importMarquee.dragX1) * zoomLevel);
+            const sh = Math.max(1, (importMarquee.dragY2 - importMarquee.dragY1) * zoomLevel);
+            const fx = pan.x + importMarquee.fitX * zoomLevel;
+            const fy = pan.y + importMarquee.fitY * zoomLevel;
+            const fw = Math.max(1, importMarquee.fitW * zoomLevel);
+            const fh = Math.max(1, importMarquee.fitH * zoomLevel);
+            return (
+              <svg className="absolute inset-0 w-full h-full pointer-events-none z-30 overflow-visible">
+                {!importMarquee.freeStretch && (Math.abs(sw - fw) > 2 || Math.abs(sh - fh) > 2) && (
+                  <rect
+                    x={sx1}
+                    y={sy1}
+                    width={sw}
+                    height={sh}
+                    fill="none"
+                    stroke="rgba(148, 163, 184, 0.65)"
+                    strokeWidth="1"
+                    strokeDasharray="3 3"
+                  />
+                )}
+                <rect
+                  x={fx}
+                  y={fy}
+                  width={fw}
+                  height={fh}
+                  fill="rgba(0, 120, 215, 0.14)"
+                  stroke="#0078d7"
+                  strokeWidth="1.5"
+                  strokeDasharray="5 3"
+                />
+                {/* Crosshair diagonals inside placement window */}
+                <line x1={fx} y1={fy} x2={fx + fw} y2={fy + fh} stroke="rgba(0, 120, 215, 0.35)" strokeWidth="1" />
+                <line x1={fx + fw} y1={fy} x2={fx} y2={fy + fh} stroke="rgba(0, 120, 215, 0.35)" strokeWidth="1" />
+              </svg>
+            );
+          })()}
+
           {/* Collaborative Remote Cursors Overlay */}
           {collaborators
             .filter((user) => user.id !== currentUser.id && user.cursor)
@@ -11393,8 +11923,11 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           onClose={() => setContextMenuPos(null)}
           onUndo={onUndo}
           onRedo={onRedo}
+          onRepeat={onRepeat}
           canUndo={canUndo}
           canRedo={canRedo}
+          canRepeat={canRepeat}
+          repeatLabel={repeatLabel}
           canPaste={canPaste}
           onCut={onCut}
           onCopy={onCopy}

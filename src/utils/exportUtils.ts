@@ -1807,3 +1807,173 @@ export async function importFromJSON(
     return false;
   }
 }
+
+/**
+ * Extracts a single placeable FabricObject (or Group) from an imported SVG, DWG/DXF,
+ * or NDR/JSON file without mutating or clearing the current canvas.
+ * Returns null if the file contains no placeable objects.
+ */
+export async function extractImportObjectFromFile(
+  file: File,
+  pageHeight = 792
+): Promise<fabric.FabricObject | null> {
+  try {
+    const text = await file.text();
+    const trimmed = text.trim();
+
+    let data: any = null;
+
+    const metaMatch = trimmed.match(
+      /<metadata[^>]*id=["']tracedraw-ndr-project["'][^>]*>([\s\S]*?)<\/metadata>/i
+    );
+    if (metaMatch && metaMatch[1]) {
+      data = JSON.parse(base64ToUtf8(metaMatch[1]));
+    } else {
+      const commentMatch = trimmed.match(/<!--\s*TRACEDRAW_NDR:([A-Za-z0-9+/=]+)\s*-->/);
+      if (commentMatch && commentMatch[1]) {
+        data = JSON.parse(base64ToUtf8(commentMatch[1]));
+      }
+    }
+
+    if (!data && trimmed.startsWith('{')) {
+      data = JSON.parse(trimmed);
+    }
+
+    if (data) {
+      const canvasData = data.canvasData || data;
+      const rawObjs = Array.isArray(canvasData?.objects) ? canvasData.objects : [];
+      if (rawObjs.length > 0) {
+        const enlivened = await fabric.util.enlivenObjects<fabric.FabricObject>(rawObjs);
+        const visible = enlivened.filter((o) => o && !(o as any).isGuideline);
+        if (visible.length === 1) {
+          disableObjectCaching(visible[0]);
+          return visible[0];
+        }
+        if (visible.length > 1) {
+          visible.forEach((o) => disableObjectCaching(o));
+          const grp = new fabric.Group(visible, { originX: 'left', originY: 'top' });
+          disableObjectCaching(grp);
+          return grp;
+        }
+      }
+      return null;
+    }
+
+    if (trimmed.includes('<svg')) {
+      const result = await fabric.loadSVGFromString(trimmed);
+      const objs = (result.objects || []).filter(Boolean) as fabric.FabricObject[];
+      if (objs.length === 0) return null;
+      const obj = objs.length === 1 ? objs[0] : fabric.util.groupSVGElements(objs, result.options);
+      disableObjectCaching(obj);
+      return obj;
+    }
+
+    if (
+      trimmed.includes('ENTITIES') &&
+      (trimmed.includes('SECTION') || trimmed.includes('LWPOLYLINE') || trimmed.includes('LINE'))
+    ) {
+      const rawLines = text.split(/\r?\n/);
+      const pairs: Array<{ code: number; value: string }> = [];
+      for (let i = 0; i + 1 < rawLines.length; i += 2) {
+        const code = parseInt(rawLines[i].trim(), 10);
+        if (!Number.isNaN(code)) {
+          pairs.push({ code, value: rawLines[i + 1].trim() });
+        }
+      }
+      const pageH = pageHeight || 792;
+      const imported: fabric.FabricObject[] = [];
+      let inEntities = false;
+      let curType = '';
+      let entityTags: Array<{ code: number; value: string }> = [];
+
+      const flushEntity = () => {
+        if (!curType || entityTags.length === 0) return;
+        const getNum = (c: number, def = 0) => {
+          const found = entityTags.find((t) => t.code === c);
+          return found ? Number(found.value) || def : def;
+        };
+        const getStr = (c: number, def = '') => {
+          const found = entityTags.find((t) => t.code === c);
+          return found ? found.value : def;
+        };
+
+        if (curType === 'LINE') {
+          const x1 = getNum(10);
+          const y1 = pageH - getNum(20);
+          const x2 = getNum(11);
+          const y2 = pageH - getNum(21);
+          imported.push(new fabric.Line([x1, y1, x2, y2], { stroke: '#111827', strokeWidth: 1.5, fill: 'transparent' }));
+        } else if (curType === 'CIRCLE') {
+          const cx = getNum(10);
+          const cy = pageH - getNum(20);
+          const r = Math.max(1, getNum(40, 10));
+          imported.push(
+            new fabric.Circle({
+              left: cx - r,
+              top: cy - r,
+              radius: r,
+              fill: 'transparent',
+              stroke: '#111827',
+              strokeWidth: 1.5,
+            })
+          );
+        } else if (curType === 'LWPOLYLINE') {
+          const xs = entityTags.filter((t) => t.code === 10).map((t) => Number(t.value) || 0);
+          const ys = entityTags.filter((t) => t.code === 20).map((t) => pageH - (Number(t.value) || 0));
+          const isClosed = (getNum(70, 0) & 1) === 1;
+          const pts = xs.map((x, idx) => ({ x, y: ys[idx] ?? pageH }));
+          if (pts.length >= 2) {
+            const Ctor = isClosed ? fabric.Polygon : fabric.Polyline;
+            imported.push(new Ctor(pts, { fill: 'transparent', stroke: '#111827', strokeWidth: 1.5 }));
+          }
+        } else if (curType === 'TEXT') {
+          const x = getNum(10);
+          const y = pageH - getNum(20);
+          const fontSize = Math.max(6, getNum(40, 16));
+          const angle = -getNum(50, 0);
+          const content = getStr(1, '');
+          if (content) {
+            imported.push(new fabric.IText(content, { left: x, top: y, fontSize, angle, fill: '#111827' }));
+          }
+        }
+      };
+
+      for (const p of pairs) {
+        if (p.code === 2 && p.value === 'ENTITIES') {
+          inEntities = true;
+          continue;
+        }
+        if (inEntities && p.code === 0 && p.value === 'ENDSEC') {
+          flushEntity();
+          inEntities = false;
+          continue;
+        }
+        if (!inEntities) continue;
+        if (p.code === 0) {
+          flushEntity();
+          curType = p.value;
+          entityTags = [];
+        } else {
+          entityTags.push(p);
+        }
+      }
+
+      if (imported.length === 1) {
+        disableObjectCaching(imported[0]);
+        return imported[0];
+      }
+      if (imported.length > 1) {
+        imported.forEach((o) => disableObjectCaching(o));
+        const grp = new fabric.Group(imported, { originX: 'left', originY: 'top' });
+        disableObjectCaching(grp);
+        return grp;
+      }
+    }
+
+    return null;
+  } catch (err) {
+    console.error('Failed to extract importable object:', err);
+    return null;
+  }
+}
+

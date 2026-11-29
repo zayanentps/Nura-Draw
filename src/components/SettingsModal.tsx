@@ -47,7 +47,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const isDark = theme === 'dark';
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+    <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
       <div
         className={`w-[520px] rounded border shadow-2xl overflow-hidden flex flex-col ${
           isDark ? 'bg-[#4d5056] border-[#6a6e77] text-zinc-100' : 'bg-[#f5f5f7] border-zinc-400 text-zinc-900'

@@ -3,6 +3,17 @@ import * as fabric from 'fabric';
 import { PageConfig, PropertyState, ThemeMode, ToolType } from '../../types';
 import { POPULAR_FONTS, FONT_SIZES } from '../../utils/fonts';
 import { ensureObjectId } from '../../utils/canvasHelpers';
+import { canShapeSelection, type ShapeOperation } from '../../utils/shapingEngine';
+import {
+  IconShapeCombine,
+  IconShapeWeld,
+  IconShapeTrim,
+  IconShapeIntersect,
+  IconShapeSimplify,
+  IconShapeFrontMinusBack,
+  IconShapeBackMinusFront,
+  IconShapeBoundary,
+} from '../NuraTopPanelIcons';
 import { LiveEmbossSection } from '../EmbossControlsPanel';
 import { Plus, Trash2, Check, ExternalLink, Sparkles, Copy } from 'lucide-react';
 
@@ -41,6 +52,7 @@ interface ExtendedWindowDockersProps {
   onAddPage?: () => void;
   onSelectTool?: (tool: ToolType) => void;
   onConvertToCurves?: () => void;
+  onShapeOperation?: (op: ShapeOperation) => void;
   theme?: ThemeMode;
   onRefresh?: () => void;
 }
@@ -71,6 +83,7 @@ export const ExtendedWindowDockers: React.FC<ExtendedWindowDockersProps> = ({
   onAddPage,
   onSelectTool,
   onConvertToCurves,
+  onShapeOperation,
   theme = 'light',
   onRefresh,
 }) => {
@@ -548,10 +561,42 @@ export const ExtendedWindowDockers: React.FC<ExtendedWindowDockersProps> = ({
 
   // 8. Shape
   if (dockerId === 'shape') {
+    const canShape = canShapeSelection(selectedObject);
+    const shapeOps: { op: ShapeOperation; label: string; Icon: React.FC<{ className?: string }> }[] = [
+      { op: 'weld', label: 'Weld', Icon: IconShapeWeld },
+      { op: 'trim', label: 'Trim', Icon: IconShapeTrim },
+      { op: 'intersect', label: 'Intersect', Icon: IconShapeIntersect },
+      { op: 'simplify', label: 'Simplify', Icon: IconShapeSimplify },
+      { op: 'front_minus_back', label: 'Front Minus Back', Icon: IconShapeFrontMinusBack },
+      { op: 'back_minus_front', label: 'Back Minus Front', Icon: IconShapeBackMinusFront },
+      { op: 'create_boundary', label: 'Create Boundary', Icon: IconShapeBoundary },
+      { op: 'combine', label: 'Combine (Ctrl+L)', Icon: IconShapeCombine },
+    ];
     return (
       <div className="p-3 space-y-3 text-xs">
-        <div className="font-semibold">Shaping &amp; Curve Operations</div>
-        <div className="space-y-1.5">
+        <div className="font-semibold">Shaping &amp; Boolean Operations</div>
+        <div className="grid grid-cols-2 gap-1.5">
+          {shapeOps.map(({ op, label, Icon }) => (
+            <button
+              key={op}
+              disabled={!canShape}
+              onClick={() => onShapeOperation?.(op)}
+              className={`py-1.5 px-2 border rounded text-left flex items-center gap-1.5 disabled:opacity-40 cursor-pointer disabled:cursor-default ${btnCls}`}
+              title={canShape ? label : 'Select 2 or more objects (or a Group)'}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate text-[11px]">{label}</span>
+            </button>
+          ))}
+        </div>
+        {!canShape && (
+          <div className="text-[10.5px] opacity-70">
+            Select two or more overlapping objects (or a Group) to enable Weld, Trim, Intersect, Simplify, and related commands.
+          </div>
+        )}
+
+        <div className="pt-2 border-t border-zinc-300/60 dark:border-zinc-700 space-y-1.5">
+          <div className="font-semibold text-[11px] opacity-80">Curve Node Editing</div>
           <button
             disabled={!selectedObject}
             onClick={() => onConvertToCurves?.()}

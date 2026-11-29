@@ -96,7 +96,7 @@ import {
   IconShapeBackMinusFront,
   IconShapeBoundary,
 } from './NuraTopPanelIcons';
-import type { ShapeOperation } from '../utils/shapingEngine';
+import { canShapeSelection, type ShapeOperation } from '../utils/shapingEngine';
 import {
   SHADOW_PRESETS,
   extractTargetShadowForUi,
@@ -266,6 +266,8 @@ interface NuraTopPanelProps {
   selectedObject: any | null;
   properties: PropertyState;
   onUpdateProperties: (props: Partial<PropertyState>) => void;
+  objectOrigin?: number;
+  onChangeObjectOrigin?: (origin: number) => void;
   pageConfig: PageConfig;
   onUpdatePageConfig: (config: Partial<PageConfig>) => void;
   onRotate: (deltaAngle: number) => void;
@@ -325,13 +327,17 @@ interface NuraTopPanelProps {
   onImport?: () => void;
   onQuickExport?: (format: 'ndr' | 'dwg' | 'svg' | 'pdf' | 'png' | 'json', scale?: number) => void;
   onSendTo?: (target: 'desktop' | 'mail' | 'cloud') => void;
-  onPrintMerge?: (action: 'insert_field' | 'csv') => void;
+  onPrintMerge?: (
+    action: 'create_load' | 'edit' | 'merge_new_doc' | 'perform' | 'insert_field' | 'toggle_toolbar'
+  ) => void;
+  hasPrintMergeData?: boolean;
   onPrint?: () => void;
   onPrintPreview?: () => void;
   onExit?: () => void;
   // Extended Edit Menu actions matching edit_tab_c6f39bd0.jpg
   undoLabel?: string;
   canRepeat?: boolean;
+  repeatLabel?: string;
   onRepeat?: () => void;
   isFocusMode?: boolean;
   onBringIntoFocus?: () => void;
@@ -561,6 +567,8 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   selectedObject,
   properties,
   onUpdateProperties,
+  objectOrigin,
+  onChangeObjectOrigin,
   pageConfig,
   onUpdatePageConfig,
   onRotate,
@@ -627,11 +635,13 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   onQuickExport,
   onSendTo,
   onPrintMerge,
+  hasPrintMergeData = false,
   onPrint,
   onPrintPreview,
   onExit,
   undoLabel = '',
   canRepeat = false,
+  repeatLabel = 'Repeat',
   onRepeat,
   isFocusMode = false,
   onBringIntoFocus,
@@ -706,7 +716,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   onUpdateCropToolsConfig,
   onCropAction,
   onAutofitPage,
-  currentFill = '#00a651',
+  currentFill = 'transparent',
   currentStroke = '#000000',
   parametricState,
   onOpenParametersManager,
@@ -882,7 +892,24 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   };
   const [showCollabModal, setShowCollabModal] = useState(false);
   const isDark = theme === 'dark';
-  const [selectedAnchor, setSelectedAnchor] = useState<number>(0); // 0-8, 0 is Top-Left (NuraDraw standard)
+  const [selectedAnchor, setSelectedAnchor] = useState<number>(4); // 0-8, 4 is Center
+  const activeAnchor = objectOrigin !== undefined ? objectOrigin : selectedAnchor;
+  const handleSelectAnchor = (idx: number) => {
+    setSelectedAnchor(idx);
+    onChangeObjectOrigin?.(idx);
+  };
+  const ORIGIN_LABELS = [
+    'Origin: Top-Left',
+    'Origin: Top-Center',
+    'Origin: Top-Right',
+    'Origin: Middle-Left',
+    'Origin: Center',
+    'Origin: Middle-Right',
+    'Origin: Bottom-Left',
+    'Origin: Bottom-Center',
+    'Origin: Bottom-Right',
+  ];
+  const [numDraft, setNumDraft] = useState<{ field: string; value: string } | null>(null);
   const [cornerStyle, setCornerStyle] = useState<'round' | 'scallop' | 'chamfer'>('round');
   const [lockRatio, setLockRatio] = useState<boolean>(false);
   const [lockCorners, setLockCorners] = useState<boolean>(true);
@@ -983,7 +1010,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   const isTransparencyTool = activeTool === 'transparency';
   const isEyedropperTool = activeTool === 'eyedropper';
   const isZoomTool = activeTool === 'zoom' || activeTool === 'pan';
-  const isText = (selectedObject && (selectedObject.type === 'i-text' || selectedObject.type === 'text')) || (activeTool === 'text');
+  const canShape = canShapeSelection(selectedObject);
+  const isText =
+    !canShape &&
+    ((selectedObject && (selectedObject.type === 'i-text' || selectedObject.type === 'text')) ||
+      activeTool === 'text');
   const isRect = selectedObject && selectedObject.type === 'rect';
 
   const handleTransformCase = (mode: 'upper' | 'lower' | 'title') => {
@@ -1586,9 +1617,50 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <span className="text-[10px] text-zinc-600 dark:text-zinc-400">▶</span>
                     </button>
                     {activeFileSubmenu === 'print_merge' && (
-                      <div className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border ${
+                      <div className={`absolute left-full top-0 ml-0.5 w-60 rounded-xs shadow-xl py-1 z-50 border ${
                         isDark ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100' : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
                       }`}>
+                        <button
+                          onClick={() => {
+                            onPrintMerge?.('create_load');
+                            setActiveMenu(null);
+                          }}
+                          className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white font-medium"
+                        >
+                          Create/Load Print Merge...
+                        </button>
+                        <button
+                          disabled={!hasPrintMergeData}
+                          onClick={() => {
+                            onPrintMerge?.('edit');
+                            setActiveMenu(null);
+                          }}
+                          className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white disabled:opacity-40 disabled:pointer-events-none"
+                        >
+                          Edit Print Merge...
+                        </button>
+                        <div className={`h-px my-1 mx-2 ${isDark ? 'bg-zinc-700' : 'bg-zinc-300'}`} />
+                        <button
+                          disabled={!hasPrintMergeData}
+                          onClick={() => {
+                            onPrintMerge?.('merge_new_doc');
+                            setActiveMenu(null);
+                          }}
+                          className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white disabled:opacity-40 disabled:pointer-events-none"
+                        >
+                          Merge to New Document
+                        </button>
+                        <button
+                          disabled={!hasPrintMergeData}
+                          onClick={() => {
+                            onPrintMerge?.('perform');
+                            setActiveMenu(null);
+                          }}
+                          className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white disabled:opacity-40 disabled:pointer-events-none"
+                        >
+                          Perform Print Merge...
+                        </button>
+                        <div className={`h-px my-1 mx-2 ${isDark ? 'bg-zinc-700' : 'bg-zinc-300'}`} />
                         <button
                           onClick={() => {
                             onPrintMerge?.('insert_field');
@@ -1596,16 +1668,17 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           }}
                           className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white"
                         >
-                          Insert Merge Field (&lt;&lt;Name&gt;&gt;)
+                          Insert Merge Field (&lt;Name&gt;)
                         </button>
                         <button
+                          disabled={!hasPrintMergeData}
                           onClick={() => {
-                            onPrintMerge?.('csv');
+                            onPrintMerge?.('toggle_toolbar');
                             setActiveMenu(null);
                           }}
-                          className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white"
+                          className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white disabled:opacity-40 disabled:pointer-events-none"
                         >
-                          Load CSV / Perform Merge...
+                          Toggle Print Merge Toolbar
                         </button>
                       </div>
                     )}
@@ -1741,7 +1814,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                   >
                     <span className="flex items-center gap-2.5">
                       <IconRepeatMenu className="w-4 h-4 shrink-0" />
-                      <span>Repeat</span>
+                      <span>{repeatLabel || 'Repeat'}</span>
                     </span>
                     <span className="text-zinc-500 dark:text-zinc-400 text-[11px]">Ctrl+R</span>
                   </button>
@@ -2967,7 +3040,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       onShapeOperation?.('combine');
                       setActiveMenu(null);
                     }}
-                    disabled={!selectedObject || selectedObject.type !== 'activeselection'}
+                    disabled={!canShape}
                     className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex justify-between items-center disabled:opacity-40"
                   >
                     <span>Combine</span>
@@ -2996,7 +3069,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           onShapeOperation?.(op);
                           setActiveMenu(null);
                         }}
-                        disabled={!selectedObject || selectedObject.type !== 'activeselection'}
+                        disabled={!canShape}
                         title={label}
                         className="p-1.5 rounded-xs hover:bg-[#0078d7] hover:text-white flex items-center justify-center disabled:opacity-35 cursor-pointer"
                       >
@@ -5455,7 +5528,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
         <div className="h-5 w-px bg-[#c2c5cb] mx-0.5" />
 
         {/* Import, Export, Export PDF */}
-        <button onClick={onOpenJSON} title="Import (Ctrl+I)" className="p-1 hover:bg-[#dbe0e6] rounded-xs border border-transparent hover:border-zinc-300">
+        <button onClick={onImport || onOpenJSON} title="Import (Ctrl+I)" className="p-1 hover:bg-[#dbe0e6] rounded-xs border border-transparent hover:border-zinc-300">
           <IconImportArrow className="w-4 h-4" />
         </button>
         <button onClick={() => onExport('svg')} title="Export Vector SVG (Ctrl+E)" className="p-1 hover:bg-[#dbe0e6] rounded-xs border border-transparent hover:border-zinc-300">
@@ -8071,9 +8144,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                   {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((idx) => (
                     <button
                       key={idx}
-                      onClick={() => setSelectedAnchor(idx)}
-                      className={`w-full h-full rounded-none transition ${
-                        selectedAnchor === idx ? 'bg-[#00aeef] border border-[#0072bc]' : 'bg-[#e5e7eb] hover:bg-[#9ca3af]'
+                      type="button"
+                      title={ORIGIN_LABELS[idx]}
+                      onClick={() => handleSelectAnchor(idx)}
+                      className={`w-full h-full rounded-none transition cursor-pointer ${
+                        activeAnchor === idx ? 'bg-[#00aeef] border border-[#0072bc]' : 'bg-[#e5e7eb] hover:bg-[#9ca3af]'
                       }`}
                     />
                   ))}
@@ -8083,10 +8158,17 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     <span className="w-3.5 text-zinc-500 font-mono text-[11px]">X:</span>
                     <input
                       type="text"
-                      value={`${toDisplay(properties.x)}${unitSuffix}`}
+                      value={numDraft?.field === 'text_x' ? numDraft.value : `${toDisplay(properties.x)}${unitSuffix}`}
+                      onFocus={() => setNumDraft({ field: 'text_x', value: String(toDisplay(properties.x)) })}
                       onChange={(e) => {
-                        const parsed = parseFloat(e.target.value);
+                        const raw = e.target.value;
+                        setNumDraft({ field: 'text_x', value: raw });
+                        const parsed = parseFloat(raw);
                         if (!isNaN(parsed)) onUpdateProperties({ x: fromDisplay(parsed) });
+                      }}
+                      onBlur={() => setNumDraft(null)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
                       }}
                       className="w-16 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
                     />
@@ -8095,10 +8177,17 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     <span className="w-3.5 text-zinc-500 font-mono text-[11px]">Y:</span>
                     <input
                       type="text"
-                      value={`${toDisplay(properties.y)}${unitSuffix}`}
+                      value={numDraft?.field === 'text_y' ? numDraft.value : `${toDisplay(properties.y)}${unitSuffix}`}
+                      onFocus={() => setNumDraft({ field: 'text_y', value: String(toDisplay(properties.y)) })}
                       onChange={(e) => {
-                        const parsed = parseFloat(e.target.value);
+                        const raw = e.target.value;
+                        setNumDraft({ field: 'text_y', value: raw });
+                        const parsed = parseFloat(raw);
                         if (!isNaN(parsed)) onUpdateProperties({ y: fromDisplay(parsed) });
+                      }}
+                      onBlur={() => setNumDraft(null)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
                       }}
                       className="w-16 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
                     />
@@ -8442,9 +8531,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((idx) => (
                 <button
                   key={idx}
-                  onClick={() => setSelectedAnchor(idx)}
-                  className={`w-full h-full rounded-none transition ${
-                    selectedAnchor === idx ? 'bg-[#00aeef] border border-[#0072bc]' : 'bg-[#e5e7eb] hover:bg-[#9ca3af]'
+                  type="button"
+                  title={ORIGIN_LABELS[idx]}
+                  onClick={() => handleSelectAnchor(idx)}
+                  className={`w-full h-full rounded-none transition cursor-pointer ${
+                    activeAnchor === idx ? 'bg-[#00aeef] border border-[#0072bc]' : 'bg-[#e5e7eb] hover:bg-[#9ca3af]'
                   }`}
                 />
               ))}
@@ -8456,10 +8547,17 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                 <span className="w-3.5 text-zinc-500 font-mono text-[11px]">X:</span>
                 <input
                   type="text"
-                  value={`${toDisplay(properties.x)}${unitSuffix}`}
+                  value={numDraft?.field === 'x' ? numDraft.value : `${toDisplay(properties.x)}${unitSuffix}`}
+                  onFocus={() => setNumDraft({ field: 'x', value: String(toDisplay(properties.x)) })}
                   onChange={(e) => {
-                    const parsed = parseFloat(e.target.value);
+                    const raw = e.target.value;
+                    setNumDraft({ field: 'x', value: raw });
+                    const parsed = parseFloat(raw);
                     if (!isNaN(parsed)) onUpdateProperties({ x: fromDisplay(parsed) });
+                  }}
+                  onBlur={() => setNumDraft(null)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
                   }}
                   className="w-18 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
                 />
@@ -8468,10 +8566,17 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                 <span className="w-3.5 text-zinc-500 font-mono text-[11px]">Y:</span>
                 <input
                   type="text"
-                  value={`${toDisplay(properties.y)}${unitSuffix}`}
+                  value={numDraft?.field === 'y' ? numDraft.value : `${toDisplay(properties.y)}${unitSuffix}`}
+                  onFocus={() => setNumDraft({ field: 'y', value: String(toDisplay(properties.y)) })}
                   onChange={(e) => {
-                    const parsed = parseFloat(e.target.value);
+                    const raw = e.target.value;
+                    setNumDraft({ field: 'y', value: raw });
+                    const parsed = parseFloat(raw);
                     if (!isNaN(parsed)) onUpdateProperties({ y: fromDisplay(parsed) });
+                  }}
+                  onBlur={() => setNumDraft(null)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
                   }}
                   className="w-18 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
                 />
@@ -8487,9 +8592,12 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                 <span className="w-4 text-zinc-600 font-bold text-[10px]" title="Object Width">|↔|</span>
                 <input
                   type="text"
-                  value={`${toDisplay(properties.width)}${unitSuffix}`}
+                  value={numDraft?.field === 'width' ? numDraft.value : `${toDisplay(properties.width)}${unitSuffix}`}
+                  onFocus={() => setNumDraft({ field: 'width', value: String(toDisplay(properties.width)) })}
                   onChange={(e) => {
-                    const parsed = parseFloat(e.target.value);
+                    const raw = e.target.value;
+                    setNumDraft({ field: 'width', value: raw });
+                    const parsed = parseFloat(raw);
                     if (!isNaN(parsed) && parsed > 0) {
                       const newW = fromDisplay(parsed);
                       if (lockRatio && properties.width > 0) {
@@ -8500,6 +8608,10 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       }
                     }
                   }}
+                  onBlur={() => setNumDraft(null)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                  }}
                   className="w-18 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
                 />
               </div>
@@ -8507,9 +8619,12 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                 <span className="w-4 text-zinc-600 font-bold text-[10px]" title="Object Height">|↕|</span>
                 <input
                   type="text"
-                  value={`${toDisplay(properties.height)}${unitSuffix}`}
+                  value={numDraft?.field === 'height' ? numDraft.value : `${toDisplay(properties.height)}${unitSuffix}`}
+                  onFocus={() => setNumDraft({ field: 'height', value: String(toDisplay(properties.height)) })}
                   onChange={(e) => {
-                    const parsed = parseFloat(e.target.value);
+                    const raw = e.target.value;
+                    setNumDraft({ field: 'height', value: raw });
+                    const parsed = parseFloat(raw);
                     if (!isNaN(parsed) && parsed > 0) {
                       const newH = fromDisplay(parsed);
                       if (lockRatio && properties.height > 0) {
@@ -8519,6 +8634,10 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         onUpdateProperties({ height: newH });
                       }
                     }
+                  }}
+                  onBlur={() => setNumDraft(null)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
                   }}
                   className="w-18 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
                 />
@@ -8530,18 +8649,80 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               <div className="flex items-center">
                 <input
                   type="text"
-                  readOnly
-                  value="100.0"
-                  className="w-12 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-700"
+                  value={
+                    numDraft?.field === 'scaleX'
+                      ? numDraft.value
+                      : ((selectedObject?.scaleX ?? 1) * 100).toFixed(1)
+                  }
+                  onFocus={() =>
+                    setNumDraft({
+                      field: 'scaleX',
+                      value: ((selectedObject?.scaleX ?? 1) * 100).toFixed(1),
+                    })
+                  }
+                  onChange={(e) => setNumDraft({ field: 'scaleX', value: e.target.value })}
+                  onBlur={() => {
+                    if (numDraft?.field === 'scaleX') {
+                      const pct = parseFloat(numDraft.value);
+                      const baseW = Number(selectedObject?.width || 0);
+                      const curScaleX = Number(selectedObject?.scaleX || 1);
+                      if (!isNaN(pct) && pct > 0 && baseW > 0) {
+                        const nextW = baseW * (pct / 100);
+                        if (lockRatio && curScaleX > 0 && properties.height > 0) {
+                          const factor = (pct / 100) / curScaleX;
+                          onUpdateProperties({ width: nextW, height: properties.height * factor });
+                        } else {
+                          onUpdateProperties({ width: nextW });
+                        }
+                      }
+                    }
+                    setNumDraft(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                  }}
+                  title="Horizontal Scale Factor (%)"
+                  className="w-12 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-700 outline-none focus:border-[#0078d7]"
                 />
                 <span className="text-zinc-500 text-[10px] ml-0.5">%</span>
               </div>
               <div className="flex items-center">
                 <input
                   type="text"
-                  readOnly
-                  value="100.0"
-                  className="w-12 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-700"
+                  value={
+                    numDraft?.field === 'scaleY'
+                      ? numDraft.value
+                      : ((selectedObject?.scaleY ?? 1) * 100).toFixed(1)
+                  }
+                  onFocus={() =>
+                    setNumDraft({
+                      field: 'scaleY',
+                      value: ((selectedObject?.scaleY ?? 1) * 100).toFixed(1),
+                    })
+                  }
+                  onChange={(e) => setNumDraft({ field: 'scaleY', value: e.target.value })}
+                  onBlur={() => {
+                    if (numDraft?.field === 'scaleY') {
+                      const pct = parseFloat(numDraft.value);
+                      const baseH = Number(selectedObject?.height || 0);
+                      const curScaleY = Number(selectedObject?.scaleY || 1);
+                      if (!isNaN(pct) && pct > 0 && baseH > 0) {
+                        const nextH = baseH * (pct / 100);
+                        if (lockRatio && curScaleY > 0 && properties.width > 0) {
+                          const factor = (pct / 100) / curScaleY;
+                          onUpdateProperties({ height: nextH, width: properties.width * factor });
+                        } else {
+                          onUpdateProperties({ height: nextH });
+                        }
+                      }
+                    }
+                    setNumDraft(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                  }}
+                  title="Vertical Scale Factor (%)"
+                  className="w-12 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-700 outline-none focus:border-[#0078d7]"
                 />
                 <span className="text-zinc-500 text-[10px] ml-0.5">%</span>
               </div>
@@ -8585,7 +8766,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
             <div className="h-6 w-px bg-[#c2c5cb] shrink-0" />
 
             {/* Multi-Selection Shaping & Combine Toolbar (Matches reference Property Bar) */}
-            {selectedObject?.type === 'activeselection' ? (
+            {canShape ? (
               <div className="flex items-center gap-0.5 shrink-0">
                 <button
                   onClick={() => onShapeOperation?.('combine')}
@@ -9578,7 +9759,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
 
       {/* Collaboration Dialog */}
       {showCollabModal && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-50">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50">
           <div className="bg-[#f5f5f7] border border-zinc-400 rounded-sm p-4 w-96 shadow-2xl text-zinc-800">
             <div className="flex items-center justify-between pb-2 border-b border-zinc-300">
               <div className="flex items-center space-x-2">

@@ -774,11 +774,11 @@ export function addNodeOnPath(pathObj: fabric.Path, segCmdIndex: number, t: numb
     const mx = p0.x + clampedT * (p1.x - p0.x);
     const my = p0.y + clampedT * (p1.y - p0.y);
     cmds.splice(segCmdIndex, 1, ['L', mx, my], ['L', p1.x, p1.y]);
-    // Shift nodeType indices >= segCmdIndex + 1
+    // Shift nodeType indices >= segCmdIndex by +1 so the displaced segment endpoint keeps its type
     const updatedTypes: Record<number, CurveNodeType> = {};
     for (const [k, v] of Object.entries(nodeTypes)) {
       const ki = Number(k);
-      updatedTypes[ki > segCmdIndex ? ki + 1 : ki] = v;
+      updatedTypes[ki >= segCmdIndex ? ki + 1 : ki] = v;
     }
     updatedTypes[segCmdIndex] = 'cusp';
     (pathObj as any).nodeTypes = updatedTypes;
@@ -811,7 +811,7 @@ export function addNodeOnPath(pathObj: fabric.Path, segCmdIndex: number, t: numb
     const updatedTypes: Record<number, CurveNodeType> = {};
     for (const [k, v] of Object.entries(nodeTypes)) {
       const ki = Number(k);
-      updatedTypes[ki > segCmdIndex ? ki + 1 : ki] = v;
+      updatedTypes[ki >= segCmdIndex ? ki + 1 : ki] = v;
     }
     updatedTypes[segCmdIndex] = 'smooth';
     (pathObj as any).nodeTypes = updatedTypes;
@@ -843,6 +843,8 @@ export function deleteNodesFromPath(pathObj: fabric.Path, cmdIndices: number[]):
     }
   }
 
+  const nodeTypes = getNodeTypesMap(pathObj);
+  const oldToNewIdx = new Map<number, number>();
   const nextCmds: any[][] = [];
   let needNewM = false;
 
@@ -857,19 +859,30 @@ export function deleteNodesFromPath(pathObj: fabric.Path, cmdIndices: number[]):
 
     if (needNewM && (op === 'L' || op === 'C')) {
       const ep = getCmdEndpoint(cmd)!;
+      oldToNewIdx.set(i, nextCmds.length);
       nextCmds.push(['M', ep.x, ep.y]);
       needNewM = false;
     } else if (needNewM && op === 'Z') {
       needNewM = false;
     } else {
+      if (op === 'M' || op === 'L' || op === 'C') {
+        oldToNewIdx.set(i, nextCmds.length);
+      }
       nextCmds.push([...cmd]);
     }
   }
 
   // If path was closed via paired M/last, ensure last command connects back to new M if Z wasn't present
   if (nextCmds.length < 2) return false;
+  const remappedTypes: Record<number, CurveNodeType> = {};
+  for (const [k, v] of Object.entries(nodeTypes)) {
+    const mapped = oldToNewIdx.get(Number(k));
+    if (mapped !== undefined) {
+      remappedTypes[mapped] = v;
+    }
+  }
   pathObj.path = nextCmds as any;
-  (pathObj as any).nodeTypes = {};
+  (pathObj as any).nodeTypes = remappedTypes;
   finalizePathMutation(pathObj, prevOff);
   return true;
 }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import * as fabric from 'fabric';
 import {
   X,
@@ -24,6 +24,83 @@ import {
 import { findObjectById } from '../utils/parametricEngine';
 import { getObjectLabel } from '../utils/canvasHelpers';
 import { UNITS_DATA } from '../utils/units';
+
+interface CommitInputProps {
+  value: string;
+  onCommit: (next: string) => void;
+  placeholder?: string;
+  className?: string;
+  allowEmpty?: boolean;
+}
+
+const CommitInput: React.FC<CommitInputProps> = ({
+  value,
+  onCommit,
+  placeholder,
+  className = '',
+  allowEmpty = false,
+}) => {
+  const [draft, setDraft] = useState(value);
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(value);
+    }
+  }, [value, focused]);
+
+  const commitIfChanged = () => {
+    const trimmed = draft.trim();
+    if (!allowEmpty && trimmed === '') {
+      setDraft(value);
+      return;
+    }
+    if (draft !== value) {
+      onCommit(draft);
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-1 w-full">
+      <input
+        type="text"
+        value={draft}
+        placeholder={placeholder}
+        onFocus={() => setFocused(true)}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => {
+          setFocused(false);
+          commitIfChanged();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commitIfChanged();
+            (e.target as HTMLInputElement).blur();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            setDraft(value);
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+        className={className}
+      />
+      {draft !== value && (
+        <button
+          type="button"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            commitIfChanged();
+          }}
+          title="Apply change (Enter)"
+          className="px-1 py-0.5 rounded-xs bg-cyan-600 hover:bg-cyan-500 text-white shrink-0"
+        >
+          <Check className="w-3 h-3" />
+        </button>
+      )}
+    </div>
+  );
+};
 
 interface ParametersManagerModalProps {
   isOpen: boolean;
@@ -121,12 +198,14 @@ export const ParametersManagerModal: React.FC<ParametersManagerModalProps> = ({
   };
 
   const handleUpdateDim = (id: string, expression: string, name?: string) => {
+    const cleanedName = name !== undefined ? name.trim().replace(/\s+/g, '_') : undefined;
+    const validName = cleanedName && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(cleanedName) ? cleanedName : undefined;
     const nextDims = parametricState.dimConstraints.map((d) =>
       d.id === id
         ? {
             ...d,
             expression,
-            ...(name !== undefined ? { name: name.trim().replace(/\s+/g, '_') || d.name } : {}),
+            ...(validName ? { name: validName } : {}),
           }
         : d
     );
@@ -183,7 +262,13 @@ export const ParametersManagerModal: React.FC<ParametersManagerModalProps> = ({
       g.objectIds.some((id) => resolveObjLabel(id).toLowerCase().includes(q))
   );
 
-  const selectedCount = canvas?.getActiveObjects()?.length || 0;
+  const activeObj = canvas?.getActiveObject();
+  const selectedCount =
+    activeObj?.type === 'activeselection'
+      ? (activeObj as fabric.ActiveSelection).getObjects().length
+      : activeObj
+      ? 1
+      : 0;
 
   return (
     <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/45 p-4">
@@ -320,6 +405,15 @@ export const ParametersManagerModal: React.FC<ParametersManagerModalProps> = ({
                 >
                   + Aligned
                 </button>
+                <button
+                  type="button"
+                  onClick={() => onAddDimConstraint('radius')}
+                  className={`px-1.5 py-0.5 rounded-xs border ${
+                    isDark ? 'border-[#555a64] hover:bg-zinc-700' : 'border-[#c4c8cf] bg-white hover:bg-blue-50'
+                  }`}
+                >
+                  + Radius
+                </button>
               </>
             )}
             {onAddGeomConstraint && (
@@ -350,6 +444,24 @@ export const ParametersManagerModal: React.FC<ParametersManagerModalProps> = ({
                   }`}
                 >
                   ◫ Symmetric
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAddGeomConstraint('tangent')}
+                  className={`px-1.5 py-0.5 rounded-xs border ${
+                    isDark ? 'border-[#555a64] hover:bg-zinc-700' : 'border-[#c4c8cf] bg-white hover:bg-cyan-50'
+                  }`}
+                >
+                  ⌖ Tangent
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAddGeomConstraint('fix')}
+                  className={`px-1.5 py-0.5 rounded-xs border ${
+                    isDark ? 'border-[#555a64] hover:bg-zinc-700' : 'border-[#c4c8cf] bg-white hover:bg-cyan-50'
+                  }`}
+                >
+                  🔒 Fix
                 </button>
               </>
             )}
@@ -468,10 +580,9 @@ export const ParametersManagerModal: React.FC<ParametersManagerModalProps> = ({
                     >
                       <td className="px-3 py-1.5 font-mono font-semibold text-cyan-500">{v.name}</td>
                       <td className="px-3 py-1.5">
-                        <input
-                          type="text"
+                        <CommitInput
                           value={v.expression}
-                          onChange={(e) => handleUpdateVar(v.id, { expression: e.target.value })}
+                          onCommit={(expr) => handleUpdateVar(v.id, { expression: expr })}
                           className={`w-full px-2 py-0.5 rounded-xs border font-mono text-[11px] outline-none ${
                             v.error
                               ? 'border-red-500 bg-red-500/10'
@@ -490,10 +601,10 @@ export const ParametersManagerModal: React.FC<ParametersManagerModalProps> = ({
                             }`}
                       </td>
                       <td className="px-3 py-1.5">
-                        <input
-                          type="text"
+                        <CommitInput
                           value={v.comment || ''}
-                          onChange={(e) => handleUpdateVar(v.id, { comment: e.target.value })}
+                          allowEmpty
+                          onCommit={(comment) => handleUpdateVar(v.id, { comment })}
                           placeholder="—"
                           className={`w-full px-1.5 py-0.5 rounded-xs border text-[11px] outline-none ${
                             isDark
@@ -569,10 +680,9 @@ export const ParametersManagerModal: React.FC<ParametersManagerModalProps> = ({
                       }`}
                     >
                       <td className="px-3 py-1.5">
-                        <input
-                          type="text"
+                        <CommitInput
                           value={d.name}
-                          onChange={(e) => handleUpdateDim(d.id, d.expression, e.target.value)}
+                          onCommit={(nextName) => handleUpdateDim(d.id, d.expression, nextName)}
                           className={`w-20 px-1.5 py-0.5 rounded-xs border font-mono font-semibold text-blue-500 outline-none ${
                             isDark ? 'bg-[#24272b] border-[#52565e]' : 'bg-white border-[#cfd4dc]'
                           }`}
@@ -583,10 +693,9 @@ export const ParametersManagerModal: React.FC<ParametersManagerModalProps> = ({
                         {d.objectIds.map(resolveObjLabel).join(' ↔ ')}
                       </td>
                       <td className="px-3 py-1.5">
-                        <input
-                          type="text"
+                        <CommitInput
                           value={d.expression}
-                          onChange={(e) => handleUpdateDim(d.id, e.target.value)}
+                          onCommit={(expr) => handleUpdateDim(d.id, expr)}
                           className={`w-full px-2 py-0.5 rounded-xs border font-mono text-[11px] outline-none ${
                             d.error
                               ? 'border-red-500 bg-red-500/10'

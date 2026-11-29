@@ -116,7 +116,7 @@ export const TextToolsModals: React.FC<TextToolsModalsProps> = ({
         top: 160,
         fontFamily: 'Montserrat',
         fontSize: 32,
-        fill: '#1e293b',
+        fill: '#000000',
       });
       ensureObjectId(txt, 'Artistic Text');
       canvas.add(txt);
@@ -207,7 +207,7 @@ export const TextToolsModals: React.FC<TextToolsModalsProps> = ({
     const baseTop = selectedObject.top || 120;
     const fontSize = (selectedObject as any).fontSize || 18;
     const fontFamily = (selectedObject as any).fontFamily || 'Montserrat';
-    const fill = selectedObject.fill || '#1e293b';
+    const fill = selectedObject.fill || '#000000';
 
     (selectedObject as any).set('text', cols[0] || '');
     selectedObject.set({ width: 180 });

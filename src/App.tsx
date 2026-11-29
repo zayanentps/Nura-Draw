@@ -21,6 +21,8 @@ import {
   GeometricConstraintType,
   DimConstraintKind,
   SmartFillConfig,
+  PendingImportItem,
+  ImportPlacementSpec,
 } from './types';
 import { socketService } from './services/socketService';
 import { NuraTopPanel } from './components/NuraTopPanel';
@@ -34,7 +36,7 @@ import { DockersSidebar, DockerId } from './components/dockers/DockersSidebar';
 import { ExportModal } from './components/ExportModal';
 import { SettingsModal } from './components/SettingsModal';
 import { PageSetupModal } from './components/PageSetupModal';
-import { importFromJSON, exportAsSVG, exportAsPNG, exportAsPDF, exportAsNDR, exportAsDWG } from './utils/exportUtils';
+import { importFromJSON, extractImportObjectFromFile, exportAsSVG, exportAsPNG, exportAsPDF, exportAsNDR, exportAsDWG } from './utils/exportUtils';
 import { pxToUnit, UNITS_DATA } from './utils/units';
 import { separateObjectToCmykPlates } from './utils/cmykSeparation';
 import {
@@ -45,11 +47,24 @@ import {
   AlignMode,
   AlignTarget,
   updateDimensionGroup,
+  getObjectAnchorCoords,
+  setObjectAnchorPosition,
+  resizeObjectWithOrigin,
+  rotateObjectWithOrigin,
+  flipObjectWithOrigin,
 } from './utils/canvasHelpers';
+import {
+  breakApartTextObject,
+  computeSmartDuplicateOffset,
+  getTargetObjectIds,
+  updateSmartDuplicateFromTransform,
+  type SmartDuplicateSession,
+} from './utils/textBreakApart';
 import { convertObjectToCurves } from './utils/curveEngine';
 import {
   executeShapeOperation,
   breakApartCombinedPath,
+  canShapeSelection,
   ShapeOperation,
 } from './utils/shapingEngine';
 import {
@@ -144,6 +159,28 @@ import {
   resolveBlockShadowParent,
 } from './utils/blockShadowHelpers';
 import { extractColorsFromImageElement } from './utils/imageColorExtractor';
+import { PrintMergeWizardModal } from './components/PrintMergeWizardModal';
+import { PrintMergeToolbar } from './components/PrintMergeToolbar';
+import { PrintPreviewModal } from './components/PrintPreviewModal';
+import {
+  PrintMergeDataset,
+  PrintMergeFieldType,
+  generateMergedPagesJson,
+  renderPageJsonsToDataUrls,
+  renderLiveCanvasToPageDataUrl,
+  countPrintMergeFieldsOnCanvas,
+  getActiveMergeRecords,
+} from './utils/printMergeEngine';
+import { DEFAULT_QR_CONFIG, buildQrFabricGroup } from './utils/qrCodeBuilder';
+
+interface DocTabSnapshot {
+  documentName: string;
+  pages: PageConfig[];
+  activePageIndex: number;
+  pageCanvases: Record<number, string>;
+  parametricState: ParametricState;
+  activePageJson: string;
+}
 
 export default function App() {
   // Document metadata & pages (Exact match with TraceDraw image_2b0a935b.png)
@@ -210,11 +247,11 @@ export default function App() {
     fontFamily: 'Montserrat',
     fontWeight: 'bold',
     fontStyle: 'normal',
-    textColor: '#0f172a',
+    textColor: '#000000',
   });
 
   // Colors & Per-Document Palette
-  const [currentFill, setCurrentFill] = useState<string>('#00a651');
+  const [currentFill, setCurrentFill] = useState<string>('transparent');
   const [currentStroke, setCurrentStroke] = useState<string>('#000000');
   const [docPalettes, setDocPalettes] = useState<Record<string, DocumentPaletteSwatch[]>>({});
   const [showPaletteEditor, setShowPaletteEditor] = useState<boolean>(false);
@@ -264,13 +301,17 @@ export default function App() {
 
   // Selected object and properties
   const [selectedObject, setSelectedObject] = useState<fabric.FabricObject | null>(null);
+  const [objectOrigin, setObjectOrigin] = useState<number>(4);
+  const objectOriginRef = useRef<number>(4);
+  objectOriginRef.current = objectOrigin;
+
   const [properties, setProperties] = useState<PropertyState>({
     x: 0,
     y: 0,
     width: 0,
     height: 0,
     angle: 0,
-    fill: '#00a651',
+    fill: 'transparent',
     stroke: '#000000',
     strokeWidth: 0.25,
     strokeDashArray: [],
@@ -392,11 +433,18 @@ export default function App() {
   // Effects Menu Dialog State
   const [activeEffectDialog, setActiveEffectDialog] = useState<EffectDialogState>(null);
 
-  // File Menu Modals & Persistence State (Templates, Cloud, Print Preview, Recent Files, Save/Revert)
+  // File Menu Modals & Persistence State (Templates, Cloud, Print Preview, Print Merge, Recent Files, Save/Revert)
   const [showTemplateModal, setShowTemplateModal] = useState<boolean>(false);
   const [showCloudModal, setShowCloudModal] = useState<boolean>(false);
   const [showPrintPreviewModal, setShowPrintPreviewModal] = useState<boolean>(false);
-  const [printPreviewDataUrl, setPrintPreviewDataUrl] = useState<string>('');
+  const [printPreviewImages, setPrintPreviewImages] = useState<string[]>([]);
+  const [printPreviewImpositionDefault, setPrintPreviewImpositionDefault] = useState<boolean>(false);
+  const handleOpenPrintPreviewRef = useRef<() => void>(() => {});
+  const [printMergeDataset, setPrintMergeDataset] = useState<PrintMergeDataset | null>(null);
+  const [showPrintMergeWizard, setShowPrintMergeWizard] = useState<boolean>(false);
+  const [showPrintMergeToolbar, setShowPrintMergeToolbar] = useState<boolean>(false);
+  const [isPrintMerging, setIsPrintMerging] = useState<boolean>(false);
+  const docTabStatesRef = useRef<Record<string, DocTabSnapshot>>({});
   const [fileToast, setFileToast] = useState<string | null>(null);
   const [recentFiles, setRecentFiles] = useState<{ name: string; savedAt: string; data?: string }[]>(() => {
     try {
@@ -430,7 +478,6 @@ export default function App() {
     document.title = `Nuradraw - ${fileName}${isDirty ? '*' : ''}`;
   }, [documentName, activeDocTab, isDirty]);
   const importInputRef = useRef<HTMLInputElement | null>(null);
-  const csvMergeInputRef = useRef<HTMLInputElement | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setFileToast(msg);
@@ -590,6 +637,7 @@ export default function App() {
   // History stack for Undo / Redo + Edit Menu state
   const canvasRef = useRef<fabric.Canvas | null>(null);
   const historyRef = useRef<string[]>([]);
+  const parametricHistoryRef = useRef<string[]>([]);
   const undoLabelsRef = useRef<string[]>(['']);
   const historyIndexRef = useRef<number>(-1);
   const isRestoringHistoryRef = useRef<boolean>(false);
@@ -599,7 +647,74 @@ export default function App() {
   const [canRedo, setCanRedo] = useState<boolean>(false);
   const [undoLabel, setUndoLabel] = useState<string>('');
   const [canRepeat, setCanRepeat] = useState<boolean>(false);
-  const lastRepeatableRef = useRef<{ type: 'duplicate' | 'clone' | 'align' | 'step_repeat'; payload?: any } | null>(null);
+  const [repeatLabel, setRepeatLabel] = useState<string>('Repeat');
+  const lastRepeatableRef = useRef<{
+    type:
+      | 'duplicate'
+      | 'clone'
+      | 'align'
+      | 'step_repeat'
+      | 'transform'
+      | 'rotate'
+      | 'flip_h'
+      | 'flip_v'
+      | 'group'
+      | 'ungroup'
+      | 'convert_curves'
+      | 'break_apart'
+      | 'shape'
+      | 'paste'
+      | 'delete';
+    payload?: any;
+  } | null>(null);
+  const smartDuplicateRef = useRef<SmartDuplicateSession | null>(null);
+  const transformStartRef = useRef<{
+    ids: string[];
+    center: { x: number; y: number };
+    angle: number;
+    scaleX: number;
+    scaleY: number;
+  } | null>(null);
+  const recordRepeatable = useCallback(
+    (
+      cmd: {
+        type:
+          | 'duplicate'
+          | 'clone'
+          | 'align'
+          | 'step_repeat'
+          | 'transform'
+          | 'rotate'
+          | 'flip_h'
+          | 'flip_v'
+          | 'group'
+          | 'ungroup'
+          | 'convert_curves'
+          | 'break_apart'
+          | 'shape'
+          | 'paste'
+          | 'delete';
+        payload?: any;
+      },
+      label: string
+    ) => {
+      lastRepeatableRef.current = cmd;
+      setCanRepeat(true);
+      setRepeatLabel(label);
+    },
+    []
+  );
+  const syncSmartDuplicatePosition = useCallback((obj: fabric.FabricObject | null | undefined) => {
+    if (!obj || !smartDuplicateRef.current) return;
+    const ids = getTargetObjectIds(obj);
+    const center = obj.getCenterPoint();
+    smartDuplicateRef.current = updateSmartDuplicateFromTransform(
+      smartDuplicateRef.current,
+      ids,
+      { x: center.x, y: center.y },
+      obj.angle || 0
+    );
+  }, []);
   const [isFocusMode, setIsFocusMode] = useState<boolean>(false);
   const preFocusViewRef = useRef<{ zoom: number; vpt: number[] } | null>(null);
   const clipboardRef = useRef<fabric.FabricObject | null>(null);
@@ -695,6 +810,12 @@ export default function App() {
   const [powerClipPicking, setPowerClipPicking] = useState<boolean>(false);
   const powerClipSourceRef = useRef<fabric.FabricObject | null>(null);
   const [powerClipEditingObj, setPowerClipEditingObj] = useState<fabric.FabricObject | null>(null);
+
+  // Interactive Import Placement state (drag window to size, or double-click for original size)
+  const [pendingImport, setPendingImport] = useState<PendingImportItem | null>(null);
+  const pendingImportRef = useRef<PendingImportItem | null>(null);
+  pendingImportRef.current = pendingImport;
+  const handlePlacePendingImportRef = useRef<(spec: ImportPlacementSpec) => void>(() => {});
 
   // Fit Text to Path state
   const [fitTextPicking, setFitTextPicking] = useState<boolean>(false);
@@ -1015,6 +1136,8 @@ export default function App() {
     'embossSourceId',
     'embossSourceDataUrl',
     'preEmbossObjectJson',
+    'printMergeField',
+    'printMergeType',
   ];
 
   // Push history state helper
@@ -1028,18 +1151,27 @@ export default function App() {
     try {
       const label = typeof actionLabel === 'string' ? actionLabel : 'Modify';
       const json = JSON.stringify(activeCanvas.toObject(SERIALIZE_PROPERTIES as any));
-      if (historyIndexRef.current >= 0 && historyRef.current[historyIndexRef.current] === json) {
+      const paramJson = JSON.stringify(parametricStateRef.current);
+      if (
+        historyIndexRef.current >= 0 &&
+        historyRef.current[historyIndexRef.current] === json &&
+        parametricHistoryRef.current[historyIndexRef.current] === paramJson
+      ) {
         return;
       }
       const newHistory = historyRef.current.slice(0, historyIndexRef.current + 1);
+      const newParamHistory = parametricHistoryRef.current.slice(0, historyIndexRef.current + 1);
       const newLabels = undoLabelsRef.current.slice(0, historyIndexRef.current + 1);
       newHistory.push(json);
+      newParamHistory.push(paramJson);
       newLabels.push(label);
       if (newHistory.length > 50) {
         newHistory.shift();
+        newParamHistory.shift();
         newLabels.shift();
       }
       historyRef.current = newHistory;
+      parametricHistoryRef.current = newParamHistory;
       undoLabelsRef.current = newLabels;
       historyIndexRef.current = newHistory.length - 1;
       setCanUndo(historyIndexRef.current > 0);
@@ -1097,6 +1229,7 @@ export default function App() {
       try {
         const json = JSON.stringify(canvasInstance.toObject(SERIALIZE_PROPERTIES as any));
         historyRef.current = [json];
+        parametricHistoryRef.current = [JSON.stringify(parametricStateRef.current)];
         undoLabelsRef.current = [''];
         historyIndexRef.current = 0;
         lastSavedSnapshotRef.current = json;
@@ -1192,59 +1325,102 @@ export default function App() {
       canvas.setActiveObject(cloned);
       canvas.requestRenderAll();
       setSelectedObject(cloned);
+      recordRepeatable({ type: 'paste' }, 'Repeat Paste');
       socketService.sendCanvasUpdate(canvas.toJSON(), 'add');
       pushHistory('Paste');
     } catch (err) {
       console.error('Failed to paste object', err);
     }
-  }, [canvas, pushHistory, powerClipEditingObj]);
+  }, [canvas, pushHistory, powerClipEditingObj, recordRepeatable]);
 
-  // Duplicate object in place (Ctrl+D)
+  // Duplicate object in place with Smart Offset (Ctrl+D)
   const handleDuplicate = useCallback(async () => {
     if (!canvas) return;
     const activeObj = canvas.getActiveObject();
     if (!activeObj || (activeObj as any).isEditing) return;
 
     try {
-      const cloned = await activeObj.clone();
-      canvas.discardActiveObject();
+      const activeIds = getTargetObjectIds(activeObj);
+      const baseCenter = activeObj.getCenterPoint();
+      const baseAngle = activeObj.angle || 0;
+      const { dx, dy, dAngle } = computeSmartDuplicateOffset(
+        smartDuplicateRef.current,
+        activeIds,
+        20,
+        20
+      );
 
-      cloned.set({
-        left: (activeObj.left || 0) + 20,
-        top: (activeObj.top || 0) + 20,
-        evented: true,
-      });
+      let resultObj: fabric.FabricObject;
 
-      if (cloned.type === 'activeselection') {
-        const sel = cloned as fabric.ActiveSelection;
-        sel.canvas = canvas;
-        sel.forEachObject((obj) => {
-          ensureObjectId(obj, getObjectLabel(obj) + ' (Copy)');
+      if (activeObj.type === 'activeselection') {
+        const origChildren = [...(activeObj as fabric.ActiveSelection).getObjects()];
+        canvas.discardActiveObject();
+        const clonedChildren: fabric.FabricObject[] = [];
+        for (const child of origChildren) {
+          const cl = await child.clone();
+          delete (cl as any).id;
+          ensureObjectId(cl, getObjectLabel(child) + ' (Copy)');
+          disableObjectCaching(cl);
           if (powerClipEditingObj) {
-            (obj as any).isPowerClipContent = true;
+            (cl as any).isPowerClipContent = true;
           }
-          canvas.add(obj);
-        });
+          canvas.add(cl);
+          clonedChildren.push(cl);
+        }
+        const sel = new fabric.ActiveSelection(clonedChildren, { canvas });
+        if (dAngle !== 0) {
+          sel.set('angle', baseAngle + dAngle);
+        }
+        sel.setPositionByOrigin(
+          new fabric.Point(baseCenter.x + dx, baseCenter.y + dy),
+          'center',
+          'center'
+        );
         sel.setCoords();
+        resultObj = sel;
       } else {
+        const cloned = await activeObj.clone();
+        canvas.discardActiveObject();
+        delete (cloned as any).id;
         ensureObjectId(cloned, getObjectLabel(activeObj) + ' (Copy)');
+        disableObjectCaching(cloned);
         if (powerClipEditingObj) {
           (cloned as any).isPowerClipContent = true;
         }
+        cloned.set({ evented: true });
+        if (dAngle !== 0) {
+          cloned.set('angle', baseAngle + dAngle);
+        }
+        cloned.setPositionByOrigin(
+          new fabric.Point(baseCenter.x + dx, baseCenter.y + dy),
+          'center',
+          'center'
+        );
         canvas.add(cloned);
+        cloned.setCoords();
+        resultObj = cloned;
       }
 
-      canvas.setActiveObject(cloned);
+      canvas.setActiveObject(resultObj);
       canvas.requestRenderAll();
-      setSelectedObject(cloned);
-      lastRepeatableRef.current = { type: 'duplicate' };
-      setCanRepeat(true);
+      setSelectedObject(resultObj);
+
+      smartDuplicateRef.current = {
+        cloneIds: getTargetObjectIds(resultObj),
+        baseCenter: { x: baseCenter.x, y: baseCenter.y },
+        baseAngle,
+        dx,
+        dy,
+        dAngle,
+      };
+
+      recordRepeatable({ type: 'duplicate' }, 'Repeat Duplicate');
       socketService.sendCanvasUpdate(canvas.toJSON(), 'add');
       pushHistory('Duplicate');
     } catch (err) {
       console.error('Failed to duplicate object', err);
     }
-  }, [canvas, pushHistory, powerClipEditingObj]);
+  }, [canvas, pushHistory, powerClipEditingObj, recordRepeatable]);
 
   // Delete selected object(s) (Delete / Backspace)
   const handleDelete = useCallback(() => {
@@ -1265,9 +1441,10 @@ export default function App() {
     }
     canvas.requestRenderAll();
     setSelectedObject(null);
+    recordRepeatable({ type: 'delete' }, 'Repeat Delete');
     socketService.sendCanvasUpdate(canvas.toJSON(), 'remove');
     pushHistory('Delete');
-  }, [canvas, pushHistory]);
+  }, [canvas, pushHistory, recordRepeatable]);
 
   // Undo (Ctrl+Z) / Redo (Ctrl+Shift+Z / Ctrl+Y) NuraDraw implementation
   const handleUndo = useCallback(async () => {
@@ -1280,12 +1457,21 @@ export default function App() {
       setGroupEditStack([]);
       historyIndexRef.current -= 1;
       const jsonStr = historyRef.current[historyIndexRef.current];
+      const paramStr = parametricHistoryRef.current[historyIndexRef.current];
       if (jsonStr) {
         const parsed = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
         await activeCanvas.loadFromJSON(parsed);
         activeCanvas.forEachObject((obj) => disableObjectCaching(obj));
+        if (paramStr) {
+          try {
+            const parsedParam = JSON.parse(paramStr) as ParametricState;
+            parametricStateRef.current = parsedParam;
+            setParametricState(parsedParam);
+          } catch {}
+        }
         activeCanvas.discardActiveObject();
         (activeCanvas as any).fire('history:restored');
+        (activeCanvas as any).fire('parametric:updated');
         activeCanvas.requestRenderAll();
         setSelectedObject(null);
         setCanUndo(historyIndexRef.current > 0);
@@ -1321,12 +1507,21 @@ export default function App() {
       setGroupEditStack([]);
       historyIndexRef.current += 1;
       const jsonStr = historyRef.current[historyIndexRef.current];
+      const paramStr = parametricHistoryRef.current[historyIndexRef.current];
       if (jsonStr) {
         const parsed = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
         await activeCanvas.loadFromJSON(parsed);
         activeCanvas.forEachObject((obj) => disableObjectCaching(obj));
+        if (paramStr) {
+          try {
+            const parsedParam = JSON.parse(paramStr) as ParametricState;
+            parametricStateRef.current = parsedParam;
+            setParametricState(parsedParam);
+          } catch {}
+        }
         activeCanvas.discardActiveObject();
         (activeCanvas as any).fire('history:restored');
+        (activeCanvas as any).fire('parametric:updated');
         activeCanvas.requestRenderAll();
         setSelectedObject(null);
         setCanUndo(historyIndexRef.current > 0);
@@ -1400,12 +1595,13 @@ export default function App() {
       canvas.setActiveObject(pathObj);
       canvas.requestRenderAll();
       setSelectedObject(pathObj);
+      recordRepeatable({ type: 'convert_curves' }, 'Repeat Convert to Curves');
       socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
       pushHistory('Convert to Curves');
     } catch (err) {
       console.error('Failed to convert to curves', err);
     }
-  }, [canvas, pushHistory]);
+  }, [canvas, pushHistory, recordRepeatable]);
 
   const handleBringIntoFocus = useCallback(() => {
     if (!canvas || !selectedObject) return;
@@ -1469,10 +1665,11 @@ export default function App() {
     canvas.setActiveObject(group);
     canvas.requestRenderAll();
     setSelectedObject(group);
+    recordRepeatable({ type: 'group' }, 'Repeat Group');
     socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
     pushHistory('Group Objects');
     showToast(`Grouped ${objects.length} objects`);
-  }, [canvas, pushHistory, showToast]);
+  }, [canvas, pushHistory, showToast, recordRepeatable]);
 
   const handleUngroup = useCallback(() => {
     if (!canvas) return;
@@ -1504,10 +1701,11 @@ export default function App() {
       setSelectedObject(null);
     }
     canvas.requestRenderAll();
+    recordRepeatable({ type: 'ungroup' }, 'Repeat Ungroup');
     socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
     pushHistory('Ungroup Objects');
     showToast(`Ungrouped ${children.length} objects`);
-  }, [canvas, pushHistory, showToast]);
+  }, [canvas, pushHistory, showToast, recordRepeatable]);
 
   const handleUngroupAll = useCallback(() => {
     if (!canvas) return;
@@ -1756,56 +1954,57 @@ export default function App() {
       }
       setSelectedObject(canvas.getActiveObject() || null);
       setHasCanvasObjects(canvas.getObjects().length > 0);
+      recordRepeatable({ type: 'shape', payload: { op } }, `Repeat ${res.label || 'Shape'}`);
       socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
       pushHistory(res.label || 'Shaping');
       showToast(res.message);
     },
-    [canvas, pushHistory, showToast]
+    [canvas, pushHistory, showToast, recordRepeatable]
   );
 
   const handleBreakApart = useCallback(() => {
-    if (!canvas || !selectedObject) return;
-    if (selectedObject.type === 'group') {
+    if (!canvas) return;
+    const targetObj = canvas.getActiveObject() || selectedObject;
+    if (!targetObj) return;
+
+    if (targetObj.type === 'group') {
       handleUngroup();
-    } else if (selectedObject.type === 'path') {
-      const pieces = breakApartCombinedPath(selectedObject as fabric.Path);
+    } else if (targetObj.type === 'path') {
+      const pieces = breakApartCombinedPath(targetObj as fabric.Path);
       if (pieces && pieces.length > 1) {
         const allObjs = canvas.getObjects();
-        const prevIdx = Math.max(0, allObjs.indexOf(selectedObject));
+        const prevIdx = Math.max(0, allObjs.indexOf(targetObj));
         canvas.discardActiveObject();
-        canvas.remove(selectedObject);
+        canvas.remove(targetObj);
         canvas.insertAt(Math.min(prevIdx, canvas.getObjects().length), ...pieces);
         const sel = new fabric.ActiveSelection(pieces, { canvas });
         canvas.setActiveObject(sel);
         setSelectedObject(sel);
         canvas.requestRenderAll();
+        recordRepeatable({ type: 'break_apart' }, 'Repeat Break Apart');
         socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
         pushHistory('Break Apart Curve');
         showToast(`Broke apart into ${pieces.length} curve objects`);
       }
-    } else if (selectedObject.type === 'i-text' || selectedObject.type === 'text') {
-      const text = (selectedObject as fabric.IText).text || '';
-      const lines = text.split('\n');
-      if (lines.length > 1) {
-        canvas.remove(selectedObject);
-        const startTop = selectedObject.top || 0;
-        const fontSize = (selectedObject as fabric.IText).fontSize || 24;
-        lines.forEach((line, idx) => {
-          const t = new fabric.IText(line, {
-            left: selectedObject.left,
-            top: startTop + idx * fontSize * 1.2,
-            fontFamily: (selectedObject as fabric.IText).fontFamily,
-            fontSize: fontSize,
-            fill: selectedObject.fill,
-          });
-          ensureObjectId(t, `Line ${idx + 1}`);
-          canvas.add(t);
-        });
-        canvas.renderAll();
-        pushHistory();
+    } else if (
+      targetObj.type === 'i-text' ||
+      targetObj.type === 'text' ||
+      targetObj.type === 'textbox'
+    ) {
+      const lines = breakApartTextObject(canvas, targetObj, {
+        isPowerClipContent: Boolean(powerClipEditingObj),
+      });
+      if (lines && lines.length > 0) {
+        const activeAfter = canvas.getActiveObject() || null;
+        setSelectedObject(activeAfter);
+        setHasCanvasObjects(canvas.getObjects().length > 0);
+        recordRepeatable({ type: 'break_apart' }, 'Repeat Break Apart');
+        socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+        pushHistory('Break Apart Text');
+        showToast(`Broke apart into ${lines.length} text line${lines.length === 1 ? '' : 's'}`);
       }
     }
-  }, [canvas, selectedObject, handleUngroup, pushHistory, showToast]);
+  }, [canvas, selectedObject, handleUngroup, powerClipEditingObj, pushHistory, showToast, recordRepeatable]);
 
   const handleToggleHide = useCallback(() => {
     if (!canvas || !selectedObject) return;
@@ -1850,12 +2049,13 @@ export default function App() {
     (alignment: AlignMode, target: AlignTarget = 'objects') => {
       if (!canvas) return;
       alignObjects(canvas, alignment, pageConfig.width, pageConfig.height, target);
-      setSelectedObject(canvas.getActiveObject() || null);
-      lastRepeatableRef.current = { type: 'align', payload: { alignment, target } };
-      setCanRepeat(true);
+      const activeAfter = canvas.getActiveObject() || null;
+      setSelectedObject(activeAfter);
+      syncSmartDuplicatePosition(activeAfter);
+      recordRepeatable({ type: 'align', payload: { alignment, target } }, 'Repeat Align');
       pushHistory('Align');
     },
-    [canvas, pageConfig.width, pageConfig.height, pushHistory]
+    [canvas, pageConfig.width, pageConfig.height, pushHistory, recordRepeatable, syncSmartDuplicatePosition]
   );
 
   const syncSymmetryMirrors = useCallback(
@@ -2352,27 +2552,71 @@ export default function App() {
     };
   }, [canvas, !!symmetryEditingConfig, syncSymmetryMirrors]);
 
+  const syncSelectedObjectProperties = useCallback(
+    (targetObj?: fabric.FabricObject | null) => {
+      const activeCanvas = canvasRef.current || canvas;
+      const obj = targetObj !== undefined ? targetObj : activeCanvas?.getActiveObject() || null;
+      if (!obj) return;
+      const anchorPt = getObjectAnchorCoords(obj, objectOriginRef.current);
+      const isMulti = obj.type === 'activeselection';
+      const w = (obj.width || 0) * (obj.scaleX || 1);
+      const h = (obj.height || 0) * (obj.scaleY || 1);
+      const ang = obj.angle || 0;
+      setProperties((prev) => ({
+        ...prev,
+        x: isMulti ? Math.round(anchorPt.x) : anchorPt.x,
+        y: isMulti ? Math.round(anchorPt.y) : anchorPt.y,
+        width: isMulti ? Math.round(w) : w,
+        height: isMulti ? Math.round(h) : h,
+        angle: isMulti ? Math.round(ang) : ang,
+      }));
+    },
+    [canvas]
+  );
+
   // Live Parametric & Constraints Solver (keeps GCON & DCON enforced during moves/edits)
   useEffect(() => {
     if (!canvas) return;
 
     const runLiveSolve = (opt: any, isFinal: boolean) => {
-      if (isSolvingParametricRef.current) return;
+      if (isSolvingParametricRef.current || isRestoringHistoryRef.current) return;
       const st = parametricStateRef.current;
       if (st.dimConstraints.length === 0 && st.geomConstraints.length === 0) return;
 
       const target = opt?.target;
       if (!target || (target as any).excludeFromExport || (target as any).isDimension) return;
-      const movedId = (target as any).id as string | undefined;
+
+      const isMultiSel = target.type === 'activeselection';
+      // Never mutate ActiveSelection children mid-drag (getCenterPoint returns scene coords while children live in group-local coords)
+      if (isMultiSel && !isFinal) return;
+
+      const movedIds = isMultiSel
+        ? (target as fabric.ActiveSelection)
+            .getObjects()
+            .map((o) => (o as any).id as string | undefined)
+            .filter((id): id is string => Boolean(id))
+        : undefined;
+      const movedId = !isMultiSel ? ((target as any).id as string | undefined) : undefined;
 
       isSolvingParametricRef.current = true;
       try {
         const res = solveParametricSystem(canvas, st, pageConfig.units, {
           movedObjectId: movedId,
+          movedObjectIds: movedIds,
           iterations: isFinal ? 10 : 5,
+          preserveActiveSelectionDuringDrag: !isFinal,
         });
-        if (isFinal && res.nextState !== st) {
+        if (res.nextState !== st) {
+          parametricStateRef.current = res.nextState;
           setParametricState(res.nextState);
+        }
+        if (res.mutated) {
+          (canvas as any).fire('parametric:updated');
+          if (isFinal) {
+            const activeAfter = canvas.getActiveObject() || null;
+            setSelectedObject(activeAfter);
+            syncSelectedObjectProperties(activeAfter);
+          }
         }
       } finally {
         isSolvingParametricRef.current = false;
@@ -2382,10 +2626,15 @@ export default function App() {
     const onLive = (opt: any) => runLiveSolve(opt, false);
     const onFinal = (opt: any) => runLiveSolve(opt, true);
     const onRemoved = () => {
+      if (isRestoringHistoryRef.current || isSolvingParametricRef.current) return;
       const st = parametricStateRef.current;
       if (st.dimConstraints.length === 0 && st.geomConstraints.length === 0) return;
       const pruned = pruneOrphanedConstraints(canvas, st);
-      if (pruned !== st) setParametricState(pruned);
+      if (pruned !== st) {
+        parametricStateRef.current = pruned;
+        setParametricState(pruned);
+        (canvas as any).fire('parametric:updated');
+      }
     };
 
     canvas.on('object:moving', onLive);
@@ -2401,29 +2650,115 @@ export default function App() {
       canvas.off('object:modified', onFinal);
       canvas.off('object:removed', onRemoved);
     };
-  }, [canvas, pageConfig.units]);
+  }, [canvas, pageConfig.units, syncSelectedObjectProperties]);
+
+  // Smart Duplicate Offset & Last Transform Tracking for Ctrl+D and Ctrl+R
+  useEffect(() => {
+    if (!canvas) return;
+
+    const handleBeforeTransform = (opt: any) => {
+      const t = opt?.transform?.target || canvas.getActiveObject();
+      if (!t || (t as any).excludeFromExport || (t as any).isDimension) {
+        transformStartRef.current = null;
+        return;
+      }
+      const c = t.getCenterPoint();
+      transformStartRef.current = {
+        ids: getTargetObjectIds(t),
+        center: { x: c.x, y: c.y },
+        angle: t.angle || 0,
+        scaleX: t.scaleX || 1,
+        scaleY: t.scaleY || 1,
+      };
+    };
+
+    const handleObjectModifiedForRepeatAndDuplicate = (opt: any) => {
+      if (isRestoringHistoryRef.current) return;
+      const target = opt?.target;
+      if (!target || (target as any).excludeFromExport || (target as any).isDimension) return;
+
+      const modIds = getTargetObjectIds(target);
+      const newCenter = target.getCenterPoint();
+      const newAngle = target.angle || 0;
+
+      // 1. Update Smart Duplicate step distance if the active duplicate was repositioned/rotated
+      if (smartDuplicateRef.current) {
+        smartDuplicateRef.current = updateSmartDuplicateFromTransform(
+          smartDuplicateRef.current,
+          modIds,
+          { x: newCenter.x, y: newCenter.y },
+          newAngle
+        );
+      }
+
+      // 2. Record relative interactive transform (Move / Scale / Rotate) for Repeat (Ctrl+R)
+      const start = transformStartRef.current;
+      transformStartRef.current = null;
+      if (start && modIds.length > 0 && start.ids.join(',') === modIds.join(',')) {
+        const dx = newCenter.x - start.center.x;
+        const dy = newCenter.y - start.center.y;
+        const dAngle = newAngle - start.angle;
+        const scaleRatioX = start.scaleX !== 0 ? (target.scaleX || 1) / start.scaleX : 1;
+        const scaleRatioY = start.scaleY !== 0 ? (target.scaleY || 1) / start.scaleY : 1;
+
+        const moved = Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05;
+        const rotated = Math.abs(dAngle) > 0.05;
+        const scaled = Math.abs(scaleRatioX - 1) > 0.001 || Math.abs(scaleRatioY - 1) > 0.001;
+
+        if (moved || rotated || scaled) {
+          const actionLabel = rotated
+            ? 'Repeat Rotate'
+            : scaled
+              ? 'Repeat Scale'
+              : 'Repeat Move';
+          recordRepeatable(
+            {
+              type: 'transform',
+              payload: { dx, dy, scaleRatioX, scaleRatioY, dAngle },
+            },
+            actionLabel
+          );
+        }
+      }
+    };
+
+    canvas.on('before:transform', handleBeforeTransform);
+    canvas.on('object:modified', handleObjectModifiedForRepeatAndDuplicate);
+
+    return () => {
+      canvas.off('before:transform', handleBeforeTransform);
+      canvas.off('object:modified', handleObjectModifiedForRepeatAndDuplicate);
+    };
+  }, [canvas, recordRepeatable]);
 
   const handleUpdateParametricState = useCallback(
     (next: ParametricState, solve = false) => {
       if (!canvas || !solve) {
+        parametricStateRef.current = next;
         setParametricState(next);
+        if (canvas) (canvas as any).fire('parametric:updated');
         return;
       }
       isSolvingParametricRef.current = true;
       try {
         const res = solveParametricSystem(canvas, next, pageConfig.units, { iterations: 12 });
+        parametricStateRef.current = res.nextState;
         setParametricState(res.nextState);
+        const activeAfter = canvas.getActiveObject() || null;
+        setSelectedObject(activeAfter);
+        syncSelectedObjectProperties(activeAfter);
+        (canvas as any).fire('parametric:updated');
         if (res.mutated) {
           canvas.requestRenderAll();
           setHasCanvasObjects(canvas.getObjects().length > 0);
-          pushHistory('Solve Parametric');
           socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
         }
+        pushHistory('Solve Parametric');
       } finally {
         isSolvingParametricRef.current = false;
       }
     },
-    [canvas, pageConfig.units, pushHistory]
+    [canvas, pageConfig.units, pushHistory, syncSelectedObjectProperties]
   );
 
   const getSelectedTargetObjects = useCallback((): fabric.FabricObject[] => {
@@ -2451,8 +2786,13 @@ export default function App() {
           showToast(res.error);
           return;
         }
+        parametricStateRef.current = res.state;
         setParametricState(res.state);
+        const activeAfter = canvas.getActiveObject() || null;
+        setSelectedObject(activeAfter);
+        syncSelectedObjectProperties(activeAfter);
         canvas.requestRenderAll();
+        (canvas as any).fire('parametric:updated');
         pushHistory(`DCON ${kind}`);
         socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
         showToast(`Applied ${kind} constraint (${res.created?.name} = ${res.created?.expression})`);
@@ -2460,7 +2800,7 @@ export default function App() {
         isSolvingParametricRef.current = false;
       }
     },
-    [canvas, getSelectedTargetObjects, pageConfig.units, pushHistory, showToast]
+    [canvas, getSelectedTargetObjects, pageConfig.units, pushHistory, showToast, syncSelectedObjectProperties]
   );
 
   const handleEditDimConstraint = useCallback(
@@ -2476,13 +2816,21 @@ export default function App() {
     [handleUpdateParametricState]
   );
 
-  const handleDeleteDimConstraint = useCallback((dimId: string) => {
-    setParametricState((prev) => ({
-      ...prev,
-      dimConstraints: prev.dimConstraints.filter((d) => d.id !== dimId),
-    }));
-    showToast('Removed dimensional constraint');
-  }, [showToast]);
+  const handleDeleteDimConstraint = useCallback(
+    (dimId: string) => {
+      const prev = parametricStateRef.current;
+      const next: ParametricState = {
+        ...prev,
+        dimConstraints: prev.dimConstraints.filter((d) => d.id !== dimId),
+      };
+      parametricStateRef.current = next;
+      setParametricState(next);
+      if (canvas) (canvas as any).fire('parametric:updated');
+      pushHistory('Remove DCON');
+      showToast('Removed dimensional constraint');
+    },
+    [canvas, pushHistory, showToast]
+  );
 
   const handleAddGeomConstraint = useCallback(
     (type: GeometricConstraintType) => {
@@ -2495,8 +2843,13 @@ export default function App() {
           showToast(res.error);
           return;
         }
+        parametricStateRef.current = res.state;
         setParametricState(res.state);
+        const activeAfter = canvas.getActiveObject() || null;
+        setSelectedObject(activeAfter);
+        syncSelectedObjectProperties(activeAfter);
         canvas.requestRenderAll();
+        (canvas as any).fire('parametric:updated');
         pushHistory(`GCON ${type}`);
         socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
         showToast(`Applied ${type.toUpperCase()} geometric constraint`);
@@ -2504,16 +2857,24 @@ export default function App() {
         isSolvingParametricRef.current = false;
       }
     },
-    [canvas, getSelectedTargetObjects, pageConfig.units, pushHistory, showToast]
+    [canvas, getSelectedTargetObjects, pageConfig.units, pushHistory, showToast, syncSelectedObjectProperties]
   );
 
-  const handleDeleteGeomConstraint = useCallback((geomId: string) => {
-    setParametricState((prev) => ({
-      ...prev,
-      geomConstraints: prev.geomConstraints.filter((g) => g.id !== geomId),
-    }));
-    showToast('Removed geometric constraint');
-  }, [showToast]);
+  const handleDeleteGeomConstraint = useCallback(
+    (geomId: string) => {
+      const prev = parametricStateRef.current;
+      const next: ParametricState = {
+        ...prev,
+        geomConstraints: prev.geomConstraints.filter((g) => g.id !== geomId),
+      };
+      parametricStateRef.current = next;
+      setParametricState(next);
+      if (canvas) (canvas as any).fire('parametric:updated');
+      pushHistory('Remove GCON');
+      showToast('Removed geometric constraint');
+    },
+    [canvas, pushHistory, showToast]
+  );
 
   const handleAutoConstrain = useCallback(() => {
     if (!canvas) return;
@@ -2526,8 +2887,13 @@ export default function App() {
     isSolvingParametricRef.current = true;
     try {
       const res = autoConstrainObjects(canvas, parametricStateRef.current, targets, pageConfig.units);
+      parametricStateRef.current = res.state;
       setParametricState(res.state);
+      const activeAfter = canvas.getActiveObject() || null;
+      setSelectedObject(activeAfter);
+      syncSelectedObjectProperties(activeAfter);
       canvas.requestRenderAll();
+      (canvas as any).fire('parametric:updated');
       if (res.addedCount > 0) {
         pushHistory('AutoConstrain');
         socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
@@ -2538,7 +2904,7 @@ export default function App() {
     } finally {
       isSolvingParametricRef.current = false;
     }
-  }, [canvas, getSelectedTargetObjects, pageConfig.units, pushHistory, showToast]);
+  }, [canvas, getSelectedTargetObjects, pageConfig.units, pushHistory, showToast, syncSelectedObjectProperties]);
 
   const handleClearSelectedConstraints = useCallback(() => {
     const selIds = new Set(getSelectedTargetObjects().map((o) => (o as any).id).filter(Boolean));
@@ -2546,22 +2912,32 @@ export default function App() {
       showToast('Select object(s) to remove their constraints.');
       return;
     }
-    setParametricState((prev) => ({
+    const prev = parametricStateRef.current;
+    const next: ParametricState = {
       ...prev,
       dimConstraints: prev.dimConstraints.filter((d) => !d.objectIds.some((id) => selIds.has(id))),
       geomConstraints: prev.geomConstraints.filter((g) => !g.objectIds.some((id) => selIds.has(id))),
-    }));
+    };
+    parametricStateRef.current = next;
+    setParametricState(next);
+    if (canvas) (canvas as any).fire('parametric:updated');
+    pushHistory('Clear Constraints');
     showToast('Cleared constraints on selected object(s)');
-  }, [getSelectedTargetObjects, showToast]);
+  }, [canvas, getSelectedTargetObjects, pushHistory, showToast]);
 
   const handleClearAllConstraints = useCallback(() => {
-    setParametricState((prev) => ({
+    const prev = parametricStateRef.current;
+    const next: ParametricState = {
       ...prev,
       dimConstraints: [],
       geomConstraints: [],
-    }));
+    };
+    parametricStateRef.current = next;
+    setParametricState(next);
+    if (canvas) (canvas as any).fire('parametric:updated');
+    pushHistory('Clear All Constraints');
     showToast('Cleared all geometric & dimensional constraints');
-  }, [showToast]);
+  }, [canvas, pushHistory, showToast]);
 
   const handleCreateSymbol = useCallback(() => {
     if (!selectedObject) return;
@@ -2710,15 +3086,14 @@ export default function App() {
       canvas.setActiveObject(cloned);
       canvas.requestRenderAll();
       setSelectedObject(cloned);
-      lastRepeatableRef.current = { type: 'clone' };
-      setCanRepeat(true);
+      recordRepeatable({ type: 'clone' }, 'Repeat Clone');
       socketService.sendCanvasUpdate(canvas.toJSON(), 'add');
       pushHistory('Clone');
       showToast('Created linked clone');
     } catch (err) {
       console.error('Failed to clone object', err);
     }
-  }, [canvas, pushHistory, showToast]);
+  }, [canvas, pushHistory, showToast, recordRepeatable]);
 
   // Select All (Objects / Text / Curves / Nodes)
   const handleSelectAll = useCallback(
@@ -2848,11 +3223,13 @@ export default function App() {
       }
 
       if (created.length > 0) {
-        lastRepeatableRef.current = {
-          type: 'step_repeat',
-          payload: { cols, rows, ox, oy },
-        };
-        setCanRepeat(true);
+        recordRepeatable(
+          {
+            type: 'step_repeat',
+            payload: { cols, rows, ox, oy },
+          },
+          'Repeat Step and Repeat'
+        );
         canvas.requestRenderAll();
         socketService.sendCanvasUpdate(canvas.toJSON(), 'add');
         pushHistory('Step and Repeat');
@@ -2860,21 +3237,114 @@ export default function App() {
       }
       setShowStepRepeatModal(false);
     },
-    [canvas, stepCols, stepRows, stepOffsetX, stepOffsetY, pushHistory, showToast]
+    [canvas, stepCols, stepRows, stepOffsetX, stepOffsetY, pushHistory, showToast, recordRepeatable]
   );
 
   // Repeat last action (Ctrl+R)
   const handleRepeat = useCallback(() => {
     const last = lastRepeatableRef.current;
     if (!last) return;
-    if (last.type === 'duplicate') handleDuplicate();
-    else if (last.type === 'clone') handleClone();
-    else if (last.type === 'align' && last.payload) {
+    if (last.type === 'duplicate') {
+      void handleDuplicate();
+    } else if (last.type === 'clone') {
+      void handleClone();
+    } else if (last.type === 'paste') {
+      void handlePaste();
+    } else if (last.type === 'delete') {
+      handleDelete();
+    } else if (last.type === 'group') {
+      handleGroup();
+    } else if (last.type === 'ungroup') {
+      handleUngroup();
+    } else if (last.type === 'convert_curves') {
+      handleConvertToCurves();
+    } else if (last.type === 'break_apart') {
+      handleBreakApart();
+    } else if (last.type === 'shape' && last.payload?.op) {
+      handleShapeOperation(last.payload.op);
+    } else if (last.type === 'align' && last.payload) {
       handleAlign(last.payload.alignment, last.payload.target);
     } else if (last.type === 'step_repeat' && last.payload) {
-      handleApplyStepAndRepeat(last.payload.cols, last.payload.rows, last.payload.ox, last.payload.oy);
+      void handleApplyStepAndRepeat(
+        last.payload.cols,
+        last.payload.rows,
+        last.payload.ox,
+        last.payload.oy
+      );
+    } else if (last.type === 'rotate' && last.payload) {
+      if (!canvas) return;
+      const activeObj = canvas.getActiveObject();
+      if (!activeObj) return;
+      const curAngle = activeObj.angle || 0;
+      const nextAngle = ((curAngle + last.payload.deltaAngle) % 360 + 360) % 360;
+      rotateObjectWithOrigin(activeObj, objectOriginRef.current, nextAngle);
+      syncSmartDuplicatePosition(activeObj);
+      syncSelectedObjectProperties(activeObj);
+      canvas.requestRenderAll();
+      socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+      pushHistory('Repeat Rotate');
+    } else if (last.type === 'flip_h') {
+      if (!canvas) return;
+      const activeObj = canvas.getActiveObject();
+      if (!activeObj) return;
+      flipObjectWithOrigin(activeObj, objectOriginRef.current, 'x');
+      syncSelectedObjectProperties(activeObj);
+      canvas.requestRenderAll();
+      socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+      pushHistory('Repeat Flip Horizontal');
+    } else if (last.type === 'flip_v') {
+      if (!canvas) return;
+      const activeObj = canvas.getActiveObject();
+      if (!activeObj) return;
+      flipObjectWithOrigin(activeObj, objectOriginRef.current, 'y');
+      syncSelectedObjectProperties(activeObj);
+      canvas.requestRenderAll();
+      socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+      pushHistory('Repeat Flip Vertical');
+    } else if (last.type === 'transform' && last.payload) {
+      if (!canvas) return;
+      const activeObj = canvas.getActiveObject();
+      if (!activeObj || (activeObj as any).isEditing) return;
+      const { dx = 0, dy = 0, scaleRatioX = 1, scaleRatioY = 1, dAngle = 0 } = last.payload;
+      const center = activeObj.getCenterPoint();
+      if (Math.abs(scaleRatioX - 1) > 0.001 || Math.abs(scaleRatioY - 1) > 0.001) {
+        activeObj.set({
+          scaleX: (activeObj.scaleX || 1) * scaleRatioX,
+          scaleY: (activeObj.scaleY || 1) * scaleRatioY,
+        });
+      }
+      if (Math.abs(dAngle) > 0.001) {
+        activeObj.set('angle', (activeObj.angle || 0) + dAngle);
+      }
+      activeObj.setPositionByOrigin(
+        new fabric.Point(center.x + dx, center.y + dy),
+        'center',
+        'center'
+      );
+      activeObj.setCoords();
+      syncSmartDuplicatePosition(activeObj);
+      syncSelectedObjectProperties(activeObj);
+      canvas.requestRenderAll();
+      socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+      pushHistory('Repeat Transform');
     }
-  }, [handleDuplicate, handleClone, handleAlign, handleApplyStepAndRepeat]);
+  }, [
+    canvas,
+    handleDuplicate,
+    handleClone,
+    handlePaste,
+    handleDelete,
+    handleGroup,
+    handleUngroup,
+    handleConvertToCurves,
+    handleBreakApart,
+    handleShapeOperation,
+    handleAlign,
+    handleApplyStepAndRepeat,
+    syncSmartDuplicatePosition,
+    syncSelectedObjectProperties,
+    pushHistory,
+  ]);
 
   // Find and Replace (Ctrl+F)
   const handleFindNextMatch = useCallback(() => {
@@ -3175,6 +3645,9 @@ export default function App() {
       if (canvas) {
         const activeObj = canvas.getActiveObject();
         if (activeObj && (activeObj as any).isEditing) {
+          if (isCtrlOrCmd && !e.shiftKey && !e.altKey && (e.key === 'r' || e.key === 'R')) {
+            e.preventDefault();
+          }
           return;
         }
       }
@@ -3257,10 +3730,10 @@ export default function App() {
         return;
       }
 
-      // Ctrl+P = Print
+      // Ctrl+P = Print Preview & Imposition Layout
       if (isCtrlOrCmd && !e.shiftKey && (e.key === 'p' || e.key === 'P')) {
         e.preventDefault();
-        window.print();
+        handleOpenPrintPreviewRef.current();
         return;
       }
 
@@ -3446,6 +3919,12 @@ export default function App() {
           setFullScreenPreviewUrl(null);
           return;
         }
+        if (pendingImportRef.current) {
+          e.preventDefault();
+          setPendingImport(null);
+          showToast('Import cancelled');
+          return;
+        }
         if (powerClipPicking) {
           e.preventDefault();
           setPowerClipPicking(false);
@@ -3475,6 +3954,16 @@ export default function App() {
         }
       }
 
+      // Enter / Space while an imported object is awaiting placement -> place at original size centered on page
+      if (pendingImportRef.current && !isCtrlOrCmd && !e.altKey && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        const item = pendingImportRef.current;
+        const cx = Math.max(0, (pageConfig.width - item.origWidth) / 2);
+        const cy = Math.max(0, (pageConfig.height - item.origHeight) / 2);
+        handlePlacePendingImportRef.current({ mode: 'original', x: cx, y: cy });
+        return;
+      }
+
       // '+' key (numpad plus or shift+'=') = Duplicate (NuraDraw shortcut)
       if (!isCtrlOrCmd && !e.altKey && (e.key === '+' || e.code === 'NumpadAdd')) {
         const activeObj = canvas?.getActiveObject();
@@ -3502,7 +3991,7 @@ export default function App() {
       // Ctrl+L / Cmd+L = Combine Selected Objects (NuraDraw shortcut)
       if (isCtrlOrCmd && !e.shiftKey && !e.altKey && (e.key === 'l' || e.key === 'L')) {
         const activeObj = canvas?.getActiveObject();
-        if (activeObj && activeObj.type === 'activeselection') {
+        if (canShapeSelection(activeObj)) {
           e.preventDefault();
           handleShapeOperation('combine');
           return;
@@ -3772,6 +4261,14 @@ export default function App() {
         const nextTop = (activeObj.top ?? 0) + dy;
         activeObj.set({ left: nextLeft, top: nextTop });
         activeObj.setCoords();
+        syncSmartDuplicatePosition(activeObj);
+        recordRepeatable(
+          {
+            type: 'transform',
+            payload: { dx, dy, scaleRatioX: 1, scaleRatioY: 1, dAngle: 0 },
+          },
+          'Repeat Move'
+        );
         setProperties((prev) => ({
           ...prev,
           x: nextLeft,
@@ -3823,9 +4320,44 @@ export default function App() {
     handleOpenProperties,
     handleFullScreenPreview,
     handleZoomToFitObjects,
+    syncSmartDuplicatePosition,
+    recordRepeatable,
     pushHistory,
     showToast,
   ]);
+
+  const handleChangeObjectOrigin = useCallback(
+    (origin: number) => {
+      const next = Number.isFinite(origin) ? Math.max(0, Math.min(8, Math.round(origin))) : 4;
+      objectOriginRef.current = next;
+      setObjectOrigin(next);
+      const activeObj = canvasRef.current?.getActiveObject() || selectedObject;
+      if (activeObj) {
+        const pt = getObjectAnchorCoords(activeObj, next);
+        const isMulti = activeObj.type === 'activeselection';
+        setProperties((prev) => ({
+          ...prev,
+          x: isMulti ? Math.round(pt.x) : pt.x,
+          y: isMulti ? Math.round(pt.y) : pt.y,
+        }));
+      }
+    },
+    [selectedObject]
+  );
+
+  // Sync property UI state from canvas selection/modification without mutating Fabric objects or pushing history
+  const handleSyncPropertiesFromCanvas = useCallback(
+    (newProps: Partial<PropertyState>) => {
+      setProperties((prev) => ({ ...prev, ...newProps }));
+      if (newProps.fill !== undefined) {
+        setCurrentFill(newProps.fill);
+      }
+      if (newProps.stroke !== undefined) {
+        setCurrentStroke(newProps.stroke);
+      }
+    },
+    []
+  );
 
   // Update object properties in Fabric
   const handleUpdateProperties = useCallback(
@@ -3843,12 +4375,34 @@ export default function App() {
 
       if (!selectedObject || !canvas) return;
 
+      const curOrigin = objectOriginRef.current;
+
       // Handle multi-selection batch property updates
       if (selectedObject.type === 'activeselection') {
         const sel = selectedObject as fabric.ActiveSelection;
-        if (newProps.x !== undefined) sel.set('left', newProps.x);
-        if (newProps.y !== undefined) sel.set('top', newProps.y);
-        if (newProps.angle !== undefined) sel.set('angle', newProps.angle);
+        if (newProps.x !== undefined || newProps.y !== undefined) {
+          setObjectAnchorPosition(sel, curOrigin, newProps.x, newProps.y);
+        }
+        if (newProps.width !== undefined || newProps.height !== undefined) {
+          resizeObjectWithOrigin(sel, curOrigin, newProps.width, newProps.height);
+        }
+        if (newProps.angle !== undefined) {
+          rotateObjectWithOrigin(sel, curOrigin, newProps.angle);
+        }
+        if (
+          newProps.x !== undefined ||
+          newProps.y !== undefined ||
+          newProps.width !== undefined ||
+          newProps.height !== undefined ||
+          newProps.angle !== undefined
+        ) {
+          const anchorAfter = getObjectAnchorCoords(sel, curOrigin);
+          setProperties((prev) => ({
+            ...prev,
+            x: Math.round(anchorAfter.x),
+            y: Math.round(anchorAfter.y),
+          }));
+        }
         if (newProps.fill !== undefined) {
           sel.forEachObject((obj) => obj.set('fill', newProps.fill));
           setCurrentFill(newProps.fill);
@@ -3870,7 +4424,40 @@ export default function App() {
         }
         if (newProps.opacity !== undefined) sel.forEachObject((obj) => obj.set('opacity', newProps.opacity));
         sel.setCoords();
+
+        const geomChanged =
+          newProps.x !== undefined ||
+          newProps.y !== undefined ||
+          newProps.width !== undefined ||
+          newProps.height !== undefined ||
+          newProps.angle !== undefined;
+        const pSt = parametricStateRef.current;
+        if (geomChanged && (pSt.dimConstraints.length > 0 || pSt.geomConstraints.length > 0)) {
+          const movedIds = sel
+            .getObjects()
+            .map((o) => (o as any).id as string | undefined)
+            .filter((id): id is string => Boolean(id));
+          isSolvingParametricRef.current = true;
+          try {
+            const solved = solveParametricSystem(canvas, pSt, pageConfig.units, {
+              movedObjectIds: movedIds,
+              iterations: 10,
+            });
+            if (solved.nextState !== pSt) {
+              parametricStateRef.current = solved.nextState;
+              setParametricState(solved.nextState);
+            }
+            const activeAfter = canvas.getActiveObject() || null;
+            setSelectedObject(activeAfter);
+            syncSelectedObjectProperties(activeAfter);
+            (canvas as any).fire('parametric:updated');
+          } finally {
+            isSolvingParametricRef.current = false;
+          }
+        }
+
         canvas.renderAll();
+        if (geomChanged) syncSmartDuplicatePosition(sel);
         if (symmetryEditingConfigRef.current) void syncSymmetryMirrors();
         scheduleDebouncedHistory('Edit Properties');
         socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
@@ -3926,16 +4513,27 @@ export default function App() {
         }
       }
 
-      if (newProps.x !== undefined) selectedObject.set('left', newProps.x);
-      if (newProps.y !== undefined) selectedObject.set('top', newProps.y);
-
-      if (newProps.width !== undefined && selectedObject.width) {
-        selectedObject.set('scaleX', newProps.width / selectedObject.width);
+      if (newProps.x !== undefined || newProps.y !== undefined) {
+        setObjectAnchorPosition(selectedObject, curOrigin, newProps.x, newProps.y);
       }
-      if (newProps.height !== undefined && selectedObject.height) {
-        selectedObject.set('scaleY', newProps.height / selectedObject.height);
+      if (newProps.width !== undefined || newProps.height !== undefined) {
+        resizeObjectWithOrigin(selectedObject, curOrigin, newProps.width, newProps.height);
       }
-      if (newProps.angle !== undefined) selectedObject.set('angle', newProps.angle);
+      if (newProps.angle !== undefined) {
+        rotateObjectWithOrigin(selectedObject, curOrigin, newProps.angle);
+      }
+      if (
+        newProps.width !== undefined ||
+        newProps.height !== undefined ||
+        newProps.angle !== undefined
+      ) {
+        const anchorAfter = getObjectAnchorCoords(selectedObject, curOrigin);
+        setProperties((prev) => ({
+          ...prev,
+          x: anchorAfter.x,
+          y: anchorAfter.y,
+        }));
+      }
       if (newProps.fill !== undefined) {
         selectedObject.set('fill', newProps.fill);
         setCurrentFill(newProps.fill);
@@ -3976,12 +4574,41 @@ export default function App() {
       if (newProps.textBackgroundColor !== undefined) (selectedObject as any).set('textBackgroundColor', newProps.textBackgroundColor);
 
       selectedObject.setCoords();
+
+      const geomChanged =
+        newProps.x !== undefined ||
+        newProps.y !== undefined ||
+        newProps.width !== undefined ||
+        newProps.height !== undefined ||
+        newProps.angle !== undefined;
+      const pSt = parametricStateRef.current;
+      if (geomChanged && (pSt.dimConstraints.length > 0 || pSt.geomConstraints.length > 0)) {
+        isSolvingParametricRef.current = true;
+        try {
+          const solved = solveParametricSystem(canvas, pSt, pageConfig.units, {
+            movedObjectId: (selectedObject as any).id,
+            iterations: 10,
+          });
+          if (solved.nextState !== pSt) {
+            parametricStateRef.current = solved.nextState;
+            setParametricState(solved.nextState);
+          }
+          const activeAfter = canvas.getActiveObject() || null;
+          setSelectedObject(activeAfter);
+          syncSelectedObjectProperties(activeAfter);
+          (canvas as any).fire('parametric:updated');
+        } finally {
+          isSolvingParametricRef.current = false;
+        }
+      }
+
       canvas.renderAll();
+      if (geomChanged) syncSmartDuplicatePosition(selectedObject);
       if (symmetryEditingConfigRef.current) void syncSymmetryMirrors();
       scheduleDebouncedHistory('Edit Properties');
       socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
     },
-    [selectedObject, canvas, pageConfig.units, recordDocumentColor, syncSymmetryMirrors, scheduleDebouncedHistory]
+    [selectedObject, canvas, pageConfig.units, recordDocumentColor, syncSymmetryMirrors, scheduleDebouncedHistory, syncSelectedObjectProperties, syncSmartDuplicatePosition]
   );
 
   const handleUpdateShadow = useCallback(
@@ -4629,34 +5256,92 @@ export default function App() {
   };
 
   // Object transform shortcuts
+  const runTransformParametricSync = (target: fabric.FabricObject) => {
+    if (!canvas) return;
+    const pSt = parametricStateRef.current;
+    if (pSt.dimConstraints.length === 0 && pSt.geomConstraints.length === 0) return;
+    isSolvingParametricRef.current = true;
+    try {
+      const isMulti = target.type === 'activeselection';
+      const movedIds = isMulti
+        ? (target as fabric.ActiveSelection)
+            .getObjects()
+            .map((o) => (o as any).id as string | undefined)
+            .filter((id): id is string => Boolean(id))
+        : undefined;
+      const solved = solveParametricSystem(canvas, pSt, pageConfig.units, {
+        movedObjectId: isMulti ? undefined : (target as any).id,
+        movedObjectIds: movedIds,
+        iterations: 10,
+      });
+      if (solved.nextState !== pSt) {
+        parametricStateRef.current = solved.nextState;
+        setParametricState(solved.nextState);
+      }
+      const activeAfter = canvas.getActiveObject() || null;
+      setSelectedObject(activeAfter);
+      syncSelectedObjectProperties(activeAfter);
+      (canvas as any).fire('parametric:updated');
+    } finally {
+      isSolvingParametricRef.current = false;
+    }
+  };
+
   const handleRotate = (deltaAngle: number) => {
     if (!selectedObject || !canvas) return;
     const currentAngle = selectedObject.angle || 0;
-    const newAngle = (currentAngle + deltaAngle) % 360;
-    selectedObject.set('angle', newAngle);
-    selectedObject.setCoords();
-    setProperties((prev) => ({ ...prev, angle: newAngle }));
+    const newAngle = ((currentAngle + deltaAngle) % 360 + 360) % 360;
+    const res = rotateObjectWithOrigin(selectedObject, objectOriginRef.current, newAngle);
+    const isMulti = selectedObject.type === 'activeselection';
+    setProperties((prev) => ({
+      ...prev,
+      x: isMulti ? Math.round(res.x) : res.x,
+      y: isMulti ? Math.round(res.y) : res.y,
+      angle: isMulti ? Math.round(res.angle) : res.angle,
+    }));
+    runTransformParametricSync(selectedObject);
+    syncSmartDuplicatePosition(selectedObject);
+    recordRepeatable({ type: 'rotate', payload: { deltaAngle } }, 'Repeat Rotate');
     canvas.renderAll();
+    if (symmetryEditingConfigRef.current) void syncSymmetryMirrors();
     socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
-    pushHistory();
+    pushHistory('Rotate');
   };
 
   const handleFlipH = () => {
     if (!selectedObject || !canvas) return;
-    selectedObject.set('flipX', !selectedObject.flipX);
-    selectedObject.setCoords();
+    const res = flipObjectWithOrigin(selectedObject, objectOriginRef.current, 'x');
+    const isMulti = selectedObject.type === 'activeselection';
+    setProperties((prev) => ({
+      ...prev,
+      x: isMulti ? Math.round(res.x) : res.x,
+      y: isMulti ? Math.round(res.y) : res.y,
+      angle: isMulti ? Math.round(res.angle) : res.angle,
+    }));
+    runTransformParametricSync(selectedObject);
+    recordRepeatable({ type: 'flip_h' }, 'Repeat Flip Horizontal');
     canvas.renderAll();
+    if (symmetryEditingConfigRef.current) void syncSymmetryMirrors();
     socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
-    pushHistory();
+    pushHistory('Flip Horizontal');
   };
 
   const handleFlipV = () => {
     if (!selectedObject || !canvas) return;
-    selectedObject.set('flipY', !selectedObject.flipY);
-    selectedObject.setCoords();
+    const res = flipObjectWithOrigin(selectedObject, objectOriginRef.current, 'y');
+    const isMulti = selectedObject.type === 'activeselection';
+    setProperties((prev) => ({
+      ...prev,
+      x: isMulti ? Math.round(res.x) : res.x,
+      y: isMulti ? Math.round(res.y) : res.y,
+      angle: isMulti ? Math.round(res.angle) : res.angle,
+    }));
+    runTransformParametricSync(selectedObject);
+    recordRepeatable({ type: 'flip_v' }, 'Repeat Flip Vertical');
     canvas.renderAll();
+    if (symmetryEditingConfigRef.current) void syncSymmetryMirrors();
     socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
-    pushHistory();
+    pushHistory('Flip Vertical');
   };
 
 
@@ -6060,7 +6745,9 @@ export default function App() {
         setPages([loadedConfig]);
         setActivePageIndex(0);
       }
-      setParametricState(fullMeta?.parametricState || EMPTY_PARAMETRIC_STATE);
+      const loadedParam = fullMeta?.parametricState || EMPTY_PARAMETRIC_STATE;
+      parametricStateRef.current = loadedParam;
+      setParametricState(loadedParam);
     });
     if (success) {
       setDocumentName(file.name);
@@ -6075,78 +6762,174 @@ export default function App() {
     e.target.value = '';
   };
 
-  // Import Image / SVG / NDR / Vector file onto active canvas
+  const queuePendingImportObject = useCallback(
+    (obj: fabric.FabricObject, fileName: string, kind: 'image' | 'svg' | 'vector') => {
+      obj.set({ originX: 'left', originY: 'top', left: 0, top: 0 });
+      obj.setCoords();
+      disableObjectCaching(obj);
+      const br = obj.getBoundingRect();
+      const origWidth = Math.max(1, br.width || (obj.width || 100) * Math.abs(obj.scaleX || 1));
+      const origHeight = Math.max(1, br.height || (obj.height || 100) * Math.abs(obj.scaleY || 1));
+      const item: PendingImportItem = {
+        id: `imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        fileName,
+        kind,
+        origWidth,
+        origHeight,
+        baseScaleX: obj.scaleX || 1,
+        baseScaleY: obj.scaleY || 1,
+        object: obj,
+      };
+      setPendingImport(item);
+      showToast(
+        `Ready to import "${fileName}" (${Math.round(origWidth)}×${Math.round(origHeight)}): Drag a window to size, or double-click for original size`
+      );
+    },
+    [showToast]
+  );
+
+  const handlePlacePendingImport = useCallback(
+    (spec: ImportPlacementSpec) => {
+      const current = pendingImportRef.current;
+      if (!current || !canvas) return;
+      const obj = current.object as fabric.FabricObject;
+
+      let scaleX = current.baseScaleX;
+      let scaleY = current.baseScaleY;
+      if (spec.mode === 'window' && spec.width && spec.height) {
+        scaleX = current.baseScaleX * (spec.width / Math.max(1, current.origWidth));
+        scaleY = current.baseScaleY * (spec.height / Math.max(1, current.origHeight));
+      }
+
+      obj.set({
+        originX: 'left',
+        originY: 'top',
+        scaleX,
+        scaleY,
+        left: spec.x,
+        top: spec.y,
+        selectable: true,
+        evented: true,
+      });
+      obj.setCoords();
+      const br = obj.getBoundingRect();
+      if (Number.isFinite(br.left) && Number.isFinite(br.top)) {
+        const dx = spec.x - br.left;
+        const dy = spec.y - br.top;
+        if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+          obj.set({
+            left: (obj.left ?? spec.x) + dx,
+            top: (obj.top ?? spec.y) + dy,
+          });
+          obj.setCoords();
+        }
+      }
+
+      disableObjectCaching(obj);
+      ensureObjectId(obj, current.fileName);
+      canvas.add(obj);
+      canvas.setActiveObject(obj);
+      setSelectedObject(obj);
+      setPendingImport(null);
+      if (activeTool !== 'pick') {
+        setActiveTool('pick');
+      }
+      canvas.requestRenderAll();
+      pushHistory(`Import ${current.fileName}`);
+      socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'add');
+      const finalBr = obj.getBoundingRect();
+      showToast(`Imported "${current.fileName}" (${Math.round(finalBr.width)}×${Math.round(finalBr.height)} px)`);
+    },
+    [canvas, activeTool, pushHistory, showToast]
+  );
+  handlePlacePendingImportRef.current = handlePlacePendingImport;
+
+  const handleCancelPendingImport = useCallback(() => {
+    if (!pendingImportRef.current) return;
+    setPendingImport(null);
+    showToast('Import cancelled');
+  }, [showToast]);
+
+  const prepareImportFile = useCallback(
+    async (file: File) => {
+      if (!canvas) return;
+      const lower = file.name.toLowerCase();
+
+      try {
+        if (lower.endsWith('.svg')) {
+          const svgText = await file.text();
+          const result = await fabric.loadSVGFromString(svgText);
+          const objs = (result.objects || []).filter(Boolean) as fabric.FabricObject[];
+          if (objs.length > 0) {
+            const group = objs.length === 1 ? objs[0] : fabric.util.groupSVGElements(objs, result.options);
+            queuePendingImportObject(group, file.name, 'svg');
+          } else {
+            showToast(`No vector objects found in "${file.name}"`);
+          }
+        } else if (
+          lower.endsWith('.ndr') ||
+          lower.endsWith('.nuradraw') ||
+          lower.endsWith('.json') ||
+          lower.endsWith('.dwg') ||
+          lower.endsWith('.dxf')
+        ) {
+          const extracted = await extractImportObjectFromFile(file, pageConfig.height);
+          if (extracted) {
+            queuePendingImportObject(extracted, file.name, 'vector');
+          } else {
+            const ok = await importFromJSON(file, canvas, (loadedConfig, fullMeta) => {
+              if (fullMeta?.pages && fullMeta.pages.length > 0) {
+                pageCanvasesRef.current = fullMeta.pageCanvases || {};
+                setPages(fullMeta.pages);
+                setActivePageIndex(fullMeta.activePageIndex ?? 0);
+              } else {
+                pageCanvasesRef.current = {};
+                setPages([loadedConfig]);
+                setActivePageIndex(0);
+              }
+              if (fullMeta?.parametricState) {
+                parametricStateRef.current = fullMeta.parametricState;
+                setParametricState(fullMeta.parametricState);
+              }
+            });
+            if (ok) {
+              setDocumentName(file.name);
+              recordRecentFile(file.name, JSON.stringify(canvas.toObject(SERIALIZE_PROPERTIES as any)));
+              pushHistory();
+              showToast(`Imported project "${file.name}"`);
+            } else {
+              showToast(`No importable objects found in "${file.name}"`);
+            }
+          }
+        } else if (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i.test(lower)) {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              if (typeof reader.result === 'string') resolve(reader.result);
+              else reject(new Error('Failed to read image data'));
+            };
+            reader.onerror = () => reject(reader.error || new Error('File read error'));
+            reader.readAsDataURL(file);
+          });
+          const img = await fabric.FabricImage.fromURL(dataUrl);
+          queuePendingImportObject(img, file.name, 'image');
+        } else {
+          showToast(`Unsupported import file format: "${file.name}"`);
+        }
+      } catch (err) {
+        console.error('Import failed', err);
+        showToast('Failed to import selected file');
+      }
+    },
+    [canvas, pageConfig.height, queuePendingImportObject, recordRecentFile, pushHistory, showToast]
+  );
+
+  // Import Image / SVG / NDR / Vector file into Interactive Import Placement mode
   const handleImportMediaFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !canvas) return;
-    const lower = file.name.toLowerCase();
-
-    try {
-      if (
-        lower.endsWith('.ndr') ||
-        lower.endsWith('.nuradraw') ||
-        lower.endsWith('.json') ||
-        lower.endsWith('.dwg') ||
-        lower.endsWith('.dxf')
-      ) {
-        const ok = await importFromJSON(file, canvas, (loadedConfig, fullMeta) => {
-          if (fullMeta?.pages && fullMeta.pages.length > 0) {
-            pageCanvasesRef.current = fullMeta.pageCanvases || {};
-            setPages(fullMeta.pages);
-            setActivePageIndex(fullMeta.activePageIndex ?? 0);
-          } else {
-            pageCanvasesRef.current = {};
-            setPages([loadedConfig]);
-            setActivePageIndex(0);
-          }
-          if (fullMeta?.parametricState) {
-            setParametricState(fullMeta.parametricState);
-          }
-        });
-        if (ok) {
-          setDocumentName(file.name);
-          recordRecentFile(file.name, JSON.stringify(canvas.toObject(SERIALIZE_PROPERTIES as any)));
-          pushHistory();
-          showToast(`Imported project "${file.name}"`);
-        }
-      } else if (lower.endsWith('.svg')) {
-        const svgText = await file.text();
-        const result = await fabric.loadSVGFromString(svgText);
-        const objs = (result.objects || []).filter(Boolean) as fabric.FabricObject[];
-        if (objs.length > 0) {
-          const group = objs.length === 1 ? objs[0] : fabric.util.groupSVGElements(objs, result.options);
-          group.set({ left: 80, top: 80 });
-          ensureObjectId(group, file.name);
-          canvas.add(group);
-          canvas.setActiveObject(group);
-          canvas.requestRenderAll();
-          pushHistory();
-          socketService.sendCanvasUpdate(canvas.toJSON(), 'add');
-          showToast(`Imported SVG "${file.name}"`);
-        }
-      } else {
-        const reader = new FileReader();
-        reader.onload = async () => {
-          if (typeof reader.result !== 'string') return;
-          const img = await fabric.FabricImage.fromURL(reader.result);
-          const maxDim = 420;
-          const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-          img.set({ left: 80, top: 80, scaleX: scale, scaleY: scale });
-          ensureObjectId(img, file.name);
-          canvas.add(img);
-          canvas.setActiveObject(img);
-          canvas.requestRenderAll();
-          pushHistory();
-          socketService.sendCanvasUpdate(canvas.toJSON(), 'add');
-          showToast(`Acquired image "${file.name}"`);
-        };
-        reader.readAsDataURL(file);
-      }
-    } catch (err) {
-      console.error('Import failed', err);
-      showToast('Failed to import selected file');
-    }
     e.target.value = '';
+    if (!file) return;
+    await prepareImportFile(file);
   };
 
   const handleSaveDocument = useCallback(() => {
@@ -6267,13 +7050,7 @@ export default function App() {
             const blob = await item.getType(imgType);
             const url = URL.createObjectURL(blob);
             const img = await fabric.FabricImage.fromURL(url);
-            img.set({ left: 80, top: 80 });
-            ensureObjectId(img, 'Acquired Image');
-            canvas.add(img);
-            canvas.setActiveObject(img);
-            canvas.requestRenderAll();
-            pushHistory();
-            showToast('Image acquired from clipboard');
+            queuePendingImportObject(img, 'Acquired Image', 'image');
             return;
           }
         }
@@ -6282,7 +7059,7 @@ export default function App() {
         showToast('Clipboard read blocked — use Ctrl+V or Import...');
       }
     },
-    [canvas, pushHistory, showToast]
+    [canvas, queuePendingImportObject, showToast]
   );
 
   const handleQuickExport = useCallback(
@@ -6322,112 +7099,567 @@ export default function App() {
     [handleQuickExport, handleSaveToCloud, showToast]
   );
 
-  const handlePrintMerge = useCallback(
-    (action: 'insert_field' | 'csv') => {
+  const saveCurrentTabSnapshot = useCallback(
+    (tabKey: string) => {
       if (!canvas) return;
-      if (action === 'insert_field') {
-        const fieldText = new fabric.IText('<<MergeField>>', {
-          left: 120,
-          top: 120,
-          fontFamily: 'Montserrat',
-          fontSize: 22,
-          fill: '#0078d7',
-        });
-        ensureObjectId(fieldText, 'Print Merge Field');
-        canvas.add(fieldText);
-        canvas.setActiveObject(fieldText);
+      const activeJson = JSON.stringify(canvas.toObject(SERIALIZE_PROPERTIES as any));
+      const updatedPageCanvases = {
+        ...pageCanvasesRef.current,
+        [activePageIndex]: activeJson,
+      };
+      pageCanvasesRef.current = updatedPageCanvases;
+      docTabStatesRef.current[tabKey] = {
+        documentName,
+        pages: pages.map((p) => ({ ...p })),
+        activePageIndex,
+        pageCanvases: updatedPageCanvases,
+        parametricState: parametricStateRef.current,
+        activePageJson: activeJson,
+      };
+    },
+    [canvas, activePageIndex, documentName, pages]
+  );
+
+  const restoreTabSnapshot = useCallback(
+    async (tabKey: string) => {
+      if (!canvas) return;
+      const snap = docTabStatesRef.current[tabKey];
+      canvas.discardActiveObject();
+      if (!snap) {
+        pageCanvasesRef.current = {};
+        canvas.clear();
         canvas.requestRenderAll();
-        pushHistory();
-        showToast('Inserted <<MergeField>> placeholder onto page');
+        setDocumentName(tabKey);
+        setPages((prev) => [{ ...(prev[0] || pageConfig), name: 'Page 1' }]);
+        setActivePageIndex(0);
+        parametricStateRef.current = EMPTY_PARAMETRIC_STATE;
+        setParametricState(EMPTY_PARAMETRIC_STATE);
+        setSelectedObject(null);
+        setHasCanvasObjects(false);
+        return;
+      }
+
+      pageCanvasesRef.current = { ...snap.pageCanvases };
+      const targetJson = snap.pageCanvases[snap.activePageIndex] || snap.activePageJson;
+      if (targetJson) {
+        try {
+          await canvas.loadFromJSON(JSON.parse(targetJson));
+          canvas.forEachObject((o) => disableObjectCaching(o));
+        } catch {
+          canvas.clear();
+        }
       } else {
-        csvMergeInputRef.current?.click();
+        canvas.clear();
+      }
+      canvas.requestRenderAll();
+      setDocumentName(snap.documentName || tabKey);
+      setPages(snap.pages.length > 0 ? snap.pages : [{ ...pageConfig, name: 'Page 1' }]);
+      setActivePageIndex(snap.activePageIndex || 0);
+      parametricStateRef.current = snap.parametricState || EMPTY_PARAMETRIC_STATE;
+      setParametricState(snap.parametricState || EMPTY_PARAMETRIC_STATE);
+      setSelectedObject(null);
+      setHasCanvasObjects(canvas.getObjects().length > 0);
+    },
+    [canvas, pageConfig]
+  );
+
+  const buildImagePlaceholderGroup = (fieldName: string, w = 140, h = 140) => {
+    const box = new fabric.Rect({
+      left: 0,
+      top: 0,
+      width: w,
+      height: h,
+      fill: '#f1f5f9',
+      stroke: '#0078d7',
+      strokeWidth: 1.5,
+      strokeDashArray: [6, 4],
+      originX: 'center',
+      originY: 'center',
+    });
+    const label = new fabric.FabricText(`<Image: ${fieldName}>`, {
+      left: 0,
+      top: 0,
+      fontFamily: 'Montserrat',
+      fontSize: 13,
+      fill: '#0078d7',
+      originX: 'center',
+      originY: 'center',
+    });
+    const grp = new fabric.Group([box, label], {
+      originX: 'center',
+      originY: 'center',
+    });
+    (grp as any).printMergeField = fieldName;
+    (grp as any).printMergeType = 'image';
+    ensureObjectId(grp, `Image <${fieldName}>`);
+    disableObjectCaching(grp);
+    return grp;
+  };
+
+  const buildQrPlaceholderGroup = (fieldName: string, sizePx = 130) => {
+    const built = buildQrFabricGroup({
+      ...DEFAULT_QR_CONFIG,
+      dataType: 'text',
+      text: `<${fieldName}>`,
+      sizePx,
+    });
+    if (!built) return null;
+    const { group } = built;
+    (group as any).printMergeField = fieldName;
+    (group as any).printMergeType = 'qr';
+    ensureObjectId(group, `QR <${fieldName}>`);
+    disableObjectCaching(group);
+    return group;
+  };
+
+  const handleInsertPrintMergeField = useCallback(
+    (fieldName: string, fieldType: PrintMergeFieldType = 'text') => {
+      if (!canvas || !fieldName.trim()) return;
+      const cleanField = fieldName.trim();
+      const token = `<${cleanField}>`;
+      const activeObj = canvas.getActiveObject() as any;
+
+      if (fieldType === 'text' && activeObj && activeObj.isEditing && typeof activeObj.insertChars === 'function') {
+        const start = typeof activeObj.selectionStart === 'number' ? activeObj.selectionStart : (activeObj.text || '').length;
+        const end = typeof activeObj.selectionEnd === 'number' ? activeObj.selectionEnd : start;
+        activeObj.insertChars(token, undefined, start, end);
+        canvas.requestRenderAll();
+        pushHistory(`Insert ${token}`);
+        showToast(`Inserted ${token} at cursor`);
+        return;
+      }
+
+      const existingCount = canvas
+        .getObjects()
+        .filter((o) => Boolean((o as any).printMergeField) || (typeof (o as any).text === 'string' && /<[^<>]+>/.test((o as any).text))).length;
+
+      if (fieldType === 'image') {
+        const grp = buildImagePlaceholderGroup(cleanField, 150, 150);
+        grp.set({
+          left: Math.round(pageConfig.width * 0.5) + (existingCount % 3) * 20,
+          top: Math.round(pageConfig.height * 0.45) + (existingCount % 3) * 20,
+        });
+        grp.setCoords();
+        canvas.add(grp);
+        canvas.setActiveObject(grp);
+        canvas.requestRenderAll();
+        setSelectedObject(grp);
+        setHasCanvasObjects(true);
+        pushHistory(`Insert Image <${cleanField}>`);
+        showToast(`Inserted Image merge frame <${cleanField}>`);
+        return;
+      }
+
+      if (fieldType === 'qr') {
+        const qrGrp = buildQrPlaceholderGroup(cleanField, 130);
+        if (qrGrp) {
+          qrGrp.set({
+            left: Math.round(pageConfig.width * 0.5) + (existingCount % 3) * 20,
+            top: Math.round(pageConfig.height * 0.45) + (existingCount % 3) * 20,
+          });
+          qrGrp.setCoords();
+          canvas.add(qrGrp);
+          canvas.setActiveObject(qrGrp);
+          canvas.requestRenderAll();
+          setSelectedObject(qrGrp);
+          setHasCanvasObjects(true);
+          pushHistory(`Insert QR <${cleanField}>`);
+          showToast(`Inserted QR merge code <${cleanField}>`);
+        }
+        return;
+      }
+
+      const fieldText = new fabric.IText(token, {
+        left: Math.round(pageConfig.width * 0.25) + (existingCount % 4) * 18,
+        top: Math.round(pageConfig.height * 0.25) + existingCount * 34,
+        fontFamily: properties.fontFamily || 'Montserrat',
+        fontSize: properties.fontSize || 24,
+        fill: currentFill && currentFill !== 'transparent' ? currentFill : '#000000',
+        textAlign: properties.textAlign || 'left',
+      });
+      (fieldText as any).printMergeField = cleanField;
+      (fieldText as any).printMergeType = 'text';
+      ensureObjectId(fieldText, `Field ${token}`);
+      disableObjectCaching(fieldText);
+      canvas.add(fieldText);
+      canvas.setActiveObject(fieldText);
+      canvas.requestRenderAll();
+      setSelectedObject(fieldText);
+      setHasCanvasObjects(true);
+      pushHistory(`Insert ${token}`);
+      showToast(`Inserted ${token} placeholder onto canvas`);
+    },
+    [canvas, pageConfig.width, pageConfig.height, properties.fontFamily, properties.fontSize, properties.textAlign, currentFill, pushHistory, showToast]
+  );
+
+  const handleUpdatePrintMergeField = useCallback(
+    (fieldName: string, fieldType: PrintMergeFieldType = 'text') => {
+      if (!canvas || !fieldName.trim()) return;
+      const cleanField = fieldName.trim();
+      const activeObj = canvas.getActiveObject() as any;
+      if (!activeObj) {
+        showToast('Select a text or merge field object on the canvas first');
+        return;
+      }
+
+      const isText =
+        activeObj.type === 'i-text' || activeObj.type === 'text' || activeObj.type === 'textbox';
+
+      if (fieldType === 'text' && isText) {
+        if (activeObj.isEditing && typeof activeObj.exitEditing === 'function') {
+          activeObj.exitEditing();
+        }
+        activeObj.setCoords();
+        const beforeBr = activeObj.getBoundingRect();
+        const beforeCenterX = beforeBr.left + beforeBr.width * 0.5;
+        const beforeRightX = beforeBr.left + beforeBr.width;
+        const beforeLeftX = beforeBr.left;
+        const textAlign: string = activeObj.textAlign || 'left';
+
+        activeObj.set({
+          text: `<${cleanField}>`,
+          printMergeField: cleanField,
+          printMergeType: 'text',
+        });
+        if (typeof activeObj.initDimensions === 'function') {
+          activeObj.initDimensions();
+        }
+        activeObj.setCoords();
+
+        if (activeObj.type !== 'textbox') {
+          const afterBr = activeObj.getBoundingRect();
+          let dx = 0;
+          if (textAlign === 'center') dx = beforeCenterX - (afterBr.left + afterBr.width * 0.5);
+          else if (textAlign === 'right') dx = beforeRightX - (afterBr.left + afterBr.width);
+          else dx = beforeLeftX - afterBr.left;
+          if (Math.abs(dx) > 0.01) {
+            activeObj.set('left', (activeObj.left || 0) + dx);
+            activeObj.setCoords();
+          }
+        }
+        canvas.requestRenderAll();
+        setSelectedObject(activeObj);
+        pushHistory(`Update Field <${cleanField}>`);
+        showToast(`Replaced selected text with <${cleanField}>`);
+        return;
+      }
+
+      // Replace selected object with Image or QR placeholder at the same center & size
+      activeObj.setCoords();
+      const br = activeObj.getBoundingRect();
+      const cx = br.left + br.width * 0.5;
+      const cy = br.top + br.height * 0.5;
+      const objIdx = canvas.getObjects().indexOf(activeObj);
+
+      if (fieldType === 'image') {
+        const grp = buildImagePlaceholderGroup(cleanField, Math.max(48, Math.round(br.width)), Math.max(48, Math.round(br.height)));
+        grp.set({ left: cx, top: cy, angle: activeObj.angle || 0 });
+        grp.setCoords();
+        canvas.discardActiveObject();
+        canvas.remove(activeObj);
+        if (objIdx >= 0) canvas.insertAt(objIdx, grp);
+        else canvas.add(grp);
+        canvas.setActiveObject(grp);
+        canvas.requestRenderAll();
+        setSelectedObject(grp);
+        pushHistory(`Update Image Field <${cleanField}>`);
+        showToast(`Updated object to Image merge field <${cleanField}>`);
+        return;
+      }
+
+      if (fieldType === 'qr') {
+        const qrGrp = buildQrPlaceholderGroup(cleanField, Math.max(60, Math.round(Math.min(br.width, br.height))));
+        if (qrGrp) {
+          qrGrp.set({ left: cx, top: cy, angle: activeObj.angle || 0 });
+          qrGrp.setCoords();
+          canvas.discardActiveObject();
+          canvas.remove(activeObj);
+          if (objIdx >= 0) canvas.insertAt(objIdx, qrGrp);
+          else canvas.add(qrGrp);
+          canvas.setActiveObject(qrGrp);
+          canvas.requestRenderAll();
+          setSelectedObject(qrGrp);
+          pushHistory(`Update QR Field <${cleanField}>`);
+          showToast(`Updated object to QR merge field <${cleanField}>`);
+        }
       }
     },
     [canvas, pushHistory, showToast]
   );
 
-  const handleCsvMergeFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !canvas) return;
-    const text = await file.text();
-    const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
-    if (lines.length >= 2) {
-      const headers = lines[0].split(',').map((h) => h.trim());
-      const firstRow = lines[1].split(',').map((v) => v.trim());
-      let replaced = 0;
-      canvas.getObjects().forEach((obj) => {
-        if ((obj.type === 'i-text' || obj.type === 'text') && typeof (obj as any).text === 'string') {
-          let txt: string = (obj as any).text;
-          headers.forEach((h, i) => {
-            txt = txt.replace(new RegExp(`<<${h}>>`, 'gi'), firstRow[i] || '');
-          });
-          if (txt.includes('<<MergeField>>') && firstRow[0]) {
-            txt = txt.replace(/<<MergeField>>/g, firstRow[0]);
-          }
-          if (txt !== (obj as any).text) {
-            (obj as any).set('text', txt);
-            replaced++;
-          }
-        }
+  const handleMergeToNewDocument = useCallback(async () => {
+    if (!canvas) return;
+    if (!printMergeDataset || printMergeDataset.fields.length === 0) {
+      setShowPrintMergeToolbar(true);
+      setShowPrintMergeWizard(true);
+      showToast('Load a CSV data source first using the Print Merge Wizard');
+      return;
+    }
+    const activeRecords = getActiveMergeRecords(printMergeDataset);
+    if (activeRecords.length === 0) {
+      showToast('Select at least one record in the Print Merge Wizard');
+      setShowPrintMergeWizard(true);
+      return;
+    }
+
+    const placedCount = countPrintMergeFieldsOnCanvas(canvas.getObjects(), printMergeDataset.fields);
+    if (placedCount === 0) {
+      setShowPrintMergeToolbar(true);
+      showToast('Place at least one field first (Insert Field or select text & Update Field)');
+      return;
+    }
+
+    if (groupEditStackRef.current.length > 0) handleExitGroupEdit(true);
+    setIsPrintMerging(true);
+    try {
+      const mergedJsons = await generateMergedPagesJson(
+        canvas,
+        printMergeDataset,
+        SERIALIZE_PROPERTIES,
+        pageConfig
+      );
+      if (mergedJsons.length === 0) {
+        showToast('No merged pages generated');
+        return;
+      }
+
+      saveCurrentTabSnapshot(activeDocTab);
+
+      let suffix = 1;
+      let newTabName = `PrintMerge-${suffix}`;
+      while (docTabs.includes(newTabName)) {
+        suffix++;
+        newTabName = `PrintMerge-${suffix}`;
+      }
+
+      const mergedPages: PageConfig[] = mergedJsons.map((_, idx) => ({
+        ...pageConfig,
+        name: `Page ${idx + 1}`,
+      }));
+
+      const nextPageCanvases: Record<number, string> = {};
+      mergedJsons.forEach((jsonStr, idx) => {
+        nextPageCanvases[idx] = jsonStr;
+      });
+      pageCanvasesRef.current = nextPageCanvases;
+
+      canvas.discardActiveObject();
+      await canvas.loadFromJSON(JSON.parse(mergedJsons[0]));
+      canvas.set('backgroundColor', 'transparent');
+      canvas.forEachObject((o) => {
+        disableObjectCaching(o);
+        o.setCoords();
       });
       canvas.requestRenderAll();
-      pushHistory();
-      showToast(`Print Merge applied ${lines.length - 1} CSV records (${replaced} field(s) updated)`);
-    }
-    e.target.value = '';
-  };
 
-  const handleOpenPrintPreview = useCallback(() => {
+      docTabStatesRef.current[newTabName] = {
+        documentName: newTabName,
+        pages: mergedPages,
+        activePageIndex: 0,
+        pageCanvases: nextPageCanvases,
+        parametricState: EMPTY_PARAMETRIC_STATE,
+        activePageJson: mergedJsons[0],
+      };
+
+      setDocTabs((prev) => [...prev, newTabName]);
+      setActiveDocTab(newTabName);
+      setDocumentName(newTabName);
+      setPages(mergedPages);
+      setActivePageIndex(0);
+      parametricStateRef.current = EMPTY_PARAMETRIC_STATE;
+      setParametricState(EMPTY_PARAMETRIC_STATE);
+      setSelectedObject(null);
+      setHasCanvasObjects(canvas.getObjects().length > 0);
+      setShowWelcomeScreen(false);
+      setIsDirty(true);
+      showToast(`Merged ${mergedJsons.length} records into "${newTabName}" (${mergedJsons.length} pages)`);
+    } catch {
+      showToast('Could not complete Merge to New Document');
+    } finally {
+      setIsPrintMerging(false);
+    }
+  }, [
+    canvas,
+    printMergeDataset,
+    pageConfig,
+    activeDocTab,
+    docTabs,
+    saveCurrentTabSnapshot,
+    handleExitGroupEdit,
+    showToast,
+  ]);
+
+  const handlePerformPrintMerge = useCallback(async () => {
+    if (!canvas) return;
+    if (!printMergeDataset || printMergeDataset.fields.length === 0) {
+      setShowPrintMergeToolbar(true);
+      setShowPrintMergeWizard(true);
+      showToast('Load a CSV data source first using the Print Merge Wizard');
+      return;
+    }
+    const activeRecords = getActiveMergeRecords(printMergeDataset);
+    if (activeRecords.length === 0) {
+      showToast('Select at least one record in the Print Merge Wizard');
+      setShowPrintMergeWizard(true);
+      return;
+    }
+
+    const placedCount = countPrintMergeFieldsOnCanvas(canvas.getObjects(), printMergeDataset.fields);
+    if (placedCount === 0) {
+      setShowPrintMergeToolbar(true);
+      showToast('Place at least one field first (Insert Field or select text & Update Field)');
+      return;
+    }
+
+    if (groupEditStackRef.current.length > 0) handleExitGroupEdit(true);
+    setIsPrintMerging(true);
+    try {
+      const mergedJsons = await generateMergedPagesJson(
+        canvas,
+        printMergeDataset,
+        SERIALIZE_PROPERTIES,
+        pageConfig
+      );
+      const urls = await renderPageJsonsToDataUrls(mergedJsons, pageConfig, 1.5);
+      if (urls.length === 0) return;
+      setPrintPreviewImages(urls);
+      setPrintPreviewImpositionDefault(false);
+      setShowPrintPreviewModal(true);
+      showToast(`Prepared ${urls.length} merged pages for Print Preview & Imposition`);
+    } catch {
+      showToast('Failed to prepare merged print pages');
+    } finally {
+      setIsPrintMerging(false);
+    }
+  }, [canvas, printMergeDataset, pageConfig, handleExitGroupEdit, showToast]);
+
+  const handlePrintMerge = useCallback(
+    (action: 'create_load' | 'edit' | 'merge_new_doc' | 'perform' | 'insert_field' | 'toggle_toolbar') => {
+      if (action === 'create_load' || action === 'edit') {
+        setShowPrintMergeWizard(true);
+        return;
+      }
+      if (action === 'toggle_toolbar') {
+        setShowPrintMergeToolbar((prev) => !prev);
+        return;
+      }
+      if (action === 'insert_field') {
+        setShowPrintMergeToolbar(true);
+        if (!printMergeDataset || printMergeDataset.fields.length === 0) {
+          setShowPrintMergeWizard(true);
+          showToast('Create or load a Print Merge CSV file first');
+          return;
+        }
+        handleInsertPrintMergeField(printMergeDataset.fields[0], 'text');
+        return;
+      }
+      if (action === 'merge_new_doc') {
+        void handleMergeToNewDocument();
+        return;
+      }
+      if (action === 'perform') {
+        void handlePerformPrintMerge();
+      }
+    },
+    [printMergeDataset, handleInsertPrintMergeField, handleMergeToNewDocument, handlePerformPrintMerge, showToast]
+  );
+
+  const handleOpenPrintPreview = useCallback(async () => {
     if (!canvas) return;
     if (groupEditStackRef.current.length > 0) handleExitGroupEdit(true);
-    const url = canvas.toDataURL({
-      format: 'png',
-      multiplier: 1.5,
-      left: 0,
-      top: 0,
-      width: pageConfig.width,
-      height: pageConfig.height,
-    });
-    setPrintPreviewDataUrl(url);
+
+    const activeObj = canvas.getActiveObject() as any;
+    if (activeObj && activeObj.isEditing && typeof activeObj.exitEditing === 'function') {
+      activeObj.exitEditing();
+      canvas.requestRenderAll();
+    }
+
+    const activeJson = JSON.stringify(canvas.toObject(SERIALIZE_PROPERTIES as any));
+    pageCanvasesRef.current[activePageIndex] = activeJson;
+
+    if (pages.length <= 1) {
+      const url = renderLiveCanvasToPageDataUrl(canvas, pageConfig, 1.5);
+      setPrintPreviewImages([url]);
+      setPrintPreviewImpositionDefault(false);
+      setShowPrintPreviewModal(true);
+      return;
+    }
+
+    const emptyPageJson = JSON.stringify({ version: '7.0.0', objects: [] });
+    const allJsons = pages.map((_, idx) => pageCanvasesRef.current[idx] || emptyPageJson);
+    const urls = await renderPageJsonsToDataUrls(allJsons, pageConfig, 1.5);
+    setPrintPreviewImages(urls);
+    setPrintPreviewImpositionDefault(false);
     setShowPrintPreviewModal(true);
-  }, [canvas, pageConfig, handleExitGroupEdit]);
+  }, [canvas, activePageIndex, pages, pageConfig, handleExitGroupEdit]);
+
+  handleOpenPrintPreviewRef.current = () => {
+    void handleOpenPrintPreview();
+  };
 
   const handleCloseDocument = useCallback(() => {
     groupEditStackRef.current = [];
     setGroupEditStack([]);
     if (docTabs.length > 1) {
       const remaining = docTabs.filter((t) => t !== activeDocTab);
+      delete docTabStatesRef.current[activeDocTab];
       setDocTabs(remaining);
       setActiveDocTab(remaining[0]);
-      setDocumentName(remaining[0]);
+      void restoreTabSnapshot(remaining[0]);
     } else if (canvas) {
+      delete docTabStatesRef.current[activeDocTab];
+      pageCanvasesRef.current = {};
       canvas.clear();
       canvas.renderAll();
       setSelectedObject(null);
+      setHasCanvasObjects(false);
+      parametricStateRef.current = EMPTY_PARAMETRIC_STATE;
       setParametricState(EMPTY_PARAMETRIC_STATE);
       setShowWelcomeScreen(true);
     }
-  }, [docTabs, activeDocTab, canvas]);
+  }, [docTabs, activeDocTab, canvas, restoreTabSnapshot]);
 
   const handleCloseAllDocuments = useCallback(() => {
     groupEditStackRef.current = [];
     setGroupEditStack([]);
+    docTabStatesRef.current = {};
+    pageCanvasesRef.current = {};
     if (canvas) {
       canvas.clear();
       canvas.renderAll();
       setSelectedObject(null);
+      setHasCanvasObjects(false);
     }
+    parametricStateRef.current = EMPTY_PARAMETRIC_STATE;
     setParametricState(EMPTY_PARAMETRIC_STATE);
+    setPages((prev) => [{ ...(prev[0] || pageConfig), name: 'Page 1' }]);
+    setActivePageIndex(0);
     setDocTabs(['Untitled-1']);
     setActiveDocTab('Untitled-1');
     setDocumentName('Untitled-1');
     setShowWelcomeScreen(true);
-  }, [canvas]);
+  }, [canvas, pageConfig]);
 
   const handleNewDocument = () => {
     if (!canvas) return;
-    const newIdx = docTabs.length + 1;
-    const newName = `Untitled-${newIdx}`;
+    saveCurrentTabSnapshot(activeDocTab);
+    let newIdx = docTabs.length + 1;
+    let newName = `Untitled-${newIdx}`;
+    while (docTabs.includes(newName)) {
+      newIdx++;
+      newName = `Untitled-${newIdx}`;
+    }
+    pageCanvasesRef.current = {};
+    canvas.discardActiveObject();
+    canvas.clear();
+    canvas.requestRenderAll();
+    const freshPages = [{ ...pageConfig, name: 'Page 1' }];
+    setPages(freshPages);
+    setActivePageIndex(0);
+    setSelectedObject(null);
+    setHasCanvasObjects(false);
+    parametricStateRef.current = EMPTY_PARAMETRIC_STATE;
+    setParametricState(EMPTY_PARAMETRIC_STATE);
     setDocTabs((prev) => [...prev, newName]);
     setActiveDocTab(newName);
     setDocumentName(newName);
@@ -6435,18 +7667,21 @@ export default function App() {
   };
 
   const handleSelectDocTab = (tab: string) => {
+    if (tab === activeDocTab) return;
+    saveCurrentTabSnapshot(activeDocTab);
     setActiveDocTab(tab);
-    setDocumentName(tab);
     setShowWelcomeScreen(false);
+    void restoreTabSnapshot(tab);
   };
 
   const handleCloseDocTab = (tab: string) => {
     if (docTabs.length <= 1) return;
     const remaining = docTabs.filter((t) => t !== tab);
+    delete docTabStatesRef.current[tab];
     setDocTabs(remaining);
     if (activeDocTab === tab) {
       setActiveDocTab(remaining[0]);
-      setDocumentName(remaining[0]);
+      void restoreTabSnapshot(remaining[0]);
     }
   };
 
@@ -6493,7 +7728,7 @@ export default function App() {
               top: 180,
               fontFamily: 'Montserrat',
               fontSize: 28,
-              fill: '#1e293b',
+              fill: '#000000',
             });
             ensureObjectId(t, 'Artistic Text');
             canvas.add(t);
@@ -6517,7 +7752,7 @@ export default function App() {
             fontSize: (active as any).fontSize || 24,
             fontWeight: (active as any).fontWeight || 'normal',
             fontStyle: (active as any).fontStyle || 'normal',
-            fill: active.fill || '#1e293b',
+            fill: active.fill || '#000000',
             angle: active.angle || 0,
             textAlign: (active as any).textAlign || 'left',
           };
@@ -6929,7 +8164,7 @@ export default function App() {
     : '';
 
   return (
-    <div className={`flex flex-col h-screen w-screen overflow-hidden font-sans ${theme === 'dark' ? 'bg-[#484b51]' : 'bg-[#e9eaed]'}`}>
+    <div className={`flex flex-col h-screen w-screen overflow-hidden font-sans ${showPrintPreviewModal ? 'print:bg-white' : ''} ${theme === 'dark' ? 'bg-[#484b51]' : 'bg-[#e9eaed]'}`}>
       {/* Hidden file input for opening projects */}
       <input
         ref={fileInputRef}
@@ -6944,14 +8179,6 @@ export default function App() {
         type="file"
         accept="image/*,.svg,.ndr,.nuradraw,.json,.dwg,.dxf"
         onChange={handleImportMediaFile}
-        className="hidden"
-      />
-      {/* Hidden CSV input for Print Merge */}
-      <input
-        ref={csvMergeInputRef}
-        type="file"
-        accept=".csv,.txt"
-        onChange={handleCsvMergeFile}
         className="hidden"
       />
 
@@ -7009,6 +8236,8 @@ export default function App() {
         selectedObject={selectedObject}
         properties={properties}
         onUpdateProperties={handleUpdateProperties}
+        objectOrigin={objectOrigin}
+        onChangeObjectOrigin={handleChangeObjectOrigin}
         pageConfig={pageConfig}
         onUpdatePageConfig={handleUpdatePageConfig}
         onOpenPageSetup={() => openPageSetup('size')}
@@ -7068,11 +8297,13 @@ export default function App() {
         onQuickExport={handleQuickExport}
         onSendTo={handleSendTo}
         onPrintMerge={handlePrintMerge}
-        onPrint={() => window.print()}
+        hasPrintMergeData={Boolean(printMergeDataset && printMergeDataset.fields.length > 0)}
+        onPrint={handleOpenPrintPreview}
         onPrintPreview={handleOpenPrintPreview}
         onExit={() => setShowWelcomeScreen(true)}
         undoLabel={undoLabel}
         canRepeat={canRepeat}
+        repeatLabel={repeatLabel}
         onRepeat={handleRepeat}
         isFocusMode={isFocusMode}
         onBringIntoFocus={handleBringIntoFocus}
@@ -7177,8 +8408,29 @@ export default function App() {
         onUpdateBlockShadow={handleUpdateBlockShadow}
       />
 
+      {/* Floating Print Merge Dialog (Matches Reference Tool Window, Zero Blur) */}
+      <PrintMergeToolbar
+        dataset={printMergeDataset}
+        visible={showPrintMergeToolbar}
+        selectedObject={selectedObject}
+        placedFieldsCount={
+          showPrintMergeToolbar && canvas && printMergeDataset
+            ? countPrintMergeFieldsOnCanvas(canvas.getObjects(), printMergeDataset.fields)
+            : 0
+        }
+        onCreateDataSource={() => setShowPrintMergeWizard(true)}
+        onEditDataSource={() => setShowPrintMergeWizard(true)}
+        onInsertField={handleInsertPrintMergeField}
+        onUpdateField={handleUpdatePrintMergeField}
+        onMergeToNewDocument={handleMergeToNewDocument}
+        onPerformPrintMerge={handlePerformPrintMerge}
+        onCloseToolbar={() => setShowPrintMergeToolbar(false)}
+        isMerging={isPrintMerging}
+        theme={theme}
+      />
+
       {/* Main Workspace (Left Toolbox + Center Canvas + Right Dockers) */}
-      <div className="flex-1 flex overflow-hidden relative">
+      <div className={`flex-1 flex overflow-hidden relative ${showPrintPreviewModal ? 'print:hidden' : ''}`}>
         {/* Left Toolbox */}
         <Toolbox
           activeTool={activeTool}
@@ -7194,7 +8446,8 @@ export default function App() {
           onSelectTool={handleSelectTool}
           pageConfig={pageConfig}
           properties={properties}
-          onUpdateProperties={handleUpdateProperties}
+          onUpdateProperties={handleSyncPropertiesFromCanvas}
+          objectOrigin={objectOrigin}
           onSampleColors={handleSampleColors}
           onSelectionChange={setSelectedObject}
           zoomLevel={zoomLevel}
@@ -7271,8 +8524,11 @@ export default function App() {
           onDuplicate={handleDuplicate}
           onUndo={handleUndo}
           onRedo={handleRedo}
+          onRepeat={handleRepeat}
           canUndo={canUndo}
           canRedo={canRedo}
+          canRepeat={canRepeat}
+          repeatLabel={repeatLabel}
           canPaste={canPaste}
           onCanvasModified={pushHistory}
           onBringForward={handleBringForward}
@@ -7322,6 +8578,10 @@ export default function App() {
           onDeleteDimConstraint={handleDeleteDimConstraint}
           onDeleteGeomConstraint={handleDeleteGeomConstraint}
           onOpenParametersManager={() => setShowParametersManager(true)}
+          pendingImport={pendingImport}
+          onPlacePendingImport={handlePlacePendingImport}
+          onCancelPendingImport={handleCancelPendingImport}
+          onImportDroppedFile={prepareImportFile}
         />
 
         {/* PowerClip Target Picking Indicator Banner */}
@@ -7597,6 +8857,7 @@ export default function App() {
           onAddPage={handleAddPage}
           onSelectTool={handleSelectTool}
           onConvertToCurves={handleConvertToCurves}
+          onShapeOperation={handleShapeOperation}
           onGroup={handleGroup}
           onUngroup={handleUngroup}
           onEnterGroupEdit={(target) => handleEnterGroupEdit(target)}
@@ -7607,8 +8868,38 @@ export default function App() {
           onToggleDocker={(id) => setActiveDocker(id)}
           activeTool={activeTool}
           onRefresh={() => {
-            canvas?.renderAll();
-            setSelectedObject(canvas?.getActiveObject() || null);
+            if (canvas) {
+              const pSt = parametricStateRef.current;
+              if (pSt.dimConstraints.length > 0 || pSt.geomConstraints.length > 0) {
+                const active = canvas.getActiveObject();
+                isSolvingParametricRef.current = true;
+                try {
+                  const isMulti = active?.type === 'activeselection';
+                  const movedIds = isMulti
+                    ? (active as fabric.ActiveSelection)
+                        .getObjects()
+                        .map((o) => (o as any).id as string | undefined)
+                        .filter((id): id is string => Boolean(id))
+                    : undefined;
+                  const solved = solveParametricSystem(canvas, pSt, pageConfig.units, {
+                    movedObjectId: active && !isMulti ? (active as any).id : undefined,
+                    movedObjectIds: movedIds,
+                    iterations: 10,
+                  });
+                  if (solved.nextState !== pSt) {
+                    parametricStateRef.current = solved.nextState;
+                    setParametricState(solved.nextState);
+                  }
+                  (canvas as any).fire('parametric:updated');
+                } finally {
+                  isSolvingParametricRef.current = false;
+                }
+              }
+              canvas.renderAll();
+              const activeAfter = canvas.getActiveObject() || null;
+              setSelectedObject(activeAfter);
+              syncSelectedObjectProperties(activeAfter);
+            }
             scheduleDebouncedHistory('Docker Edit');
           }}
         />
@@ -7905,7 +9196,7 @@ export default function App() {
 
       {/* New from Template Modal */}
       {showTemplateModal && (
-        <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[520px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">New from Template</h3>
@@ -7960,7 +9251,7 @@ export default function App() {
 
       {/* Open from Cloud Workspace Modal */}
       {showCloudModal && (
-        <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[460px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">Open from Cloud Workspace</h3>
@@ -8009,50 +9300,34 @@ export default function App() {
         </div>
       )}
 
-      {/* Print Preview Modal */}
-      {showPrintPreviewModal && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[640px] max-w-[92vw] shadow-2xl text-zinc-200 flex flex-col max-h-[90vh]">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">
-                Print Preview — {documentName} ({pageConfig.preset}, {pageConfig.width}×{pageConfig.height}px)
-              </h3>
-              <button onClick={() => setShowPrintPreviewModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
-            </div>
-            <div className="flex-1 overflow-auto bg-zinc-900/80 rounded my-4 p-6 flex items-center justify-center">
-              {printPreviewDataUrl && (
-                <div className="bg-white shadow-2xl border border-zinc-400 p-2 max-h-[60vh]">
-                  <img src={printPreviewDataUrl} alt="Print Preview" className="max-h-[55vh] w-auto object-contain" />
-                </div>
-              )}
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => handleQuickExport('pdf')}
-                className="px-3 py-1.5 bg-red-600 hover:bg-red-500 text-white rounded text-xs font-medium"
-              >
-                Publish to PDF
-              </button>
-              <button
-                onClick={() => {
-                  setShowPrintPreviewModal(false);
-                  window.print();
-                }}
-                className="px-4 py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold"
-              >
-                Print...
-              </button>
-              <button onClick={() => setShowPrintPreviewModal(false)} className="px-3 py-1.5 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Print Merge Wizard Modal (File > Print Merge > Create/Load Print Merge...) */}
+      <PrintMergeWizardModal
+        isOpen={showPrintMergeWizard}
+        onClose={() => setShowPrintMergeWizard(false)}
+        initialDataset={printMergeDataset}
+        theme={theme}
+        onFinish={(dataset) => {
+          setPrintMergeDataset(dataset);
+          setShowPrintMergeWizard(false);
+          setShowPrintMergeToolbar(true);
+          showToast(`Print Merge ready: ${dataset.fields.length} fields, ${getActiveMergeRecords(dataset).length} records`);
+        }}
+      />
+
+      {/* Print Preview & Imposition Layout Tool Modal (Ctrl+P / File > Print Preview...) */}
+      <PrintPreviewModal
+        isOpen={showPrintPreviewModal}
+        onClose={() => setShowPrintPreviewModal(false)}
+        documentName={documentName}
+        pageConfig={pageConfig}
+        pageImages={printPreviewImages}
+        defaultImposition={printPreviewImpositionDefault}
+        theme={theme}
+      />
 
       {/* Copy Properties From Modal */}
       {showCopyPropsModal && (
-        <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[380px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">Copy Properties From...</h3>
@@ -8102,7 +9377,7 @@ export default function App() {
 
       {/* Paste Special Modal */}
       {showPasteSpecialModal && (
-        <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[360px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">Paste Special</h3>
@@ -8156,7 +9431,7 @@ export default function App() {
 
       {/* Find and Replace Modal (Ctrl+F) */}
       {showFindReplaceModal && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[420px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">Find and Replace (Ctrl+F)</h3>
@@ -8246,7 +9521,7 @@ export default function App() {
 
       {/* Step and Repeat Modal (Ctrl+Shift+D) */}
       {showStepRepeatModal && (
-        <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[380px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">Step and Repeat (Ctrl+Shift+D)</h3>
@@ -8345,7 +9620,7 @@ export default function App() {
 
       {/* Insert Page Modal */}
       {showInsertPageModal && (
-        <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[380px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">Insert Page</h3>
@@ -8403,7 +9678,7 @@ export default function App() {
 
       {/* Duplicate Page Modal */}
       {showDuplicatePageModal && (
-        <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[380px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">Duplicate Page ({pageConfig.name})</h3>
@@ -8448,7 +9723,7 @@ export default function App() {
 
       {/* Rename Page Modal */}
       {showRenamePageModal && (
-        <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[360px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">Rename Page</h3>
@@ -8477,7 +9752,7 @@ export default function App() {
 
       {/* Delete Page Modal */}
       {showDeletePageModal && (
-        <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[360px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">Delete Page</h3>
@@ -8509,7 +9784,7 @@ export default function App() {
 
       {/* Go to Page Modal */}
       {showGoToPageModal && (
-        <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[340px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">Go to Page</h3>
@@ -8540,7 +9815,7 @@ export default function App() {
 
       {/* Page Number Settings Modal */}
       {showPageNumSettingsModal && (
-        <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[400px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">Page Number Settings</h3>
@@ -8632,7 +9907,7 @@ export default function App() {
 
       {/* Border and Grommet Modal */}
       {showBorderGrommetModal && (
-        <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[420px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">Border and Grommet</h3>
@@ -8722,7 +9997,7 @@ export default function App() {
 
       {/* Convert to Bitmap Modal */}
       {showConvertBitmapModal && (
-        <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[390px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">Convert to Bitmap</h3>
@@ -8786,7 +10061,7 @@ export default function App() {
 
       {/* Straighten Image Modal */}
       {showStraightenModal && (
-        <div className="fixed inset-0 bg-black/55 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[520px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">Straighten Image</h3>
@@ -8882,7 +10157,7 @@ export default function App() {
 
       {/* Image Adjustment Lab Modal */}
       {showAdjLabModal && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 select-none font-sans">
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
           <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[680px] shadow-2xl text-zinc-200">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
               <h3 className="font-semibold text-sm">Image Adjustment Lab</h3>

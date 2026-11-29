@@ -322,6 +322,8 @@ export interface GeometricConstraint {
   axisPos?: number;
   fixedLeft?: number;
   fixedTop?: number;
+  fixedCenterX?: number;
+  fixedCenterY?: number;
   enabled: boolean;
 }
 
@@ -375,3 +377,23 @@ export interface MetallicEffectConfig {
   shadowDepth: number; // 0..100 (%)
   gradientType: 'linear' | 'radial';
 }
+
+export interface PendingImportItem {
+  id: string;
+  fileName: string;
+  kind: 'image' | 'svg' | 'vector';
+  origWidth: number;
+  origHeight: number;
+  baseScaleX: number;
+  baseScaleY: number;
+  object: unknown;
+}
+
+export interface ImportPlacementSpec {
+  mode: 'window' | 'original';
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+}
+
