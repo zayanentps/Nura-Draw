@@ -44,8 +44,10 @@ import {
   ensureObjectId,
   getObjectLabel,
   alignObjects,
+  distributeObjects,
   AlignMode,
   AlignTarget,
+  DistributeMode,
   updateDimensionGroup,
   getObjectAnchorCoords,
   setObjectAnchorPosition,
@@ -77,9 +79,21 @@ import { IconFitTextToPath, IconPowerClip, IconSymmetryCreate } from './componen
 import { TextToolsModals, TextDialogKind } from './components/TextToolsModals';
 import { FitTextToPathModal } from './components/FitTextToPathModal';
 import { EffectToolsModal, EffectDialogState } from './components/EffectToolsModal';
+import { AdjustEffectModal, runInstantAdjustEffect } from './components/AdjustEffectModal';
+import type { AdjustEffectId } from './utils/adjustEngine';
+import { BitmapToolsModal, BitmapToolModalState } from './components/BitmapToolsModal';
+import {
+  removeJpegArtifactsOnObject,
+  convertObjectBitmapMode,
+  inflateObjectBitmap,
+  cropBitmapToOpaqueBounds,
+  traceObjectAndPlaceOnCanvas,
+  type BitmapColorModeId,
+} from './utils/bitmapEngine';
 import { QrCodeModal } from './components/QrCodeModal';
 import { RandomFillerModal } from './components/RandomFillerModal';
 import { FountainFillModal } from './components/FountainFillModal';
+import { OutlineColorModal } from './components/OutlineColorModal';
 import { MetallicTextModal } from './components/MetallicTextModal';
 import {
   DEFAULT_METALLIC_CONFIG,
@@ -430,8 +444,10 @@ export default function App() {
   const [useHyphenation, setUseHyphenation] = useState<boolean>(false);
   const [showTextFrames, setShowTextFrames] = useState<boolean>(false);
 
-  // Effects Menu Dialog State
+  // Effects & Bitmap Menu Dialog State
   const [activeEffectDialog, setActiveEffectDialog] = useState<EffectDialogState>(null);
+  const [activeAdjustEffect, setActiveAdjustEffect] = useState<AdjustEffectId | null>(null);
+  const [activeBitmapDialog, setActiveBitmapDialog] = useState<BitmapToolModalState>(null);
 
   // File Menu Modals & Persistence State (Templates, Cloud, Print Preview, Print Merge, Recent Files, Save/Revert)
   const [showTemplateModal, setShowTemplateModal] = useState<boolean>(false);
@@ -825,6 +841,7 @@ export default function App() {
   const [fitTextGroupTarget, setFitTextGroupTarget] = useState<fabric.Group | null>(null);
   const [showQrCodeModal, setShowQrCodeModal] = useState<boolean>(false);
   const [showFountainFillModal, setShowFountainFillModal] = useState<boolean>(false);
+  const [showOutlineColorModal, setShowOutlineColorModal] = useState<boolean>(false);
 
   // Live Symmetry Editing state
   const [symmetryEditingConfig, setSymmetryEditingConfig] = useState<SymmetryConfig | null>(null);
@@ -1083,6 +1100,8 @@ export default function App() {
     'powerClipData',
     'isLocked',
     'isCurve',
+    'isCombinedCurve',
+    'fillRule',
     'nodeTypes',
     'isSymbol',
     'isClone',
@@ -2056,6 +2075,34 @@ export default function App() {
       pushHistory('Align');
     },
     [canvas, pageConfig.width, pageConfig.height, pushHistory, recordRepeatable, syncSmartDuplicatePosition]
+  );
+
+  const handleDistribute = useCallback(
+    (mode: DistributeMode) => {
+      if (!canvas) return;
+      const didDistribute = distributeObjects(canvas, mode);
+      if (!didDistribute) {
+        showToast('Select 3 or more objects to distribute');
+        return;
+      }
+      const activeAfter = canvas.getActiveObject() || null;
+      setSelectedObject(activeAfter);
+      syncSmartDuplicatePosition(activeAfter);
+      socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+      pushHistory(`Distribute (${mode})`);
+      const modeLabels: Record<DistributeMode, string> = {
+        horizontal: 'Equal Horizontal Spacing',
+        vertical: 'Equal Vertical Spacing',
+        left: 'Distribute Left',
+        center: 'Distribute Center Vertically',
+        right: 'Distribute Right',
+        top: 'Distribute Top',
+        middle: 'Distribute Center Horizontally',
+        bottom: 'Distribute Bottom',
+      };
+      showToast(modeLabels[mode]);
+    },
+    [canvas, pushHistory, showToast, syncSmartDuplicatePosition]
   );
 
   const syncSymmetryMirrors = useCallback(
@@ -3542,81 +3589,317 @@ export default function App() {
     setZoomLevel(Number(targetZoom.toFixed(4)));
   }, [canvas]);
 
-  const handleToggleBold = useCallback(() => {
-    if (!canvas) return;
-    const activeObj = canvas.getActiveObject();
-    if (!activeObj) return;
+  const handleToggleTextStyle = useCallback(
+    (styleKind: 'bold' | 'italic' | 'underline' | 'linethrough') => {
+      if (!canvas) return;
+      const activeObj = canvas.getActiveObject();
+      if (!activeObj) return;
 
-    if (activeObj.type === 'i-text' || activeObj.type === 'text' || activeObj.type === 'textbox') {
-      const tObj = activeObj as fabric.IText;
-      const isEditing = !!(tObj as any).isEditing;
-      const hasRange =
-        isEditing &&
-        typeof tObj.selectionStart === 'number' &&
-        typeof tObj.selectionEnd === 'number' &&
-        tObj.selectionStart !== tObj.selectionEnd;
+      const labelMap = {
+        bold: 'Bold',
+        italic: 'Italic',
+        underline: 'Underline',
+        linethrough: 'Strikethrough',
+      };
 
-      if (hasRange) {
-        const styles = tObj.getSelectionStyles(tObj.selectionStart, tObj.selectionEnd);
-        const allBold = styles.length > 0 && styles.every((s: any) => s?.fontWeight === 'bold' || s?.fontWeight === '700');
-        const nextWeight = allBold ? 'normal' : 'bold';
-        tObj.setSelectionStyles({ fontWeight: nextWeight }, tObj.selectionStart, tObj.selectionEnd);
-        setProperties((prev) => ({ ...prev, fontWeight: nextWeight }));
+      const togglePropOnObj = (obj: fabric.FabricObject): boolean => {
+        if (styleKind === 'bold') {
+          const cur = String((obj as any).fontWeight || 'normal');
+          const next = cur === 'bold' || cur === '700' ? 'normal' : 'bold';
+          (obj as any).set('fontWeight', next);
+          setProperties((prev) => ({ ...prev, fontWeight: next }));
+          return next === 'bold';
+        }
+        if (styleKind === 'italic') {
+          const cur = String((obj as any).fontStyle || 'normal');
+          const next = cur === 'italic' ? 'normal' : 'italic';
+          (obj as any).set('fontStyle', next);
+          setProperties((prev) => ({ ...prev, fontStyle: next }));
+          return next === 'italic';
+        }
+        if (styleKind === 'underline') {
+          const next = !Boolean((obj as any).underline);
+          (obj as any).set('underline', next);
+          setProperties((prev) => ({ ...prev, underline: next }));
+          return next;
+        }
+        const next = !Boolean((obj as any).linethrough);
+        (obj as any).set('linethrough', next);
+        setProperties((prev) => ({ ...prev, linethrough: next }));
+        return next;
+      };
+
+      if (activeObj.type === 'i-text' || activeObj.type === 'text' || activeObj.type === 'textbox') {
+        const tObj = activeObj as fabric.IText;
+        const isEditing = !!(tObj as any).isEditing;
+        const hasRange =
+          isEditing &&
+          typeof tObj.selectionStart === 'number' &&
+          typeof tObj.selectionEnd === 'number' &&
+          tObj.selectionStart !== tObj.selectionEnd;
+
+        if (hasRange) {
+          const styles = tObj.getSelectionStyles(tObj.selectionStart, tObj.selectionEnd);
+          let nextVal: any;
+          let stylePatch: Record<string, any> = {};
+          if (styleKind === 'bold') {
+            const all = styles.length > 0 && styles.every((s: any) => s?.fontWeight === 'bold' || s?.fontWeight === '700');
+            nextVal = all ? 'normal' : 'bold';
+            stylePatch = { fontWeight: nextVal };
+            setProperties((prev) => ({ ...prev, fontWeight: nextVal }));
+          } else if (styleKind === 'italic') {
+            const all = styles.length > 0 && styles.every((s: any) => s?.fontStyle === 'italic');
+            nextVal = all ? 'normal' : 'italic';
+            stylePatch = { fontStyle: nextVal };
+            setProperties((prev) => ({ ...prev, fontStyle: nextVal }));
+          } else if (styleKind === 'underline') {
+            const all = styles.length > 0 && styles.every((s: any) => Boolean(s?.underline));
+            nextVal = !all;
+            stylePatch = { underline: nextVal };
+            setProperties((prev) => ({ ...prev, underline: nextVal }));
+          } else {
+            const all = styles.length > 0 && styles.every((s: any) => Boolean(s?.linethrough));
+            nextVal = !all;
+            stylePatch = { linethrough: nextVal };
+            setProperties((prev) => ({ ...prev, linethrough: nextVal }));
+          }
+          tObj.setSelectionStyles(stylePatch, tObj.selectionStart, tObj.selectionEnd);
+          canvas.requestRenderAll();
+          socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+          pushHistory(`${labelMap[styleKind]} Selection`);
+          return;
+        }
+
+        const turnedOn = togglePropOnObj(tObj);
+        if (isEditing && typeof (tObj as any).setSelectionStyles === 'function') {
+          const patch =
+            styleKind === 'bold'
+              ? { fontWeight: turnedOn ? 'bold' : 'normal' }
+              : styleKind === 'italic'
+              ? { fontStyle: turnedOn ? 'italic' : 'normal' }
+              : styleKind === 'underline'
+              ? { underline: turnedOn }
+              : { linethrough: turnedOn };
+          (tObj as any).setSelectionStyles(patch, 0, (tObj.text || '').length);
+        }
+        tObj.setCoords();
         canvas.requestRenderAll();
         socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
-        pushHistory('Bold Selection');
+        pushHistory(`Toggle ${labelMap[styleKind]}`);
+        showToast(`${labelMap[styleKind]} ${turnedOn ? 'On' : 'Off'}`);
         return;
       }
 
-      const curWeight = String((tObj as any).fontWeight || 'normal');
-      const nextWeight = curWeight === 'bold' || curWeight === '700' ? 'normal' : 'bold';
-      (tObj as any).set('fontWeight', nextWeight);
-      if (isEditing && typeof (tObj as any).removeStyle === 'function') {
-        (tObj as any).setSelectionStyles({ fontWeight: nextWeight }, 0, (tObj.text || '').length);
+      if (isTextOnPathObject(activeObj)) {
+        const meta = (activeObj as any).textOnPathData || {};
+        let patch: Record<string, any> = {};
+        let turnedOn = false;
+        if (styleKind === 'bold') {
+          const cur = String(meta.fontWeight || properties.fontWeight || 'normal');
+          const next = cur === 'bold' || cur === '700' ? 'normal' : 'bold';
+          turnedOn = next === 'bold';
+          patch = { fontWeight: next };
+          setProperties((prev) => ({ ...prev, fontWeight: next }));
+        } else if (styleKind === 'italic') {
+          const cur = String(meta.fontStyle || properties.fontStyle || 'normal');
+          const next = cur === 'italic' ? 'normal' : 'italic';
+          turnedOn = next === 'italic';
+          patch = { fontStyle: next };
+          setProperties((prev) => ({ ...prev, fontStyle: next }));
+        } else if (styleKind === 'underline') {
+          turnedOn = !Boolean(meta.underline ?? properties.underline);
+          patch = { underline: turnedOn };
+          setProperties((prev) => ({ ...prev, underline: turnedOn }));
+        } else {
+          turnedOn = !Boolean(meta.linethrough ?? properties.linethrough);
+          patch = { linethrough: turnedOn };
+          setProperties((prev) => ({ ...prev, linethrough: turnedOn }));
+        }
+        const rebuilt = reflowTextOnPathGroup(canvas, activeObj as fabric.Group, patch);
+        if (rebuilt) {
+          setSelectedObject(rebuilt);
+          socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+          pushHistory(`Toggle ${labelMap[styleKind]}`);
+          showToast(`${labelMap[styleKind]} ${turnedOn ? 'On' : 'Off'}`);
+        }
+        return;
       }
-      tObj.setCoords();
-      setProperties((prev) => ({ ...prev, fontWeight: nextWeight }));
-      canvas.requestRenderAll();
-      socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
-      pushHistory('Toggle Bold');
-      showToast(`Bold ${nextWeight === 'bold' ? 'On' : 'Off'}`);
-      return;
-    }
 
-    if (isTextOnPathObject(activeObj)) {
-      const curWeight = String((activeObj as any).textOnPathData?.fontWeight || properties.fontWeight || 'normal');
-      const nextWeight = curWeight === 'bold' || curWeight === '700' ? 'normal' : 'bold';
-      const rebuilt = reflowTextOnPathGroup(canvas, activeObj as fabric.Group, { fontWeight: nextWeight });
-      if (rebuilt) {
-        setSelectedObject(rebuilt);
-        setProperties((prev) => ({ ...prev, fontWeight: nextWeight }));
-        socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
-        pushHistory('Toggle Bold');
-        showToast(`Bold ${nextWeight === 'bold' ? 'On' : 'Off'}`);
+      if (activeObj.type === 'activeselection') {
+        const sel = activeObj as fabric.ActiveSelection;
+        const textObjs = sel
+          .getObjects()
+          .filter((o) => o.type === 'i-text' || o.type === 'text' || o.type === 'textbox');
+        if (textObjs.length > 0) {
+          let lastState = false;
+          textObjs.forEach((o) => {
+            lastState = togglePropOnObj(o);
+          });
+          sel.setCoords();
+          canvas.requestRenderAll();
+          socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+          pushHistory(`Toggle ${labelMap[styleKind]}`);
+          showToast(`${labelMap[styleKind]} ${lastState ? 'On' : 'Off'}`);
+        }
       }
-      return;
-    }
+    },
+    [canvas, properties.fontWeight, properties.fontStyle, properties.underline, properties.linethrough, pushHistory, showToast]
+  );
 
-    if (activeObj.type === 'activeselection') {
-      const sel = activeObj as fabric.ActiveSelection;
-      const textObjs = sel
-        .getObjects()
-        .filter((o) => o.type === 'i-text' || o.type === 'text' || o.type === 'textbox');
-      if (textObjs.length > 0) {
-        const firstWeight = String((textObjs[0] as any).fontWeight || 'normal');
-        const nextWeight = firstWeight === 'bold' || firstWeight === '700' ? 'normal' : 'bold';
-        textObjs.forEach((o) => (o as any).set('fontWeight', nextWeight));
-        sel.setCoords();
-        setProperties((prev) => ({ ...prev, fontWeight: nextWeight }));
+  const handleStepFontSize = useCallback(
+    (delta: number) => {
+      if (!canvas) return;
+      const activeObj = canvas.getActiveObject();
+      if (!activeObj) return;
+
+      const clampSize = (v: number) => Math.max(6, Math.min(400, Math.round(v)));
+
+      if (activeObj.type === 'i-text' || activeObj.type === 'text' || activeObj.type === 'textbox') {
+        const tObj = activeObj as fabric.IText;
+        const isEditing = !!(tObj as any).isEditing;
+        const hasRange =
+          isEditing &&
+          typeof tObj.selectionStart === 'number' &&
+          typeof tObj.selectionEnd === 'number' &&
+          tObj.selectionStart !== tObj.selectionEnd;
+
+        if (hasRange) {
+          const styles = tObj.getSelectionStyles(tObj.selectionStart, tObj.selectionEnd);
+          const base = Number((styles[0] as any)?.fontSize || (tObj as any).fontSize || 24);
+          const next = clampSize(base + delta);
+          tObj.setSelectionStyles({ fontSize: next }, tObj.selectionStart, tObj.selectionEnd);
+          setProperties((prev) => ({ ...prev, fontSize: next }));
+          canvas.requestRenderAll();
+          socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+          pushHistory('Font Size');
+          showToast(`Font Size: ${next}pt`);
+          return;
+        }
+
+        const next = clampSize(Number((tObj as any).fontSize || 24) + delta);
+        (tObj as any).set('fontSize', next);
+        tObj.setCoords();
+        setProperties((prev) => ({ ...prev, fontSize: next }));
         canvas.requestRenderAll();
         socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
-        pushHistory('Toggle Bold');
-        showToast(`Bold ${nextWeight === 'bold' ? 'On' : 'Off'}`);
+        pushHistory('Font Size');
+        showToast(`Font Size: ${next}pt`);
+        return;
       }
-    }
-  }, [canvas, properties.fontWeight, pushHistory, showToast]);
 
-  // Global Keyboard Shortcuts (All NuraDraw standard shortcuts + F1-F11)
+      if (isTextOnPathObject(activeObj)) {
+        const curSize = Number((activeObj as any).textOnPathData?.fontSize || properties.fontSize || 24);
+        const next = clampSize(curSize + delta);
+        const rebuilt = reflowTextOnPathGroup(canvas, activeObj as fabric.Group, { fontSize: next });
+        if (rebuilt) {
+          setSelectedObject(rebuilt);
+          setProperties((prev) => ({ ...prev, fontSize: next }));
+          socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+          pushHistory('Font Size');
+          showToast(`Font Size: ${next}pt`);
+        }
+        return;
+      }
+
+      if (activeObj.type === 'activeselection') {
+        const sel = activeObj as fabric.ActiveSelection;
+        const textObjs = sel
+          .getObjects()
+          .filter((o) => o.type === 'i-text' || o.type === 'text' || o.type === 'textbox');
+        if (textObjs.length > 0) {
+          let lastNext = 24;
+          textObjs.forEach((o) => {
+            lastNext = clampSize(Number((o as any).fontSize || 24) + delta);
+            (o as any).set('fontSize', lastNext);
+          });
+          sel.setCoords();
+          setProperties((prev) => ({ ...prev, fontSize: lastNext }));
+          canvas.requestRenderAll();
+          socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+          pushHistory('Font Size');
+          showToast(`Font Size: ${lastNext}pt`);
+        }
+      }
+    },
+    [canvas, properties.fontSize, pushHistory, showToast]
+  );
+
+  const handleSwitchFillOutline = useCallback(() => {
+    const normalizeSwatch = (val: unknown, fallback: string) => {
+      if (typeof val === 'string' && val.trim()) {
+        return val === 'none' ? 'transparent' : val;
+      }
+      return fallback;
+    };
+
+    const nextFill = currentStroke;
+    const nextStroke = currentFill;
+    setCurrentFill(nextFill);
+    setCurrentStroke(nextStroke);
+
+    if (!canvas) {
+      showToast('Switched Fill & Outline colors');
+      return;
+    }
+
+    const activeObj = canvas.getActiveObject();
+    if (!activeObj) {
+      setProperties((prev) => ({ ...prev, fill: nextFill, stroke: nextStroke }));
+      showToast('Switched active Fill & Outline colors');
+      return;
+    }
+
+    const swapObj = (o: fabric.FabricObject) => {
+      const f = typeof o.fill === 'string' ? normalizeSwatch(o.fill, 'transparent') : '#00a651';
+      const s = normalizeSwatch(o.stroke, 'transparent');
+      const nextObjFill = s;
+      const nextObjStroke = f;
+      const curSw = Number(o.strokeWidth || 0);
+      const nextSw =
+        nextObjStroke !== 'transparent' ? Math.max(1, curSw || 1) : 0;
+      o.set({
+        fill: nextObjFill,
+        stroke: nextObjStroke,
+        strokeWidth: nextSw,
+        strokeUniform: true,
+      });
+      o.setCoords();
+      return { nextObjFill, nextObjStroke, nextSw };
+    };
+
+    if (activeObj.type === 'activeselection') {
+      let last = { nextObjFill: nextFill, nextObjStroke: nextStroke, nextSw: 1 };
+      (activeObj as fabric.ActiveSelection).forEachObject((o) => {
+        last = swapObj(o);
+      });
+      activeObj.setCoords();
+      setCurrentFill(last.nextObjFill);
+      setCurrentStroke(last.nextObjStroke);
+      setProperties((prev) => ({
+        ...prev,
+        fill: last.nextObjFill,
+        stroke: last.nextObjStroke,
+        strokeWidth: last.nextSw,
+      }));
+    } else {
+      const res = swapObj(activeObj);
+      setCurrentFill(res.nextObjFill);
+      setCurrentStroke(res.nextObjStroke);
+      setProperties((prev) => ({
+        ...prev,
+        fill: res.nextObjFill,
+        stroke: res.nextObjStroke,
+        strokeWidth: res.nextSw,
+      }));
+    }
+
+    canvas.requestRenderAll();
+    socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+    pushHistory('Switch Fill/Outline Colors');
+    showToast('Switched Fill & Outline colors');
+  }, [canvas, currentFill, currentStroke, pushHistory, showToast]);
+
+  // Global Keyboard Shortcuts (All NuraDraw standard shortcuts + F1-F12)
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       // If typing inside an input element, select, or textarea, do not intercept
@@ -3632,28 +3915,143 @@ export default function App() {
       }
 
       const isCtrlOrCmd = e.ctrlKey || e.metaKey;
+      const keyUpper = e.key.toUpperCase();
+      const isTextSelectionObj = (obj: fabric.FabricObject | null | undefined): boolean => {
+        if (!obj) return false;
+        if (
+          (obj as any).isEditing ||
+          obj.type === 'i-text' ||
+          obj.type === 'text' ||
+          obj.type === 'textbox' ||
+          isTextOnPathObject(obj)
+        ) {
+          return true;
+        }
+        if (obj.type === 'activeselection') {
+          const members = (obj as fabric.ActiveSelection).getObjects();
+          return members.length > 0 && members.every((m) => m.type === 'i-text' || m.type === 'text' || m.type === 'textbox');
+        }
+        return false;
+      };
 
-      // Ctrl+B / Cmd+B = Bold (works both when text object is selected AND during active IText editing)
-      if (isCtrlOrCmd && !e.altKey && !e.shiftKey && (e.key === 'b' || e.key === 'B')) {
+      // Ctrl+B = Bold when text is selected/editing, otherwise Effects -> Adjust -> Light...
+      if (isCtrlOrCmd && !e.altKey && !e.shiftKey && keyUpper === 'B') {
+        const curObj = canvas?.getActiveObject();
         e.preventDefault();
         e.stopPropagation();
-        handleToggleBold();
+        if (isTextSelectionObj(curObj)) {
+          handleToggleTextStyle('bold');
+        } else if (curObj) {
+          setActiveAdjustEffect('light');
+        } else {
+          showToast('Select text for Bold or an object for Brightness/Contrast');
+        }
         return;
       }
 
-      // If actively editing text in a Fabric IText on canvas, let remaining text editing proceed
+      // If actively editing text in a Fabric IText on canvas, handle text-editing shortcuts and let typing proceed
       if (canvas) {
         const activeObj = canvas.getActiveObject();
         if (activeObj && (activeObj as any).isEditing) {
-          if (isCtrlOrCmd && !e.shiftKey && !e.altKey && (e.key === 'r' || e.key === 'R')) {
+          if (isCtrlOrCmd && !e.altKey && !e.shiftKey && keyUpper === 'I') {
             e.preventDefault();
+            e.stopPropagation();
+            handleToggleTextStyle('italic');
+            return;
+          }
+          if (isCtrlOrCmd && !e.altKey && !e.shiftKey && keyUpper === 'U') {
+            e.preventDefault();
+            e.stopPropagation();
+            handleToggleTextStyle('underline');
+            return;
+          }
+          if (isCtrlOrCmd && !e.altKey && e.shiftKey && keyUpper === 'K') {
+            e.preventDefault();
+            e.stopPropagation();
+            handleToggleTextStyle('linethrough');
+            return;
+          }
+          if (isCtrlOrCmd && !e.altKey && (e.key === '>' || (e.shiftKey && (e.code === 'Period' || e.key === '.')))) {
+            e.preventDefault();
+            e.stopPropagation();
+            handleStepFontSize(2);
+            return;
+          }
+          if (isCtrlOrCmd && !e.altKey && (e.key === '<' || (e.shiftKey && (e.code === 'Comma' || e.key === ',')))) {
+            e.preventDefault();
+            e.stopPropagation();
+            handleStepFontSize(-2);
+            return;
+          }
+          if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'R') {
+            e.preventDefault();
+          }
+          if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'L') {
+            e.preventDefault();
+            e.stopPropagation();
+            (activeObj as any).set('textAlign', 'left');
+            setProperties((prev) => ({ ...prev, textAlign: 'left' }));
+            canvas.requestRenderAll();
           }
           return;
         }
       }
 
+      // Ctrl+Shift+B = Brightness/Contrast (Adjust -> Light...)
+      if (isCtrlOrCmd && e.shiftKey && !e.altKey && keyUpper === 'B') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (canvas?.getActiveObject()) {
+          setActiveAdjustEffect('light');
+        } else {
+          showToast('Select an object or image first');
+        }
+        return;
+      }
+
+      // Ctrl+Shift+U = Effects -> Adjust -> Hue/Saturation/Lightness...
+      if (isCtrlOrCmd && e.shiftKey && !e.altKey && keyUpper === 'U') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (canvas?.getActiveObject()) {
+          setActiveAdjustEffect('hsl');
+        } else {
+          showToast('Select an object or image first');
+        }
+        return;
+      }
+
+      // Ctrl+Shift+K = Strikethrough when text selected, otherwise Adjust Color Balance
+      if (isCtrlOrCmd && e.shiftKey && !e.altKey && keyUpper === 'K') {
+        e.preventDefault();
+        e.stopPropagation();
+        const curObj = canvas?.getActiveObject();
+        if (isTextSelectionObj(curObj)) {
+          handleToggleTextStyle('linethrough');
+        } else if (curObj) {
+          setActiveAdjustEffect('color_balance');
+        } else {
+          showToast('Select text for Strikethrough or an object for Color Balance');
+        }
+        return;
+      }
+
+      // Ctrl+Shift+> / Ctrl+Shift+< = Increase / Decrease Font Size
+      if (isCtrlOrCmd && !e.altKey && (e.key === '>' || (e.shiftKey && (e.code === 'Period' || e.key === '.')))) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleStepFontSize(2);
+        return;
+      }
+      if (isCtrlOrCmd && !e.altKey && (e.key === '<' || (e.shiftKey && (e.code === 'Comma' || e.key === ',')))) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleStepFontSize(-2);
+        return;
+      }
+
       // Ctrl+Z / Cmd+Z = Undo (NuraDraw shortcut)
-      if (isCtrlOrCmd && !e.altKey && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
+      if (isCtrlOrCmd && !e.altKey && !e.shiftKey && keyUpper === 'Z') {
         e.preventDefault();
         e.stopPropagation();
         if (!e.repeat) {
@@ -3665,8 +4063,8 @@ export default function App() {
       // Ctrl+Y / Cmd+Y = Redo (NuraDraw shortcut)
       // Also support Ctrl+Shift+Z / Cmd+Shift+Z = Redo
       if (
-        (isCtrlOrCmd && !e.altKey && !e.shiftKey && (e.key === 'y' || e.key === 'Y')) ||
-        (isCtrlOrCmd && !e.altKey && e.shiftKey && (e.key === 'z' || e.key === 'Z'))
+        (isCtrlOrCmd && !e.altKey && !e.shiftKey && keyUpper === 'Y') ||
+        (isCtrlOrCmd && !e.altKey && e.shiftKey && keyUpper === 'Z')
       ) {
         e.preventDefault();
         e.stopPropagation();
@@ -3677,35 +4075,47 @@ export default function App() {
       }
 
       // Ctrl+J / Cmd+J = Options & Settings
-      if (isCtrlOrCmd && !e.shiftKey && (e.key === 'j' || e.key === 'J')) {
+      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'J') {
         e.preventDefault();
         setShowSettingsModal(true);
         return;
       }
 
       // Ctrl+Shift+P / Cmd+Shift+P = Page Setup
-      if (isCtrlOrCmd && e.shiftKey && (e.key === 'p' || e.key === 'P')) {
+      if (isCtrlOrCmd && e.shiftKey && !e.altKey && keyUpper === 'P') {
         e.preventDefault();
         openPageSetup('size');
         return;
       }
 
       // Ctrl+N = New Document
-      if (isCtrlOrCmd && !e.shiftKey && (e.key === 'n' || e.key === 'N')) {
+      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'N') {
         e.preventDefault();
         handleNewDocument();
         return;
       }
 
       // Ctrl+O = Open Document
-      if (isCtrlOrCmd && !e.shiftKey && (e.key === 'o' || e.key === 'O')) {
+      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'O') {
         e.preventDefault();
         fileInputRef.current?.click();
         return;
       }
 
+      // Ctrl+Alt+Shift+S = Export for Web (PNG)
+      if (isCtrlOrCmd && e.altKey && e.shiftKey && keyUpper === 'S') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (groupEditStackRef.current.length > 0) handleExitGroupEdit(true);
+        setExportDialogMode('export');
+        setExportDefaultFormat('png');
+        setShowExportModal(true);
+        showToast('Export for Web (PNG)...');
+        return;
+      }
+
       // Ctrl+S = Save / Ctrl+Shift+S = Save As
-      if (isCtrlOrCmd && (e.key === 's' || e.key === 'S')) {
+      if (isCtrlOrCmd && !e.altKey && keyUpper === 'S') {
         e.preventDefault();
         if (e.shiftKey) {
           handleSaveAs();
@@ -3715,44 +4125,68 @@ export default function App() {
         return;
       }
 
-      // Ctrl+I = Import Image / SVG / File
-      if (isCtrlOrCmd && !e.shiftKey && (e.key === 'i' || e.key === 'I')) {
+      // Ctrl+W = Close Document
+      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'W') {
         e.preventDefault();
-        importInputRef.current?.click();
+        e.stopPropagation();
+        handleCloseDocument();
         return;
       }
 
-      // Ctrl+E = Export Modal
-      if (isCtrlOrCmd && !e.shiftKey && (e.key === 'e' || e.key === 'E')) {
+      // Ctrl+I = Italic (when text selected) OR Import File
+      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'I') {
+        e.preventDefault();
+        e.stopPropagation();
+        const curObj = canvas?.getActiveObject();
+        if (isTextSelectionObj(curObj)) {
+          handleToggleTextStyle('italic');
+        } else {
+          importInputRef.current?.click();
+        }
+        return;
+      }
+
+      // Ctrl+Shift+E = Fit to Page
+      if (isCtrlOrCmd && e.shiftKey && !e.altKey && keyUpper === 'E') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleZoomMode('to_page');
+        showToast('Fit to Page');
+        return;
+      }
+
+      // Ctrl+E = Export File
+      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'E') {
         e.preventDefault();
         if (groupEditStackRef.current.length > 0) handleExitGroupEdit(true);
+        setExportDialogMode('export');
         setShowExportModal(true);
         return;
       }
 
       // Ctrl+P = Print Preview & Imposition Layout
-      if (isCtrlOrCmd && !e.shiftKey && (e.key === 'p' || e.key === 'P')) {
+      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'P') {
         e.preventDefault();
         handleOpenPrintPreviewRef.current();
         return;
       }
 
       // Ctrl+C / Cmd+C = Copy
-      if (isCtrlOrCmd && !e.shiftKey && (e.key === 'c' || e.key === 'C')) {
+      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'C') {
         e.preventDefault();
         handleCopy();
         return;
       }
 
       // Ctrl+X / Cmd+X = Cut
-      if (isCtrlOrCmd && !e.shiftKey && (e.key === 'x' || e.key === 'X')) {
+      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'X') {
         e.preventDefault();
         handleCut();
         return;
       }
 
       // Ctrl+V = Paste / Ctrl+Shift+V = Paste in View
-      if (isCtrlOrCmd && (e.key === 'v' || e.key === 'V')) {
+      if (isCtrlOrCmd && !e.altKey && keyUpper === 'V') {
         e.preventDefault();
         if (e.shiftKey) {
           handlePasteInView();
@@ -3763,7 +4197,7 @@ export default function App() {
       }
 
       // Ctrl+D = Duplicate / Ctrl+Shift+D = Step and Repeat
-      if (isCtrlOrCmd && (e.key === 'd' || e.key === 'D')) {
+      if (isCtrlOrCmd && !e.altKey && keyUpper === 'D') {
         e.preventDefault();
         if (e.shiftKey) {
           setShowStepRepeatModal(true);
@@ -3774,37 +4208,52 @@ export default function App() {
       }
 
       // Ctrl+R = Repeat last action
-      if (isCtrlOrCmd && !e.shiftKey && (e.key === 'r' || e.key === 'R')) {
+      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'R') {
         e.preventDefault();
         handleRepeat();
         return;
       }
 
       // Ctrl+A = Select All Objects
-      if (isCtrlOrCmd && !e.shiftKey && (e.key === 'a' || e.key === 'A')) {
+      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'A') {
         e.preventDefault();
         handleSelectAll('objects');
         return;
       }
 
       // Ctrl+G = Group Objects
-      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && (e.key === 'g' || e.key === 'G')) {
+      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'G') {
         e.preventDefault();
         handleGroup();
         return;
       }
 
-      // Ctrl+U = Ungroup Objects
-      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && (e.key === 'u' || e.key === 'U')) {
+      // Ctrl+U = Underline (when text selected) OR Ungroup Objects
+      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'U') {
         e.preventDefault();
-        handleUngroup();
+        e.stopPropagation();
+        const curObj = canvas?.getActiveObject();
+        if (isTextSelectionObj(curObj)) {
+          handleToggleTextStyle('underline');
+        } else {
+          handleUngroup();
+        }
         return;
       }
 
       // Ctrl+F = Find and Replace
-      if (isCtrlOrCmd && !e.shiftKey && (e.key === 'f' || e.key === 'F')) {
+      if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'F') {
         e.preventDefault();
         setShowFindReplaceModal((prev) => !prev);
+        return;
+      }
+
+      // Ctrl+Alt+0 = Actual Size (100%)
+      if (isCtrlOrCmd && e.altKey && !e.shiftKey && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
+        e.preventDefault();
+        e.stopPropagation();
+        setZoomLevel(1);
+        showToast('Actual Size (100%)');
         return;
       }
 
@@ -3828,11 +4277,54 @@ export default function App() {
         }
       }
 
-      // NuraDraw Alignment Shortcuts (L, R, T, B, C, E, P) when object(s) selected
+      // Alt + Distribute Shortcuts (Alt+L, Alt+E, Alt+R, Alt+T, Alt+C, Alt+B, Alt+H, Alt+V)
+      if (e.altKey && !isCtrlOrCmd && !e.shiftKey) {
+        if (keyUpper === 'L') {
+          e.preventDefault();
+          handleDistribute('left');
+          return;
+        }
+        if (keyUpper === 'E') {
+          e.preventDefault();
+          handleDistribute('middle');
+          return;
+        }
+        if (keyUpper === 'R') {
+          e.preventDefault();
+          handleDistribute('right');
+          return;
+        }
+        if (keyUpper === 'T') {
+          e.preventDefault();
+          handleDistribute('top');
+          return;
+        }
+        if (keyUpper === 'C') {
+          e.preventDefault();
+          handleDistribute('center');
+          return;
+        }
+        if (keyUpper === 'B') {
+          e.preventDefault();
+          handleDistribute('bottom');
+          return;
+        }
+        if (keyUpper === 'H') {
+          e.preventDefault();
+          handleDistribute('horizontal');
+          return;
+        }
+        if (keyUpper === 'V') {
+          e.preventDefault();
+          handleDistribute('vertical');
+          return;
+        }
+      }
+
+      // Single-Key Alignment Shortcuts (L, E, R, T, C, B) when object(s) selected
       if (!isCtrlOrCmd && !e.altKey && !e.shiftKey && canvas?.getActiveObject()) {
         const activeObj = canvas.getActiveObject();
         if (activeObj && !(activeObj as any).isEditing) {
-          const keyUpper = e.key.toUpperCase();
           if (keyUpper === 'L') {
             e.preventDefault();
             handleAlign('left');
@@ -3863,23 +4355,32 @@ export default function App() {
             handleAlign('middle');
             return;
           }
-          if (keyUpper === 'P') {
-            e.preventDefault();
-            handleAlign('center-page');
-            return;
-          }
         }
       }
 
-      // X = Eraser Tool (NuraDraw shortcut)
-      if (!isCtrlOrCmd && !e.altKey && !e.shiftKey && (e.key === 'x' || e.key === 'X')) {
+      // P = Pick Tool
+      if (!isCtrlOrCmd && !e.altKey && !e.shiftKey && keyUpper === 'P') {
+        e.preventDefault();
+        setActiveTool('pick');
+        showToast('Pick Tool (P)');
+        return;
+      }
+
+      // X = Switch Fill/Outline Colors (Shift+X = Eraser Tool)
+      if (!isCtrlOrCmd && !e.altKey && !e.shiftKey && keyUpper === 'X') {
+        e.preventDefault();
+        handleSwitchFillOutline();
+        return;
+      }
+      if (!isCtrlOrCmd && !e.altKey && e.shiftKey && keyUpper === 'X') {
         e.preventDefault();
         setActiveTool('eraser');
+        showToast('Eraser Tool');
         return;
       }
 
       // I = Color Eyedropper Tool
-      if (!isCtrlOrCmd && !e.altKey && !e.shiftKey && (e.key === 'i' || e.key === 'I')) {
+      if (!isCtrlOrCmd && !e.altKey && !e.shiftKey && keyUpper === 'I') {
         e.preventDefault();
         setActiveTool('eyedropper');
         showToast('Color Eyedropper (I)');
@@ -3887,14 +4388,14 @@ export default function App() {
       }
 
       // Alt+Z = Toggle Snap to Objects (NuraDraw shortcut)
-      if (e.altKey && !isCtrlOrCmd && (e.key === 'z' || e.key === 'Z')) {
+      if (e.altKey && !isCtrlOrCmd && keyUpper === 'Z') {
         e.preventDefault();
         setSnapConfig((prev) => ({ ...prev, snapToObjects: !prev.snapToObjects }));
         return;
       }
 
       // Alt+Y = Toggle Snap to Document Grid (NuraDraw shortcut)
-      if (e.altKey && !isCtrlOrCmd && (e.key === 'y' || e.key === 'Y')) {
+      if (e.altKey && !isCtrlOrCmd && keyUpper === 'Y') {
         e.preventDefault();
         setSnapConfig((prev) => ({ ...prev, snapToGrid: !prev.snapToGrid }));
         return;
@@ -3909,6 +4410,11 @@ export default function App() {
 
       // Escape = Close Modal/Preview, Cancel PowerClip/FitText Picking, or Exit Group Editing
       if (e.key === 'Escape') {
+        if (showOutlineColorModal) {
+          e.preventDefault();
+          setShowOutlineColorModal(false);
+          return;
+        }
         if (showFountainFillModal) {
           e.preventDefault();
           setShowFountainFillModal(false);
@@ -3988,14 +4494,17 @@ export default function App() {
         return;
       }
 
-      // Ctrl+L / Cmd+L = Combine Selected Objects (NuraDraw shortcut)
+      // Ctrl+L / Cmd+L = Combine Selected Objects (NuraDraw shortcut: merges curves or punches holes/cutouts)
       if (isCtrlOrCmd && !e.shiftKey && !e.altKey && (e.key === 'l' || e.key === 'L')) {
+        e.preventDefault();
+        e.stopPropagation();
         const activeObj = canvas?.getActiveObject();
         if (canShapeSelection(activeObj)) {
-          e.preventDefault();
           handleShapeOperation('combine');
-          return;
+        } else {
+          showToast('Select two or more objects (or a Group) to Combine (Ctrl+L)');
         }
+        return;
       }
 
       // Alt+S = Create New Symmetry (NuraDraw shortcut)
@@ -4114,6 +4623,15 @@ export default function App() {
         return;
       }
 
+      // Shift+F5 = Bézier Tool
+      if (!isCtrlOrCmd && !e.altKey && e.shiftKey && (e.key === 'F5' || e.code === 'F5')) {
+        e.preventDefault();
+        e.stopPropagation();
+        setActiveTool('bezier');
+        showToast('Bézier Tool (Shift+F5)');
+        return;
+      }
+
       // F5 = Freehand Tool
       if (!isCtrlOrCmd && !e.altKey && !e.shiftKey && (e.key === 'F5' || e.code === 'F5')) {
         e.preventDefault();
@@ -4180,12 +4698,20 @@ export default function App() {
       }
 
       // Ctrl++ / Ctrl+= = Zoom In, Ctrl+- = Zoom Out
-      if (isCtrlOrCmd && !e.altKey && (e.key === '+' || e.key === '=')) {
+      if (
+        isCtrlOrCmd &&
+        !e.altKey &&
+        (e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd')
+      ) {
         e.preventDefault();
         setZoomLevel((z) => Math.min(4096, Number((z * 1.25).toFixed(4))));
         return;
       }
-      if (isCtrlOrCmd && !e.altKey && e.key === '-') {
+      if (
+        isCtrlOrCmd &&
+        !e.altKey &&
+        (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract')
+      ) {
         e.preventDefault();
         setZoomLevel((z) => Math.max(0.01, Number((z * 0.8).toFixed(4))));
         return;
@@ -4226,11 +4752,23 @@ export default function App() {
         return;
       }
 
-      // F11 = Fountain Fill Dialog (NuraDraw standard shortcut)
+      // F11 = Fill Color / Fountain Fill Dialog (NuraDraw standard shortcut)
       if (!isCtrlOrCmd && !e.altKey && !e.shiftKey && (e.key === 'F11' || e.code === 'F11')) {
         e.preventDefault();
         e.stopPropagation();
         setShowFountainFillModal((prev) => !prev);
+        return;
+      }
+
+      // F12 = Outline Color (when object selected) OR Save As (when no object selected)
+      if (!isCtrlOrCmd && !e.altKey && !e.shiftKey && (e.key === 'F12' || e.code === 'F12')) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (canvas?.getActiveObject()) {
+          setShowOutlineColorModal((prev) => !prev);
+        } else {
+          handleSaveAs();
+        }
         return;
       }
 
@@ -4291,6 +4829,7 @@ export default function App() {
     curveEditState.selectedNodeCount,
     fullScreenPreviewUrl,
     showFountainFillModal,
+    showOutlineColorModal,
     powerClipPicking,
     fitTextPicking,
     handleCopy,
@@ -4305,8 +4844,15 @@ export default function App() {
     handleUngroupAll,
     handleEnterGroupEdit,
     handleExitGroupEdit,
-    handleToggleBold,
+    handleToggleTextStyle,
+    handleStepFontSize,
+    handleSwitchFillOutline,
     handleAlign,
+    handleDistribute,
+    handleCloseDocument,
+    handleSaveDocument,
+    handleSaveAs,
+    handleZoomMode,
     handleExitFocusMode,
     handleDelete,
     handleUndo,
@@ -4464,6 +5010,7 @@ export default function App() {
         return;
       }
 
+      let activeTargetObj = selectedObject;
       if (isTextOnPathObject(selectedObject)) {
         const patch: Record<string, any> = {};
         if (newProps.fill !== undefined) patch.fill = newProps.fill;
@@ -4477,10 +5024,19 @@ export default function App() {
         if (Object.keys(patch).length > 0) {
           const rebuilt = reflowTextOnPathGroup(canvas, selectedObject as fabric.Group, patch);
           if (rebuilt) {
+            activeTargetObj = rebuilt;
             setSelectedObject(rebuilt);
-            scheduleDebouncedHistory('Edit Text on Path');
-            socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
-            return;
+            const hasGeomUpdates =
+              newProps.x !== undefined ||
+              newProps.y !== undefined ||
+              newProps.width !== undefined ||
+              newProps.height !== undefined ||
+              newProps.angle !== undefined;
+            if (!hasGeomUpdates) {
+              scheduleDebouncedHistory('Edit Text on Path');
+              socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+              return;
+            }
           }
         }
       }
@@ -4514,20 +5070,20 @@ export default function App() {
       }
 
       if (newProps.x !== undefined || newProps.y !== undefined) {
-        setObjectAnchorPosition(selectedObject, curOrigin, newProps.x, newProps.y);
+        setObjectAnchorPosition(activeTargetObj, curOrigin, newProps.x, newProps.y);
       }
       if (newProps.width !== undefined || newProps.height !== undefined) {
-        resizeObjectWithOrigin(selectedObject, curOrigin, newProps.width, newProps.height);
+        resizeObjectWithOrigin(activeTargetObj, curOrigin, newProps.width, newProps.height);
       }
       if (newProps.angle !== undefined) {
-        rotateObjectWithOrigin(selectedObject, curOrigin, newProps.angle);
+        rotateObjectWithOrigin(activeTargetObj, curOrigin, newProps.angle);
       }
       if (
         newProps.width !== undefined ||
         newProps.height !== undefined ||
         newProps.angle !== undefined
       ) {
-        const anchorAfter = getObjectAnchorCoords(selectedObject, curOrigin);
+        const anchorAfter = getObjectAnchorCoords(activeTargetObj, curOrigin);
         setProperties((prev) => ({
           ...prev,
           x: anchorAfter.x,
@@ -4535,45 +5091,45 @@ export default function App() {
         }));
       }
       if (newProps.fill !== undefined) {
-        selectedObject.set('fill', newProps.fill);
+        activeTargetObj.set('fill', newProps.fill);
         setCurrentFill(newProps.fill);
       }
       if (newProps.stroke !== undefined) {
-        selectedObject.set('stroke', newProps.stroke);
+        activeTargetObj.set('stroke', newProps.stroke);
         setCurrentStroke(newProps.stroke);
       }
       if (newProps.strokeWidth !== undefined) {
-        if ((selectedObject as any).isConnector && selectedObject.type === 'group') {
-          selectedObject.set('strokeWidth', newProps.strokeWidth);
-          const firstLine = (selectedObject as fabric.Group).getObjects().find((c) => c.type === 'line');
+        if ((activeTargetObj as any).isConnector && activeTargetObj.type === 'group') {
+          activeTargetObj.set('strokeWidth', newProps.strokeWidth);
+          const firstLine = (activeTargetObj as fabric.Group).getObjects().find((c) => c.type === 'line');
           if (firstLine) firstLine.set({ strokeWidth: newProps.strokeWidth, strokeUniform: true });
         } else {
-          selectedObject.set({ strokeWidth: newProps.strokeWidth, strokeUniform: true });
+          activeTargetObj.set({ strokeWidth: newProps.strokeWidth, strokeUniform: true });
           const isText =
-            selectedObject.type === 'i-text' ||
-            selectedObject.type === 'text' ||
-            selectedObject.type === 'textbox';
-          if (isText && newProps.strokeWidth > 0 && !selectedObject.stroke) {
-            selectedObject.set('stroke', properties.stroke || '#000000');
+            activeTargetObj.type === 'i-text' ||
+            activeTargetObj.type === 'text' ||
+            activeTargetObj.type === 'textbox';
+          if (isText && newProps.strokeWidth > 0 && !activeTargetObj.stroke) {
+            activeTargetObj.set('stroke', properties.stroke || '#000000');
           }
         }
       }
-      if (newProps.strokeDashArray !== undefined) selectedObject.set('strokeDashArray', newProps.strokeDashArray);
-      if (newProps.opacity !== undefined) selectedObject.set('opacity', newProps.opacity);
+      if (newProps.strokeDashArray !== undefined) activeTargetObj.set('strokeDashArray', newProps.strokeDashArray);
+      if (newProps.opacity !== undefined) activeTargetObj.set('opacity', newProps.opacity);
 
-      if (newProps.rx !== undefined) (selectedObject as any).set({ rx: newProps.rx, ry: newProps.ry });
-      if (newProps.fontFamily !== undefined) (selectedObject as any).set('fontFamily', newProps.fontFamily);
-      if (newProps.fontSize !== undefined) (selectedObject as any).set('fontSize', newProps.fontSize);
-      if (newProps.fontWeight !== undefined) (selectedObject as any).set('fontWeight', newProps.fontWeight);
-      if (newProps.fontStyle !== undefined) (selectedObject as any).set('fontStyle', newProps.fontStyle);
-      if (newProps.underline !== undefined) (selectedObject as any).set('underline', newProps.underline);
-      if (newProps.linethrough !== undefined) (selectedObject as any).set('linethrough', newProps.linethrough);
-      if (newProps.textAlign !== undefined) (selectedObject as any).set('textAlign', newProps.textAlign);
-      if (newProps.charSpacing !== undefined) (selectedObject as any).set('charSpacing', newProps.charSpacing);
-      if (newProps.lineHeight !== undefined) (selectedObject as any).set('lineHeight', newProps.lineHeight);
-      if (newProps.textBackgroundColor !== undefined) (selectedObject as any).set('textBackgroundColor', newProps.textBackgroundColor);
+      if (newProps.rx !== undefined) (activeTargetObj as any).set({ rx: newProps.rx, ry: newProps.ry });
+      if (newProps.fontFamily !== undefined) (activeTargetObj as any).set('fontFamily', newProps.fontFamily);
+      if (newProps.fontSize !== undefined) (activeTargetObj as any).set('fontSize', newProps.fontSize);
+      if (newProps.fontWeight !== undefined) (activeTargetObj as any).set('fontWeight', newProps.fontWeight);
+      if (newProps.fontStyle !== undefined) (activeTargetObj as any).set('fontStyle', newProps.fontStyle);
+      if (newProps.underline !== undefined) (activeTargetObj as any).set('underline', newProps.underline);
+      if (newProps.linethrough !== undefined) (activeTargetObj as any).set('linethrough', newProps.linethrough);
+      if (newProps.textAlign !== undefined) (activeTargetObj as any).set('textAlign', newProps.textAlign);
+      if (newProps.charSpacing !== undefined) (activeTargetObj as any).set('charSpacing', newProps.charSpacing);
+      if (newProps.lineHeight !== undefined) (activeTargetObj as any).set('lineHeight', newProps.lineHeight);
+      if (newProps.textBackgroundColor !== undefined) (activeTargetObj as any).set('textBackgroundColor', newProps.textBackgroundColor);
 
-      selectedObject.setCoords();
+      activeTargetObj.setCoords();
 
       const geomChanged =
         newProps.x !== undefined ||
@@ -4586,7 +5142,7 @@ export default function App() {
         isSolvingParametricRef.current = true;
         try {
           const solved = solveParametricSystem(canvas, pSt, pageConfig.units, {
-            movedObjectId: (selectedObject as any).id,
+            movedObjectId: (activeTargetObj as any).id,
             iterations: 10,
           });
           if (solved.nextState !== pSt) {
@@ -4603,7 +5159,7 @@ export default function App() {
       }
 
       canvas.renderAll();
-      if (geomChanged) syncSmartDuplicatePosition(selectedObject);
+      if (geomChanged) syncSmartDuplicatePosition(activeTargetObj);
       if (symmetryEditingConfigRef.current) void syncSymmetryMirrors();
       scheduleDebouncedHistory('Edit Properties');
       socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
@@ -8099,6 +8655,30 @@ export default function App() {
         return;
       }
 
+      if (action === 'adjust' && payload?.adjustId) {
+        const adjustId = payload.adjustId as AdjustEffectId;
+        if (!active) {
+          showToast('Select an object or image first');
+          return;
+        }
+        if (adjustId === 'auto_adjust' || adjustId === 'desaturate') {
+          try {
+            const label = adjustId === 'auto_adjust' ? 'Auto Adjust' : 'Desaturate';
+            const nextObj = await runInstantAdjustEffect(canvas, active, adjustId);
+            setSelectedObject(nextObj);
+            pushHistory(label);
+            socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+            showToast(`Applied ${label}`);
+          } catch (err) {
+            console.error('Adjust failed', err);
+            showToast('Failed to apply adjustment');
+          }
+          return;
+        }
+        setActiveAdjustEffect(adjustId);
+        return;
+      }
+
       if (action === 'filter' && payload?.effectName) {
         if (payload.effectName === 'Image Adjustment Lab...') {
           handleOpenImageAdjustmentLab();
@@ -8126,6 +8706,148 @@ export default function App() {
       }
     },
     [canvas, pushHistory, showToast, handleOpenImageAdjustmentLab]
+  );
+
+  // NuraDraw Bitmaps Menu Handler
+  const handleBitmapAction = useCallback(
+    async (action: string, payload?: any) => {
+      if (!canvas) return;
+      const active = canvas.getActiveObject();
+      if (!active) {
+        showToast('Select an object or bitmap image first');
+        return;
+      }
+
+      if (action === 'edit_bitmap' || action === 'resample' || action === 'bitmap_mask') {
+        if (action === 'edit_bitmap' && active.type !== 'image') {
+          showToast('Convert selection to a bitmap first to use Edit Bitmap');
+          return;
+        }
+        setActiveBitmapDialog({ kind: action });
+        return;
+      }
+
+      if (action === 'inflate_manual') {
+        setActiveBitmapDialog({ kind: 'inflate' });
+        return;
+      }
+
+      if (action === 'centerline_trace' || action === 'outline_trace') {
+        const mode = action === 'centerline_trace' ? 'centerline' : 'outline';
+        const preset = payload?.preset || (mode === 'centerline' ? 'Technical Illustration' : 'Logo');
+        setActiveBitmapDialog({ kind: 'trace', mode, preset });
+        return;
+      }
+
+      try {
+        if (action === 'remove_jpeg_artifacts') {
+          const nextObj = await removeJpegArtifactsOnObject(canvas, active);
+          setSelectedObject(nextObj);
+          pushHistory('Remove JPEG Artifacts');
+          socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+          showToast('Removed JPEG compression artifacts');
+          return;
+        }
+
+        if (action === 'crop_bitmap') {
+          if (active.type !== 'image') {
+            showToast('Select a bitmap image to crop');
+            return;
+          }
+          const { img: nextObj, trimmed } = await cropBitmapToOpaqueBounds(canvas, active);
+          setSelectedObject(nextObj);
+          pushHistory('Crop Bitmap');
+          socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+          showToast(trimmed ? 'Cropped bitmap to active pixel bounds' : 'Bitmap bounds already clean');
+          return;
+        }
+
+        if (action === 'mode' && payload?.modeId) {
+          const modeId = payload.modeId as BitmapColorModeId;
+          const nextObj = await convertObjectBitmapMode(canvas, active, modeId);
+          setSelectedObject(nextObj);
+          pushHistory(`Bitmap Mode: ${modeId.toUpperCase()}`);
+          socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+          showToast(`Converted bitmap color mode to ${modeId.toUpperCase()}`);
+          return;
+        }
+
+        if (action === 'inflate_auto') {
+          const nextObj = await inflateObjectBitmap(canvas, active, 24);
+          setSelectedObject(nextObj);
+          pushHistory('Auto Inflate Bitmap');
+          socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+          showToast('Auto-inflated bitmap boundary (+24px)');
+          return;
+        }
+
+        if (action === 'break_link') {
+          const anyObj = active as any;
+          if (!anyObj.linkedSrc) {
+            showToast('Selected bitmap has no external link');
+            return;
+          }
+          delete anyObj.linkedSrc;
+          pushHistory('Break Bitmap Link');
+          socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+          showToast('External bitmap link broken; image is now embedded');
+          return;
+        }
+
+        if (action === 'update_link') {
+          const anyObj = active as any;
+          if (!anyObj.linkedSrc) {
+            showToast('Selected bitmap has no external link to update');
+            return;
+          }
+          const prevLeft = active.left ?? 0;
+          const prevTop = active.top ?? 0;
+          const prevW = active.getScaledWidth();
+          const prevH = active.getScaledHeight();
+          const reloaded = await fabric.FabricImage.fromURL(anyObj.linkedSrc, { crossOrigin: 'anonymous' });
+          reloaded.set({
+            left: prevLeft,
+            top: prevTop,
+            scaleX: prevW / Math.max(1, reloaded.width || 1),
+            scaleY: prevH / Math.max(1, reloaded.height || 1),
+          });
+          (reloaded as any).id = anyObj.id;
+          (reloaded as any).name = anyObj.name;
+          (reloaded as any).linkedSrc = anyObj.linkedSrc;
+          canvas.discardActiveObject();
+          canvas.remove(active);
+          canvas.add(reloaded);
+          canvas.setActiveObject(reloaded);
+          reloaded.setCoords();
+          canvas.requestRenderAll();
+          setSelectedObject(reloaded);
+          pushHistory('Update Bitmap from Link');
+          socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+          showToast('Updated bitmap from external link');
+          return;
+        }
+
+        if (action === 'quick_trace') {
+          const group = await traceObjectAndPlaceOnCanvas(canvas, active, {
+            mode: 'quick',
+            preset: 'Quick Trace',
+            detail: 65,
+            smoothing: 25,
+            colorCount: 16,
+            removeBg: true,
+            deleteOriginal: false,
+          });
+          setSelectedObject(group);
+          pushHistory('Quick Trace Bitmap');
+          socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+          showToast('Quick-traced bitmap into editable vector curves');
+        }
+      } catch (err) {
+        console.error('Bitmap action failed', err);
+        showToast('Unable to process bitmap operation');
+      }
+    },
+    [canvas, pushHistory, showToast]
   );
 
   // Switch Room
@@ -8363,6 +9085,7 @@ export default function App() {
         onBitmapGrayscale={handleBitmapGrayscale}
         onBitmapInvert={handleBitmapInvert}
         onBitmapCmykSeparation={handleBitmapCmykSeparation}
+        onBitmapAction={handleBitmapAction}
         onSelectTool={handleSelectTool}
         showNonPrintingChars={showNonPrintingChars}
         useHyphenation={useHyphenation}
@@ -9108,6 +9831,40 @@ export default function App() {
         onToast={showToast}
       />
 
+      {/* Effects -> Adjust Full Suite Modal */}
+      <AdjustEffectModal
+        effectId={activeAdjustEffect}
+        onClose={() => setActiveAdjustEffect(null)}
+        canvas={canvas}
+        selectedObject={selectedObject}
+        theme={theme}
+        onCanvasUpdated={(label, replacement) => {
+          pushHistory(label);
+          setSelectedObject(replacement || canvas?.getActiveObject() || null);
+          if (canvas) {
+            socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+          }
+        }}
+        onToast={showToast}
+      />
+
+      {/* Bitmaps Menu Dialogs (Edit Bitmap, Resample, Manually Inflate, Centerline/Outline Trace, Bitmap Mask) */}
+      <BitmapToolsModal
+        dialog={activeBitmapDialog}
+        canvas={canvas}
+        selectedObject={selectedObject}
+        theme={theme}
+        onClose={() => setActiveBitmapDialog(null)}
+        onCompleted={(nextObj, historyLabel, toastMsg) => {
+          setSelectedObject(nextObj);
+          pushHistory(historyLabel);
+          if (canvas) {
+            socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+          }
+          showToast(toastMsg);
+        }}
+      />
+
       {/* Vector QR Code Generator Modal */}
       <QrCodeModal
         isOpen={showQrCodeModal}
@@ -9137,6 +9894,25 @@ export default function App() {
         onApplied={(label) => {
           pushHistory(label || 'Fountain Fill');
           setSelectedObject(canvas?.getActiveObject() || null);
+          if (canvas) {
+            socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+          }
+        }}
+        onToast={showToast}
+      />
+
+      {/* Outline Color & Pen Modal (F12) */}
+      <OutlineColorModal
+        isOpen={showOutlineColorModal}
+        onClose={() => setShowOutlineColorModal(false)}
+        canvas={canvas}
+        selectedObject={selectedObject}
+        currentStroke={currentStroke}
+        theme={theme}
+        onApplied={(nextColor, nextWidth) => {
+          setCurrentStroke(nextColor);
+          setProperties((prev) => ({ ...prev, stroke: nextColor, strokeWidth: nextWidth }));
+          pushHistory('Outline Color');
           if (canvas) {
             socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
           }

@@ -542,17 +542,29 @@ function buildPathFromSubpaths(
   if (parts.length === 0) return null;
 
   const d = parts.join(' ');
+  const allOpenSubpaths = subpaths.every((sp) => !sp.closed);
   const rawFill = overrideOutlineOnly
     ? 'transparent'
-    : styleSource.type === 'line'
+    : allOpenSubpaths || styleSource.type === 'line'
     ? 'transparent'
-    : styleSource.fill ?? '#00a651';
-  const stroke = overrideOutlineOnly ? '#000000' : styleSource.stroke ?? '#000000';
-  const strokeWidth = overrideOutlineOnly
+    : styleSource.fill !== undefined
+    ? styleSource.fill || 'transparent'
+    : '#00a651';
+  let stroke = overrideOutlineOnly
+    ? '#000000'
+    : styleSource.stroke !== undefined
+    ? styleSource.stroke
+    : '#000000';
+  let strokeWidth = overrideOutlineOnly
     ? 0.25
     : styleSource.strokeWidth !== undefined
     ? styleSource.strokeWidth
     : 0.25;
+
+  if (!overrideOutlineOnly && !hasVisibleFill(rawFill) && (!stroke || stroke === 'transparent' || strokeWidth <= 0)) {
+    stroke = '#000000';
+    strokeWidth = Math.max(1, strokeWidth || 0);
+  }
 
   const pathObj = new fabric.Path(d, {
     fill: typeof rawFill === 'string' ? rawFill : '#00a651',
@@ -579,6 +591,7 @@ function buildPathFromSubpaths(
     if (mappedFill) pathObj.set('fill', mappedFill);
   }
   (pathObj as any).isCurve = true;
+  (pathObj as any).isCombinedCurve = subpaths.length > 1;
   disableObjectCaching(pathObj);
   ensureObjectId(pathObj, label);
   pathObj.setCoords();
@@ -742,7 +755,7 @@ export function executeShapeOperation(
       return {
         ok: true,
         label: 'Combine Objects',
-        message: `Combined ${selectedSorted.length} objects`,
+        message: `Combined ${selectedSorted.length} objects into 1 curve (${allSubpaths.length} subpaths)`,
         createdCount: 1,
       };
     }

@@ -548,7 +548,7 @@ export const PropertiesDocker: React.FC<PropertiesDockerProps> = ({
                     fontStyle: properties.fontStyle === 'italic' ? 'normal' : 'italic',
                   })
                 }
-                title="Italic"
+                title="Italic (Ctrl+I)"
                 className={`w-6 h-6 flex items-center justify-center rounded text-xs transition ${
                   properties.fontStyle === 'italic'
                     ? 'bg-blue-600 text-white'
@@ -559,7 +559,7 @@ export const PropertiesDocker: React.FC<PropertiesDockerProps> = ({
               </button>
               <button
                 onClick={() => onUpdateProperties({ underline: !properties.underline })}
-                title="Underline"
+                title="Underline (Ctrl+U)"
                 className={`w-6 h-6 flex items-center justify-center rounded text-xs transition ${
                   properties.underline
                     ? 'bg-blue-600 text-white'
@@ -570,7 +570,7 @@ export const PropertiesDocker: React.FC<PropertiesDockerProps> = ({
               </button>
               <button
                 onClick={() => onUpdateProperties({ linethrough: !properties.linethrough })}
-                title="Strikethrough"
+                title="Strikethrough (Ctrl+Shift+K)"
                 className={`w-6 h-6 flex items-center justify-center rounded text-xs transition ${
                   properties.linethrough
                     ? 'bg-blue-600 text-white'

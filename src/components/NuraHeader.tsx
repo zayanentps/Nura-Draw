@@ -229,7 +229,7 @@ export const NuraHeader: React.FC<NuraHeaderProps> = ({
                   </button>
                   <button onClick={onZoomFit} className="w-full text-left px-3 py-1.5 hover:bg-emerald-600 hover:text-white flex justify-between items-center">
                     <span>Fit to Page</span>
-                    <span className="text-[10px] text-zinc-400">Shift+F4</span>
+                    <span className="text-[10px] text-zinc-400">Ctrl+Shift+E</span>
                   </button>
                   <div className="h-px bg-zinc-700 my-1" />
                   <button onClick={onToggleGrid} className="w-full text-left px-3 py-1.5 hover:bg-emerald-600 hover:text-white flex items-center justify-between">

@@ -115,7 +115,7 @@ export const Toolbox: React.FC<ToolboxProps> = ({
       defaultId: 'pick',
       hasDividerAfter: false,
       subTools: [
-        { id: 'pick', label: 'Pick Tool', shortcut: 'V', icon: <IconPick className="w-4 h-4" /> },
+        { id: 'pick', label: 'Pick Tool', shortcut: 'P', icon: <IconPick className="w-4 h-4" /> },
         { id: 'freehand_pick', label: 'Freehand Pick', icon: <IconFreehandPick className="w-4 h-4" /> },
       ],
     },
@@ -138,7 +138,7 @@ export const Toolbox: React.FC<ToolboxProps> = ({
         { id: 'crop', label: 'Crop', icon: <IconCrop className="w-4 h-4" /> },
         { id: 'knife', label: 'Knife', icon: <IconKnife className="w-4 h-4" /> },
         { id: 'virtual_segment_delete', label: 'Virtual Segment Delete', icon: <IconVirtualSegmentDelete className="w-4 h-4" /> },
-        { id: 'eraser', label: 'Eraser', shortcut: 'X', dividerBefore: true, icon: <IconEraser className="w-4 h-4" /> },
+        { id: 'eraser', label: 'Eraser', shortcut: 'Shift+X', dividerBefore: true, icon: <IconEraser className="w-4 h-4" /> },
       ],
     },
     {
@@ -159,7 +159,7 @@ export const Toolbox: React.FC<ToolboxProps> = ({
       subTools: [
         { id: 'freehand', label: 'Freehand', shortcut: 'F5', icon: <IconFreehand className="w-4 h-4" /> },
         { id: 'line2p', label: '2-Point Line', icon: <IconLine2P className="w-4 h-4" /> },
-        { id: 'bezier', label: 'Bézier', icon: <IconBezier className="w-4 h-4" /> },
+        { id: 'bezier', label: 'Bézier', shortcut: 'Shift+F5', icon: <IconBezier className="w-4 h-4" /> },
         { id: 'pen', label: 'Pen', icon: <IconPen className="w-4 h-4" /> },
         { id: 'b_spline', label: 'B-Spline', icon: <IconBSpline className="w-4 h-4" /> },
         { id: 'polyline', label: 'Polyline', icon: <IconPolyline className="w-4 h-4" /> },

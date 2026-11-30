@@ -15,15 +15,16 @@ export const HintsDocker: React.FC<HintsDockerProps> = ({
 
   const hintsMap: Record<string, { title: string; desc: string; shortcuts: string[] }> = {
     pick: {
-      title: 'Pick Tool (V / Spacebar)',
+      title: 'Pick Tool (P / Spacebar)',
       desc: 'Selects, moves, scales, and transforms objects. Click a node, midpoint, or center point to grab and magnetically snap it onto other object points and page guidelines.',
       shortcuts: [
         'Shift + Click: Multi-select objects',
         'Alt + Click: Pick object underneath',
-        'P: Center selection to page',
-        'L / R: Align Left / Right',
-        'T / B: Align Top / Bottom',
-        'C / E: Align Horizontal / Vertical centers',
+        'Ctrl + L: Combine curves / punch holes or cutouts',
+        'Ctrl + K: Break Apart combined curve or group',
+        'L / E / R / T / C / B: Align Left / Center H / Right / Top / Center V / Bottom',
+        'Alt + L / E / R / T / C / B / H / V: Distribute & Equal Spacing',
+        'X: Switch Fill/Outline Colors | F11 / F12: Fill / Outline Color',
       ],
     },
     rectangle: {
@@ -47,8 +48,9 @@ export const HintsDocker: React.FC<HintsDockerProps> = ({
       title: 'Text Tool (F8)',
       desc: 'Creates artistic text and paragraph frames. Click to place artistic vector text or drag to create text frame.',
       shortcuts: [
-        'Ctrl + B: Bold text',
-        'Ctrl + I: Italic text',
+        'Ctrl + B / Ctrl + I / Ctrl + U: Bold / Italic / Underline',
+        'Ctrl + Shift + K: Strikethrough',
+        'Ctrl + Shift + >: Increase Font Size',
         'Ctrl + Q: Convert text to curves (vector paths)',
       ],
     },
@@ -171,7 +173,7 @@ export const HintsDocker: React.FC<HintsDockerProps> = ({
       ],
     },
     bezier: {
-      title: 'Bézier Tool',
+      title: 'Bézier Tool (Shift+F5)',
       desc: 'Draws precision cubic Bézier curves one node and handle pair at a time.',
       shortcuts: [
         'Click: Place corner cusp node',
@@ -241,12 +243,12 @@ export const HintsDocker: React.FC<HintsDockerProps> = ({
       ],
     },
     eraser: {
-      title: 'Eraser Tool (X)',
+      title: 'Eraser Tool (Shift+X)',
       desc: 'Erases portions of objects interactively along a Round or Square nib brush stroke.',
       shortcuts: [
         'Drag across objects: Erase along nib stroke path',
         'Property Bar: Adjust Eraser Thickness & Round/Square nib',
-        'Shortcut: X',
+        'Shortcut: Shift+X',
       ],
     },
     eyedropper: {
@@ -300,22 +302,19 @@ export const HintsDocker: React.FC<HintsDockerProps> = ({
         </span>
         <div className="grid grid-cols-1 gap-1 text-[10.5px]">
           {[
-            ['Ctrl + A', 'Select All'],
-            ['Ctrl + B', 'Bold'],
-            ['Ctrl + C / X / V', 'Copy / Cut / Paste'],
-            ['Ctrl + D', 'Duplicate'],
+            ['Ctrl + Shift + A', 'Align & Distribute Objects'],
+            ['Ctrl + B / I / U', 'Bold / Italic / Underline (Text)'],
+            ['Ctrl + Shift + K / >', 'Strikethrough / Increase Font Size'],
+            ['Ctrl + D', 'Duplicate Object'],
             ['Ctrl + E / I', 'Export / Import'],
-            ['Ctrl + G / U', 'Group / Ungroup'],
-            ['Ctrl + J', 'Options & Settings'],
-            ['Ctrl + K / Q', 'Break Apart / Convert to Curves'],
-            ['Ctrl + N / O / S / P', 'New / Open / Save / Print'],
-            ['Ctrl + T', 'Format Text'],
-            ['Ctrl + Z', 'Undo'],
-            ['F1 / F9', 'NuraDraw Help / Full Screen'],
-            ['F2 / F3 / F4', 'Zoom Tool / Zoom Out / Fit Window'],
-            ['F5 / F6 / F7 / F8', 'Freehand / Rectangle / Ellipse / Text'],
-            ['F10 / F11', 'Shape Tool / Fountain Fill'],
-            ['I / X', 'Color Eyedropper / Eraser'],
+            ['Ctrl + Alt + Shift + S', 'Export for Web'],
+            ['Ctrl + G / U / L / Q', 'Group / Ungroup / Combine / Curves'],
+            ['Ctrl + Shift + B / U / K', 'Brightness / HSL / Color Balance'],
+            ['Ctrl + N / O / S / P / W', 'New / Open / Save / Print / Close'],
+            ['Ctrl + + / - / Alt+0 / Shift+E', 'Zoom In / Out / 100% / Fit Page'],
+            ['P / F10 / F8 / F6 / F7', 'Pick / Shape / Text / Rect / Ellipse'],
+            ['F5 / Shift + F5 / I / X', 'Freehand / Bézier / Eyedropper / Swap'],
+            ['F11 / F12', 'Fill Color / Outline Color or Save As'],
           ].map(([keys, desc]) => (
             <div
               key={keys}

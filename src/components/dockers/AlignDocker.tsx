@@ -13,7 +13,7 @@ import {
   ArrowUpDown,
 } from 'lucide-react';
 import * as fabric from 'fabric';
-import { alignObjects, distributeObjects, AlignMode, AlignTarget } from '../../utils/canvasHelpers';
+import { alignObjects, distributeObjects, AlignMode, AlignTarget, DistributeMode } from '../../utils/canvasHelpers';
 import { ThemeMode } from '../../types';
 
 interface AlignDockerProps {
@@ -62,9 +62,9 @@ export const AlignDocker: React.FC<AlignDockerProps> = ({
     onRefresh?.();
   };
 
-  const handleDistribute = (direction: 'horizontal' | 'vertical') => {
+  const handleDistribute = (mode: DistributeMode) => {
     if (!canvas) return;
-    distributeObjects(canvas, direction);
+    distributeObjects(canvas, mode);
     onRefresh?.();
   };
 
@@ -87,9 +87,9 @@ export const AlignDocker: React.FC<AlignDockerProps> = ({
           isDark ? 'border-[#646870] text-zinc-100' : 'border-[#abadb3] text-zinc-800'
         }`}
       >
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5" title="Align and Distribute (Ctrl+Shift+A)">
           <Grid className="w-4 h-4 text-emerald-500" />
-          <span className="font-semibold text-[12px]">Align and Distribute</span>
+          <span className="font-semibold text-[12px]">Align &amp; Distribute (Ctrl+Shift+A)</span>
         </div>
         <span
           className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
@@ -171,9 +171,9 @@ export const AlignDocker: React.FC<AlignDockerProps> = ({
             <AlignLeft className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
             <span className="text-[10px] font-medium">Left (L)</span>
           </button>
-          <button onClick={() => handleAlign('center')} className={btnClass} title="Align Center (C)">
+          <button onClick={() => handleAlign('center')} className={btnClass} title="Align Center Vertically (C)">
             <AlignCenter className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            <span className="text-[10px] font-medium">Center (C)</span>
+            <span className="text-[10px] font-medium">Center V (C)</span>
           </button>
           <button onClick={() => handleAlign('right')} className={btnClass} title="Align Right (R)">
             <AlignRight className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
@@ -192,9 +192,9 @@ export const AlignDocker: React.FC<AlignDockerProps> = ({
             <AlignVerticalJustifyStart className="w-4 h-4 text-blue-600 dark:text-blue-400" />
             <span className="text-[10px] font-medium">Top (T)</span>
           </button>
-          <button onClick={() => handleAlign('middle')} className={btnClass} title="Align Middle (E)">
+          <button onClick={() => handleAlign('middle')} className={btnClass} title="Align Center Horizontally (E)">
             <AlignVerticalJustifyCenter className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-            <span className="text-[10px] font-medium">Middle (E)</span>
+            <span className="text-[10px] font-medium">Center H (E)</span>
           </button>
           <button onClick={() => handleAlign('bottom')} className={btnClass} title="Align Bottom (B)">
             <AlignVerticalJustifyEnd className="w-4 h-4 text-blue-600 dark:text-blue-400" />
@@ -203,34 +203,90 @@ export const AlignDocker: React.FC<AlignDockerProps> = ({
         </div>
       </div>
 
-      {/* Distribute Space (Equal gaps between objects) */}
+      {/* Distribute Objects & Equal Spacing */}
       <div>
         <label className={`block text-[11px] font-medium mb-1.5 ${isDark ? 'text-zinc-400' : 'text-zinc-600'}`}>
-          Distribute Space (Equal Gaps)
+          Distribute (3+ Objects)
         </label>
+        <div className="grid grid-cols-3 gap-1.5 mb-1.5">
+          <button
+            onClick={() => handleDistribute('left')}
+            disabled={selectedCount < 3}
+            className={`${btnClass} disabled:opacity-40 disabled:pointer-events-none`}
+            title="Distribute Left (Alt+L)"
+          >
+            <AlignLeft className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+            <span className="text-[9.5px] font-medium">Left (Alt+L)</span>
+          </button>
+          <button
+            onClick={() => handleDistribute('center')}
+            disabled={selectedCount < 3}
+            className={`${btnClass} disabled:opacity-40 disabled:pointer-events-none`}
+            title="Distribute Center Vertically (Alt+C)"
+          >
+            <AlignCenter className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+            <span className="text-[9.5px] font-medium">Ctr V (Alt+C)</span>
+          </button>
+          <button
+            onClick={() => handleDistribute('right')}
+            disabled={selectedCount < 3}
+            className={`${btnClass} disabled:opacity-40 disabled:pointer-events-none`}
+            title="Distribute Right (Alt+R)"
+          >
+            <AlignRight className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+            <span className="text-[9.5px] font-medium">Right (Alt+R)</span>
+          </button>
+          <button
+            onClick={() => handleDistribute('top')}
+            disabled={selectedCount < 3}
+            className={`${btnClass} disabled:opacity-40 disabled:pointer-events-none`}
+            title="Distribute Top (Alt+T)"
+          >
+            <AlignVerticalJustifyStart className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+            <span className="text-[9.5px] font-medium">Top (Alt+T)</span>
+          </button>
+          <button
+            onClick={() => handleDistribute('middle')}
+            disabled={selectedCount < 3}
+            className={`${btnClass} disabled:opacity-40 disabled:pointer-events-none`}
+            title="Distribute Center Horizontally (Alt+E)"
+          >
+            <AlignVerticalJustifyCenter className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+            <span className="text-[9.5px] font-medium">Ctr H (Alt+E)</span>
+          </button>
+          <button
+            onClick={() => handleDistribute('bottom')}
+            disabled={selectedCount < 3}
+            className={`${btnClass} disabled:opacity-40 disabled:pointer-events-none`}
+            title="Distribute Bottom (Alt+B)"
+          >
+            <AlignVerticalJustifyEnd className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+            <span className="text-[9.5px] font-medium">Bot (Alt+B)</span>
+          </button>
+        </div>
         <div className="grid grid-cols-2 gap-1.5">
           <button
             onClick={() => handleDistribute('horizontal')}
             disabled={selectedCount < 3}
             className={`${btnClass} disabled:opacity-40 disabled:pointer-events-none`}
-            title="Distribute Horizontal Spacing evenly (needs 3+ objects)"
+            title="Make Horizontal Spacing Equal (Alt+H)"
           >
             <ArrowRightLeft className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-            <span className="text-[10px] font-medium">Distribute H</span>
+            <span className="text-[9.5px] font-medium">H Space (Alt+H)</span>
           </button>
           <button
             onClick={() => handleDistribute('vertical')}
             disabled={selectedCount < 3}
             className={`${btnClass} disabled:opacity-40 disabled:pointer-events-none`}
-            title="Distribute Vertical Spacing evenly (needs 3+ objects)"
+            title="Make Vertical Spacing Equal (Alt+V)"
           >
             <ArrowUpDown className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-            <span className="text-[10px] font-medium">Distribute V</span>
+            <span className="text-[9.5px] font-medium">V Space (Alt+V)</span>
           </button>
         </div>
       </div>
 
-      {/* Page Alignment: Center to Page (P) */}
+      {/* Page Alignment: Center to Page */}
       <div className={`pt-2 border-t ${isDark ? 'border-zinc-700' : 'border-[#abadb3]'}`}>
         <label className={`block text-[11px] font-medium mb-1.5 ${isDark ? 'text-zinc-400' : 'text-zinc-600'}`}>
           Center to Page
@@ -243,10 +299,10 @@ export const AlignDocker: React.FC<AlignDockerProps> = ({
               ? 'bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border-emerald-500/40'
               : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-400'
           }`}
-          title="Center selection to Page (P in NuraDraw)"
+          title="Center selection to Page"
         >
           <Maximize className="w-4 h-4" />
-          <span>Center to Page (P)</span>
+          <span>Center to Page</span>
         </button>
       </div>
     </div>

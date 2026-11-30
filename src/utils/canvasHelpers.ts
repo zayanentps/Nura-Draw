@@ -1367,15 +1367,25 @@ export function alignObjects(
   canvas.fire('object:modified');
 }
 
+export type DistributeMode =
+  | 'horizontal'
+  | 'vertical'
+  | 'left'
+  | 'center'
+  | 'right'
+  | 'top'
+  | 'middle'
+  | 'bottom';
+
 export function distributeObjects(
   canvas: fabric.Canvas,
-  direction: 'horizontal' | 'vertical'
-) {
+  mode: DistributeMode
+): boolean {
   const activeObj = canvas.getActiveObject();
-  if (!activeObj) return;
+  if (!activeObj) return false;
 
   const rawObjects = canvas.getActiveObjects();
-  if (!rawObjects || rawObjects.length < 3) return;
+  if (!rawObjects || rawObjects.length < 3) return false;
 
   const objects = [...rawObjects];
   canvas.discardActiveObject();
@@ -1396,12 +1406,12 @@ export function distributeObjects(
     };
   });
 
-  if (direction === 'horizontal') {
+  if (mode === 'horizontal') {
     items.sort((a, b) => a.left - b.left);
     const minLeft = items[0].left;
     const maxRight = items[items.length - 1].right;
     const totalItemWidth = items.reduce((acc, curr) => acc + curr.width, 0);
-    const totalGap = (maxRight - minLeft) - totalItemWidth;
+    const totalGap = maxRight - minLeft - totalItemWidth;
     const spacing = totalGap / (items.length - 1);
 
     let curLeft = minLeft;
@@ -1411,12 +1421,12 @@ export function distributeObjects(
       item.obj.setCoords();
       curLeft += item.width + spacing;
     });
-  } else {
+  } else if (mode === 'vertical') {
     items.sort((a, b) => a.top - b.top);
     const minTop = items[0].top;
     const maxBottom = items[items.length - 1].bottom;
     const totalItemHeight = items.reduce((acc, curr) => acc + curr.height, 0);
-    const totalGap = (maxBottom - minTop) - totalItemHeight;
+    const totalGap = maxBottom - minTop - totalItemHeight;
     const spacing = totalGap / (items.length - 1);
 
     let curTop = minTop;
@@ -1426,12 +1436,37 @@ export function distributeObjects(
       item.obj.setCoords();
       curTop += item.height + spacing;
     });
+  } else if (mode === 'left' || mode === 'center' || mode === 'right') {
+    const key = mode === 'left' ? 'left' : mode === 'right' ? 'right' : 'centerX';
+    items.sort((a, b) => a[key] - b[key]);
+    const firstVal = items[0][key];
+    const lastVal = items[items.length - 1][key];
+    const step = (lastVal - firstVal) / (items.length - 1);
+    items.forEach((item, idx) => {
+      const targetVal = firstVal + idx * step;
+      const dx = targetVal - item[key];
+      item.obj.set({ left: (item.obj.left || 0) + dx });
+      item.obj.setCoords();
+    });
+  } else if (mode === 'top' || mode === 'middle' || mode === 'bottom') {
+    const key = mode === 'top' ? 'top' : mode === 'bottom' ? 'bottom' : 'centerY';
+    items.sort((a, b) => a[key] - b[key]);
+    const firstVal = items[0][key];
+    const lastVal = items[items.length - 1][key];
+    const step = (lastVal - firstVal) / (items.length - 1);
+    items.forEach((item, idx) => {
+      const targetVal = firstVal + idx * step;
+      const dy = targetVal - item[key];
+      item.obj.set({ top: (item.obj.top || 0) + dy });
+      item.obj.setCoords();
+    });
   }
 
   const newSelection = new fabric.ActiveSelection(objects, { canvas });
   canvas.setActiveObject(newSelection);
   canvas.requestRenderAll();
   canvas.fire('object:modified');
+  return true;
 }
 
 export async function applyBlockShadowToObject(

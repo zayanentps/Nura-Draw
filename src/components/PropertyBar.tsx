@@ -331,21 +331,21 @@ export const PropertyBar: React.FC<PropertyBarProps> = ({
                 <button
                   onClick={() => onUpdateProperties({ fontWeight: properties.fontWeight === 'bold' ? 'normal' : 'bold' })}
                   className={`p-1 rounded ${properties.fontWeight === 'bold' ? 'bg-emerald-600 text-white' : 'text-zinc-400'}`}
-                  title="Bold"
+                  title="Bold (Ctrl+B)"
                 >
                   <Bold className="w-3 h-3" />
                 </button>
                 <button
                   onClick={() => onUpdateProperties({ fontStyle: properties.fontStyle === 'italic' ? 'normal' : 'italic' })}
                   className={`p-1 rounded ${properties.fontStyle === 'italic' ? 'bg-emerald-600 text-white' : 'text-zinc-400'}`}
-                  title="Italic"
+                  title="Italic (Ctrl+I)"
                 >
                   <Italic className="w-3 h-3" />
                 </button>
                 <button
                   onClick={() => onUpdateProperties({ underline: !properties.underline })}
                   className={`p-1 rounded ${properties.underline ? 'bg-emerald-600 text-white' : 'text-zinc-400'}`}
-                  title="Underline"
+                  title="Underline (Ctrl+U)"
                 >
                   <Underline className="w-3 h-3" />
                 </button>

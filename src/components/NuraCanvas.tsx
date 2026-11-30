@@ -2525,14 +2525,25 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     });
     canvas.on('text:editing:exited', (e: any) => {
       const target = e?.target;
-      if (target) {
-        target.setCoords();
-        canvas.setActiveObject(target);
-        onSelectionChange(target);
+      if (!target) return;
+      const textVal = typeof target.text === 'string' ? target.text : '';
+      if (textVal.length === 0) {
+        if (target.canvas) {
+          canvas.remove(target);
+        }
+        if (canvas.getActiveObject() === target) {
+          canvas.discardActiveObject();
+        }
+        onSelectionChange(null);
         canvas.requestRenderAll();
-        onCanvasModifiedRef.current?.();
-        socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+        return;
       }
+      target.setCoords();
+      canvas.setActiveObject(target);
+      onSelectionChange(target);
+      canvas.requestRenderAll();
+      onCanvasModifiedRef.current?.();
+      socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
     });
 
     // Non-destructive View Quality / Overprint / Rasterize render hooks + Zoom-invariant Guidelines
@@ -2916,6 +2927,13 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         ? 'move'
         : 'crosshair';
 
+    if (activeTool !== 'text') {
+      const editingObj = canvas.getActiveObject() as any;
+      if (editingObj && editingObj.isEditing && typeof editingObj.exitEditing === 'function') {
+        editingObj.exitEditing();
+      }
+    }
+
     if (activeTool === 'pick' || activeTool === 'freehand_pick') {
       syncCurveOverlay(null);
       setCurveMarquee(null);
@@ -3185,7 +3203,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       canvas.selection = false;
       canvas.defaultCursor = 'text';
       canvas.forEachObject((obj) => {
-        const isTextObj = obj.type === 'i-text' || obj.type === 'text';
+        const isTextObj = obj.type === 'i-text' || obj.type === 'text' || obj.type === 'textbox';
         obj.selectable = isTextObj;
         obj.evented = isTextObj;
         restoreLockState(obj);
@@ -3820,22 +3838,37 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         return;
       }
 
-      // Artistic Text Tool click (stay in Text tool while typing; click existing text to edit; selecting Pick tool finishes & selects object)
+      // Artistic Text Tool click (click anywhere for clean cursor, click existing text to edit, Esc or outside click finishes)
       if (activeTool === 'text') {
         const curActive = canvas.getActiveObject() as any;
+        const hitTarget = resolveEventTarget(canvas, evt, opt);
+
         if (curActive && curActive.isEditing) {
+          if (hitTarget === curActive) {
+            return;
+          }
           if (typeof curActive.exitEditing === 'function') {
             curActive.exitEditing();
           }
-          curActive.setCoords();
-          canvas.setActiveObject(curActive);
-          onSelectionChange(curActive);
-          canvas.requestRenderAll();
-          return;
+          if (hitTarget && (hitTarget.type === 'i-text' || hitTarget.type === 'text' || hitTarget.type === 'textbox')) {
+            canvas.setActiveObject(hitTarget);
+            if (typeof (hitTarget as any).enterEditing === 'function') {
+              (hitTarget as any).enterEditing();
+            }
+            onSelectionChange(hitTarget);
+            canvas.requestRenderAll();
+            return;
+          }
+          if (curActive.canvas && typeof curActive.text === 'string' && curActive.text.length > 0) {
+            curActive.setCoords();
+            canvas.setActiveObject(curActive);
+            onSelectionChange(curActive);
+            canvas.requestRenderAll();
+            return;
+          }
         }
 
-        const hitTarget = resolveEventTarget(canvas, evt, opt);
-        if (hitTarget && (hitTarget.type === 'i-text' || hitTarget.type === 'text')) {
+        if (hitTarget && (hitTarget.type === 'i-text' || hitTarget.type === 'text' || hitTarget.type === 'textbox')) {
           canvas.setActiveObject(hitTarget);
           if (typeof (hitTarget as any).enterEditing === 'function') {
             (hitTarget as any).enterEditing();
@@ -3846,7 +3879,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         }
 
         const startPt = resolveSnappedPoint(pointer);
-        const iText = new fabric.IText('Vector Text', {
+        const iText = new fabric.IText('', {
           left: startPt.x,
           top: startPt.y,
           originX: 'left',
@@ -3862,6 +3895,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           lineHeight: properties.lineHeight || 1.16,
           textBackgroundColor: properties.textBackgroundColor || 'transparent',
           fill: '#000000',
+          cursorColor: '#000000',
+          cursorWidth: 1.5,
           stroke: undefined,
           strokeWidth: 0,
         });
@@ -3872,11 +3907,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         canvas.add(iText);
         canvas.setActiveObject(iText);
         iText.enterEditing();
-        iText.selectAll();
         onSelectionChange(iText);
         canvas.renderAll();
-        onCanvasModified?.();
-        socketService.sendCanvasUpdate(canvas.toJSON(), 'add');
         return;
       }
 
@@ -8366,6 +8398,15 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       shiftKeyRef.current = e.shiftKey;
+      const canvas = fabricRef.current;
+      const activeForTextCheck = canvas?.getActiveObject() as any;
+      if (e.key === 'Escape' && canvas && activeForTextCheck && activeForTextCheck.isEditing) {
+        e.preventDefault();
+        if (typeof activeForTextCheck.exitEditing === 'function') {
+          activeForTextCheck.exitEditing();
+        }
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -8376,10 +8417,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       ) {
         return;
       }
-      const canvas = fabricRef.current;
       if (!canvas) return;
-      const activeForTextCheck = canvas.getActiveObject();
-      if (activeForTextCheck && (activeForTextCheck as any).isEditing) {
+      if (activeForTextCheck && activeForTextCheck.isEditing) {
         return;
       }
 

@@ -397,6 +397,7 @@ interface NuraTopPanelProps {
   onBitmapGrayscale?: () => void;
   onBitmapInvert?: () => void;
   onBitmapCmykSeparation?: () => void;
+  onBitmapAction?: (action: string, payload?: any) => void;
   onSelectTool?: (tool: ToolType) => void;
   // Text Menu actions matching text_tab_ea200fa1.jpg
   showNonPrintingChars?: boolean;
@@ -698,6 +699,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   onBitmapGrayscale,
   onBitmapInvert,
   onBitmapCmykSeparation,
+  onBitmapAction,
   onSelectTool,
   showNonPrintingChars = false,
   useHyphenation = false,
@@ -752,6 +754,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   const [activeParametricSubmenu, setActiveParametricSubmenu] = useState<string | null>(null);
   const [activeTextSubmenu, setActiveTextSubmenu] = useState<string | null>(null);
   const [activeEffectsSubmenu, setActiveEffectsSubmenu] = useState<string | null>(null);
+  const [activeBitmapSubmenu, setActiveBitmapSubmenu] = useState<string | null>(null);
   const menuBarRef = useRef<HTMLDivElement | null>(null);
   const [snapMenuOpen, setSnapMenuOpen] = useState<boolean>(false);
   const snapButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -910,6 +913,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
     'Origin: Bottom-Right',
   ];
   const [numDraft, setNumDraft] = useState<{ field: string; value: string } | null>(null);
+  const [caseMenuOpen, setCaseMenuOpen] = useState<boolean>(false);
   const [cornerStyle, setCornerStyle] = useState<'round' | 'scallop' | 'chamfer'>('round');
   const [lockRatio, setLockRatio] = useState<boolean>(false);
   const [lockCorners, setLockCorners] = useState<boolean>(true);
@@ -1013,11 +1017,16 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   const canShape = canShapeSelection(selectedObject);
   const isText =
     !canShape &&
-    ((selectedObject && (selectedObject.type === 'i-text' || selectedObject.type === 'text')) ||
+    ((selectedObject &&
+      (selectedObject.type === 'i-text' ||
+        selectedObject.type === 'text' ||
+        selectedObject.type === 'textbox' ||
+        Boolean((selectedObject as any).isTextOnPath))) ||
       activeTool === 'text');
   const isRect = selectedObject && selectedObject.type === 'rect';
 
   const handleTransformCase = (mode: 'upper' | 'lower' | 'title') => {
+    setCaseMenuOpen(false);
     if (!selectedObject) return;
     const currentText = (selectedObject as any).text;
     if (typeof currentText !== 'string') return;
@@ -1028,8 +1037,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
       newText = currentText.replace(/\w\S*/g, (txt: string) => txt.charAt(0).toUpperCase() + txt.substring(1).toLowerCase());
     }
     (selectedObject as any).set('text', newText);
-    if ((selectedObject as any).canvas) {
-      (selectedObject as any).canvas.renderAll();
+    selectedObject.setCoords();
+    const c = (selectedObject as any).canvas;
+    if (c) {
+      c.fire('object:modified', { target: selectedObject });
+      c.requestRenderAll();
     }
   };
 
@@ -1243,6 +1255,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <IconCloseDoc className="w-4 h-4 shrink-0" />
                       <span><span className="underline">C</span>lose</span>
                     </span>
+                    <span className="text-zinc-500 dark:text-zinc-400 text-[11px]">Ctrl+W</span>
                   </button>
 
                   {/* 7. Close All */}
@@ -1292,7 +1305,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <IconSaveAsPlus className="w-4 h-4 shrink-0" />
                       <span>Save <span className="underline">A</span>s...</span>
                     </span>
-                    <span className="text-zinc-500 dark:text-zinc-400 text-[11px]">Ctrl+Shift+S</span>
+                    <span className="text-zinc-500 dark:text-zinc-400 text-[11px]">F12 / Ctrl+Shift+S</span>
                   </button>
 
                   {/* 10. Save to Cloud... */}
@@ -1440,9 +1453,10 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                             (onQuickExport ? onQuickExport('png', 1) : onExport('png'));
                             setActiveMenu(null);
                           }}
-                          className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white"
+                          className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex items-center justify-between gap-2"
                         >
-                          Web (PNG 1x)...
+                          <span>Web (PNG 1x)...</span>
+                          <span className="text-[10px] opacity-75">Ctrl+Alt+Shift+S</span>
                         </button>
                         <button
                           onClick={() => {
@@ -3041,6 +3055,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       setActiveMenu(null);
                     }}
                     disabled={!canShape}
+                    title="Combine (Ctrl+L) — Merges curves into one object or punches holes/cutouts"
                     className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex justify-between items-center disabled:opacity-40"
                   >
                     <span>Combine</span>
@@ -3108,10 +3123,10 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                   </button>
                   <button onClick={() => { onAlign?.('center-page'); setActiveMenu(null); }} disabled={!selectedObject} className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex justify-between items-center disabled:opacity-40">
                     <span>Center to Page</span>
-                    <span className="font-mono text-[10px] opacity-70">P</span>
                   </button>
                   <button onClick={() => { onToggleDocker('align'); setActiveMenu(null); }} className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex justify-between items-center">
                     <span>Align and Distribute Docker...</span>
+                    <span className="font-mono text-[10px] opacity-70">Ctrl+Shift+A</span>
                   </button>
 
                   <div className={`h-px my-1 ${isDark ? 'bg-zinc-700' : 'bg-zinc-300'}`} />
@@ -3812,136 +3827,588 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                 );
               })()}
 
-              {/* Bitmap Dropdown Menu (NuraDraw Bitmap Tab) */}
-              {activeMenu === 'bitmap' && item.key === 'bitmap' && (
-                <div
-                  className={`absolute left-0 top-full mt-0.5 w-64 rounded-xs shadow-2xl py-1 z-50 text-[12px] border ${
-                    isDark
-                      ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
-                      : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
-                  }`}
-                  onClick={() => setActiveMenu(null)}
-                >
-                  {/* 1. Convert to Bitmap... */}
-                  <button
-                    disabled={!selectedObject}
-                    onClick={() => onConvertToBitmap?.()}
-                    className="w-full text-left px-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center justify-between disabled:opacity-40 disabled:pointer-events-none"
+              {/* Bitmap Dropdown Menu (Exact NuraDraw Bitmaps Menu matching image_16077128.png) */}
+              {activeMenu === 'bitmap' && item.key === 'bitmap' && (() => {
+                const isBitmapSelected = selectedObject?.type === 'image';
+                const hasLinkedSource = Boolean((selectedObject as any)?.linkedSrc);
+                const modeItems: Array<{ id: string; label: React.ReactNode }> = [
+                  { id: 'bw', label: <><span className="underline">B</span>lack and White (1-bit)...</> },
+                  { id: 'grayscale', label: <><span className="underline">G</span>rayscale (8-bit)</> },
+                  { id: 'duotone', label: <><span className="underline">D</span>uotone (8-bit)...</> },
+                  { id: 'paletted', label: <><span className="underline">P</span>aletted (8-bit)...</> },
+                  { id: 'rgb', label: <><span className="underline">R</span>GB Color (24-bit)</> },
+                  { id: 'lab', label: <><span className="underline">L</span>ab Color (24-bit)</> },
+                  { id: 'cmyk', label: <><span className="underline">C</span>MYK Color (32-bit)</> },
+                ];
+                const centerlineItems: Array<{ id: string; label: React.ReactNode; preset: string }> = [
+                  { id: 'tech', label: <><span className="underline">T</span>echnical Illustration...</>, preset: 'Technical Illustration' },
+                  { id: 'line', label: <><span className="underline">L</span>ine Drawing...</>, preset: 'Line Drawing' },
+                ];
+                const outlineItems: Array<{ id: string; label: React.ReactNode; preset: string }> = [
+                  { id: 'line_art', label: <><span className="underline">L</span>ine Art...</>, preset: 'Line Art' },
+                  { id: 'logo', label: <>L<span className="underline">o</span>go...</>, preset: 'Logo' },
+                  { id: 'detailed_logo', label: <><span className="underline">D</span>etailed Logo...</>, preset: 'Detailed Logo' },
+                  { id: 'clipart', label: <><span className="underline">C</span>lipart...</>, preset: 'Clipart' },
+                  { id: 'low_quality', label: <>Lo<span className="underline">w</span> Quality Image...</>, preset: 'Low Quality Image' },
+                  { id: 'high_quality', label: <><span className="underline">H</span>igh Quality Image...</>, preset: 'High Quality Image' },
+                ];
+
+                return (
+                  <div
+                    className="relative left-0 top-0 mt-0.5"
+                    onMouseLeave={() => setActiveBitmapSubmenu(null)}
                   >
-                    <span className="flex items-center gap-2.5">
-                      <IconConvertToBitmap className="w-4 h-4 shrink-0" />
-                      <span><span className="underline">C</span>onvert to Bitmap...</span>
-                    </span>
-                  </button>
+                    <div
+                      className={`absolute left-0 top-0 w-56 rounded-xs shadow-2xl py-1 z-50 text-[12px] border select-none ${
+                        isDark
+                          ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                          : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                      }`}
+                    >
+                      {/* Left NuraDraw Icon Gutter Strip */}
+                      <div
+                        className={`pointer-events-none absolute left-0 top-0 bottom-0 w-7 border-r ${
+                          isDark ? 'bg-[#46494f] border-[#646870]' : 'bg-[#eeeeef] border-[#d8dadf]'
+                        }`}
+                      />
 
-                  <div className={`h-px my-1 mx-2 ${isDark ? 'bg-zinc-700' : 'bg-zinc-300'}`} />
+                      {/* 1. Convert to Bitmap... */}
+                      <button
+                        disabled={!selectedObject}
+                        onMouseEnter={() => setActiveBitmapSubmenu(null)}
+                        onClick={() => {
+                          onConvertToBitmap?.();
+                          setActiveMenu(null);
+                          setActiveBitmapSubmenu(null);
+                        }}
+                        className="relative z-10 w-full text-left pl-1 pr-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center gap-2.5 disabled:opacity-45 disabled:pointer-events-none"
+                      >
+                        <span className="w-5 flex items-center justify-center shrink-0">
+                          <IconConvertToBitmap className="w-4 h-4 shrink-0" />
+                        </span>
+                        <span>
+                          <span className="underline">C</span>onvert to Bitmap...
+                        </span>
+                      </button>
 
-                  {/* 2. Straighten Image... */}
-                  <button
-                    disabled={!selectedObject}
-                    onClick={() => onStraightenImage?.()}
-                    className="w-full text-left px-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center justify-between disabled:opacity-40 disabled:pointer-events-none"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <IconStraightenImage className="w-4 h-4 shrink-0" />
-                      <span><span className="underline">S</span>traighten Image...</span>
-                    </span>
-                  </button>
+                      <div className={`relative z-10 h-px my-1 ml-7 mr-1 ${isDark ? 'bg-zinc-700' : 'bg-[#d4d6da]'}`} />
 
-                  {/* 3. Image Adjustment Lab... */}
-                  <button
-                    disabled={!selectedObject}
-                    onClick={() => onImageAdjustmentLab?.()}
-                    className="w-full text-left px-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center justify-between disabled:opacity-40 disabled:pointer-events-none"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <IconImageAdjustmentLab className="w-4 h-4 shrink-0" />
-                      <span><span className="underline">I</span>mage Adjustment Lab...</span>
-                    </span>
-                  </button>
+                      {/* 2. Straighten Image... */}
+                      <button
+                        disabled={!selectedObject}
+                        onMouseEnter={() => setActiveBitmapSubmenu(null)}
+                        onClick={() => {
+                          onStraightenImage?.();
+                          setActiveMenu(null);
+                          setActiveBitmapSubmenu(null);
+                        }}
+                        className="relative z-10 w-full text-left pl-1 pr-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center gap-2.5 disabled:opacity-45 disabled:pointer-events-none"
+                      >
+                        <span className="w-5 flex items-center justify-center shrink-0">
+                          <IconStraightenImage className="w-4 h-4 shrink-0" />
+                        </span>
+                        <span>
+                          Strai<span className="underline">g</span>hten Image...
+                        </span>
+                      </button>
 
-                  {/* 4. CMYK Color Separation (New Page) */}
-                  <button
-                    disabled={!selectedObject}
-                    onClick={() => onBitmapCmykSeparation?.()}
-                    className="w-full text-left px-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center justify-between disabled:opacity-40 disabled:pointer-events-none"
-                    title="Separate Cyan, Magenta, Yellow, and Black plates onto a new page"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <IconCmykSeparation className="w-4 h-4 shrink-0" />
-                      <span className="font-medium">CMYK Separation (C, M, Y, K)</span>
-                    </span>
-                    <span className="text-[9px] bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 px-1 rounded font-semibold">
-                      New Page
-                    </span>
-                  </button>
+                      {/* 3. Image Adjustment Lab... */}
+                      <button
+                        disabled={!selectedObject}
+                        onMouseEnter={() => setActiveBitmapSubmenu(null)}
+                        onClick={() => {
+                          onImageAdjustmentLab?.();
+                          setActiveMenu(null);
+                          setActiveBitmapSubmenu(null);
+                        }}
+                        className="relative z-10 w-full text-left pl-1 pr-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center gap-2.5 disabled:opacity-45 disabled:pointer-events-none"
+                      >
+                        <span className="w-5 flex items-center justify-center shrink-0">
+                          <IconImageAdjustmentLab className="w-4 h-4 shrink-0" />
+                        </span>
+                        <span>Image Adjustment Lab...</span>
+                      </button>
 
-                  <div className={`h-px my-1 mx-2 ${isDark ? 'bg-zinc-700' : 'bg-zinc-300'}`} />
+                      {/* 4. Remove JPEG Artifacts */}
+                      <button
+                        disabled={!selectedObject}
+                        onMouseEnter={() => setActiveBitmapSubmenu(null)}
+                        onClick={() => {
+                          onBitmapAction?.('remove_jpeg_artifacts');
+                          setActiveMenu(null);
+                          setActiveBitmapSubmenu(null);
+                        }}
+                        className="relative z-10 w-full text-left pl-1 pr-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center gap-2.5 disabled:opacity-45 disabled:pointer-events-none"
+                      >
+                        <span className="w-5 flex items-center justify-center shrink-0">
+                          <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.1">
+                            <rect x="2" y="2.5" width="5.5" height="5.5" />
+                            <path d="M3 4.5h3.5M4.75 3v3" />
+                            <rect x="8.5" y="8" width="5.5" height="5.5" fill="currentColor" fillOpacity="0.15" />
+                            <path d="M9.5 11.5l1.3-1.4 1.2 1 1-1.1" />
+                            <path d="M3.5 9.5c0 2.1 1.4 3.2 3.3 3.2" />
+                            <path d="M5.6 11.5l1.3 1.2-1.3 1.2" />
+                          </svg>
+                        </span>
+                        <span>Remove JPEG Artifacts</span>
+                      </button>
 
-                  <div className="px-2.5 py-0.5 font-semibold text-[10px] uppercase text-blue-600 dark:text-blue-400 flex items-center justify-between">
-                    <span>Trace Bitmap (TraceDraw)</span>
-                    <span className="text-[9px] bg-sky-100 dark:bg-sky-900/50 text-sky-700 px-1 rounded font-semibold">Vector</span>
+                      <div className={`relative z-10 h-px my-1 ml-7 mr-1 ${isDark ? 'bg-zinc-700' : 'bg-[#d4d6da]'}`} />
+
+                      {/* 5. Edit Bitmap... */}
+                      <button
+                        disabled={!isBitmapSelected}
+                        onMouseEnter={() => setActiveBitmapSubmenu(null)}
+                        onClick={() => {
+                          onBitmapAction?.('edit_bitmap');
+                          setActiveMenu(null);
+                          setActiveBitmapSubmenu(null);
+                        }}
+                        className="relative z-10 w-full text-left pl-1 pr-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center gap-2.5 disabled:opacity-45 disabled:pointer-events-none"
+                      >
+                        <span className="w-5 flex items-center justify-center shrink-0">
+                          <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.2">
+                            <path d="M9 3.5H3v9.5h9.5V7" />
+                            <path d="M8.5 8.5l5-5 1.4 1.4-5 5-2 .5.6-1.9z" />
+                          </svg>
+                        </span>
+                        <span>
+                          <span className="underline">E</span>dit Bitmap...
+                        </span>
+                      </button>
+
+                      {/* 6. Crop Bitmap */}
+                      <button
+                        disabled={!isBitmapSelected}
+                        onMouseEnter={() => setActiveBitmapSubmenu(null)}
+                        onClick={() => {
+                          onBitmapAction?.('crop_bitmap');
+                          setActiveMenu(null);
+                          setActiveBitmapSubmenu(null);
+                        }}
+                        className="relative z-10 w-full text-left pl-1 pr-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center gap-2.5 disabled:opacity-45 disabled:pointer-events-none"
+                      >
+                        <span className="w-5 flex items-center justify-center shrink-0">
+                          <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.2">
+                            <rect x="2.5" y="2.5" width="11" height="11" />
+                            <path d="M5 6.5h4.5V11M6.5 5v4.5H11" />
+                          </svg>
+                        </span>
+                        <span>Crop Bitmap</span>
+                      </button>
+
+                      {/* 7. Resample... */}
+                      <button
+                        disabled={!selectedObject}
+                        onMouseEnter={() => setActiveBitmapSubmenu(null)}
+                        onClick={() => {
+                          onBitmapAction?.('resample');
+                          setActiveMenu(null);
+                          setActiveBitmapSubmenu(null);
+                        }}
+                        className="relative z-10 w-full text-left pl-1 pr-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center gap-2.5 disabled:opacity-45 disabled:pointer-events-none"
+                      >
+                        <span className="w-5 flex items-center justify-center shrink-0">
+                          <svg viewBox="0 0 16 16" className="w-4 h-4">
+                            <rect x="3" y="3" width="10" height="10" fill="#ffffff" stroke="#1f2937" strokeWidth="1" />
+                            <path
+                              d="M3.5 3.5h2v2h-2zM7.5 3.5h2v2h-2zM11.5 3.5h1v2h-1zM5.5 5.5h2v2h-2zM9.5 5.5h2v2h-2zM3.5 7.5h2v2h-2zM7.5 7.5h2v2h-2zM11.5 7.5h1v2h-1zM5.5 9.5h2v2h-2zM9.5 9.5h2v2h-2zM3.5 11.5h2v1h-2zM7.5 11.5h2v1h-2zM11.5 11.5h1v1h-1z"
+                              fill="#0284c7"
+                            />
+                            <rect x="2" y="2" width="2" height="2" fill="#111827" />
+                            <rect x="12" y="2" width="2" height="2" fill="#111827" />
+                            <rect x="2" y="12" width="2" height="2" fill="#111827" />
+                            <rect x="12" y="12" width="2" height="2" fill="#111827" />
+                          </svg>
+                        </span>
+                        <span>
+                          <span className="underline">R</span>esample...
+                        </span>
+                      </button>
+
+                      {/* 8. Mode ▶ */}
+                      <div
+                        className="relative z-10"
+                        onMouseEnter={() => setActiveBitmapSubmenu('mode')}
+                      >
+                        <button
+                          disabled={!selectedObject}
+                          onClick={() => setActiveBitmapSubmenu('mode')}
+                          className={`w-full text-left pl-1 pr-2.5 py-1 flex items-center justify-between disabled:opacity-45 disabled:pointer-events-none ${
+                            activeBitmapSubmenu === 'mode'
+                              ? isDark
+                                ? 'bg-zinc-700'
+                                : 'bg-[#d4d7dc]'
+                              : 'hover:bg-[#c9ced4] dark:hover:bg-zinc-700'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <span className="w-5 shrink-0" />
+                            <span>
+                              Mo<span className="underline">d</span>e
+                            </span>
+                          </span>
+                          <span className="text-[9px] text-zinc-600 dark:text-zinc-400">▶</span>
+                        </button>
+                        {activeBitmapSubmenu === 'mode' && selectedObject && (
+                          <div
+                            className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                              isDark
+                                ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                            }`}
+                          >
+                            {modeItems.map((m) => (
+                              <button
+                                key={m.id}
+                                onClick={() => {
+                                  onBitmapAction?.('mode', { modeId: m.id });
+                                  setActiveMenu(null);
+                                  setActiveBitmapSubmenu(null);
+                                }}
+                                className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex items-center"
+                              >
+                                {m.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 9. Inflate Bitmap ▶ */}
+                      <div
+                        className="relative z-10"
+                        onMouseEnter={() => setActiveBitmapSubmenu('inflate')}
+                      >
+                        <button
+                          disabled={!selectedObject}
+                          onClick={() => setActiveBitmapSubmenu('inflate')}
+                          className={`w-full text-left pl-1 pr-2.5 py-1 flex items-center justify-between disabled:opacity-45 disabled:pointer-events-none ${
+                            activeBitmapSubmenu === 'inflate'
+                              ? isDark
+                                ? 'bg-zinc-700'
+                                : 'bg-[#d4d7dc]'
+                              : 'hover:bg-[#c9ced4] dark:hover:bg-zinc-700'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <span className="w-5 shrink-0" />
+                            <span>
+                              In<span className="underline">f</span>late Bitmap
+                            </span>
+                          </span>
+                          <span className="text-[9px] text-zinc-600 dark:text-zinc-400">▶</span>
+                        </button>
+                        {activeBitmapSubmenu === 'inflate' && selectedObject && (
+                          <div
+                            className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                              isDark
+                                ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                            }`}
+                          >
+                            <button
+                              onClick={() => {
+                                onBitmapAction?.('inflate_auto');
+                                setActiveMenu(null);
+                                setActiveBitmapSubmenu(null);
+                              }}
+                              className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex items-center"
+                            >
+                              <span>
+                                <span className="underline">A</span>uto Inflate Bitmap
+                              </span>
+                            </button>
+                            <button
+                              onClick={() => {
+                                onBitmapAction?.('inflate_manual');
+                                setActiveMenu(null);
+                                setActiveBitmapSubmenu(null);
+                              }}
+                              className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex items-center"
+                            >
+                              <span>
+                                <span className="underline">M</span>anually Inflate Bitmap...
+                              </span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className={`relative z-10 h-px my-1 ml-7 mr-1 ${isDark ? 'bg-zinc-700' : 'bg-[#d4d6da]'}`} />
+
+                      {/* 10. Break Link */}
+                      <button
+                        disabled={!hasLinkedSource}
+                        onMouseEnter={() => setActiveBitmapSubmenu(null)}
+                        onClick={() => {
+                          onBitmapAction?.('break_link');
+                          setActiveMenu(null);
+                          setActiveBitmapSubmenu(null);
+                        }}
+                        className="relative z-10 w-full text-left pl-1 pr-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center gap-2.5 disabled:opacity-45 disabled:pointer-events-none"
+                      >
+                        <span className="w-5 flex items-center justify-center shrink-0">
+                          <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.2">
+                            <rect x="2" y="9" width="6.5" height="3.5" rx="1.5" />
+                            <rect x="5.5" y="7" width="6.5" height="3.5" rx="1.5" />
+                            <circle cx="11.5" cy="4.2" r="2.5" fill="currentColor" fillOpacity="0.2" />
+                            <path d="M10.4 4.2h2.2" />
+                          </svg>
+                        </span>
+                        <span>
+                          Break Lin<span className="underline">k</span>
+                        </span>
+                      </button>
+
+                      {/* 11. Update from Link */}
+                      <button
+                        disabled={!hasLinkedSource}
+                        onMouseEnter={() => setActiveBitmapSubmenu(null)}
+                        onClick={() => {
+                          onBitmapAction?.('update_link');
+                          setActiveMenu(null);
+                          setActiveBitmapSubmenu(null);
+                        }}
+                        className="relative z-10 w-full text-left pl-1 pr-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center gap-2.5 disabled:opacity-45 disabled:pointer-events-none"
+                      >
+                        <span className="w-5 flex items-center justify-center shrink-0">
+                          <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.2">
+                            <rect x="2" y="9" width="6.5" height="3.5" rx="1.5" />
+                            <rect x="5.5" y="7" width="6.5" height="3.5" rx="1.5" />
+                            <path d="M11 2.5l-1.5 2h2L10 6.5" />
+                          </svg>
+                        </span>
+                        <span>Update from Link</span>
+                      </button>
+
+                      <div className={`relative z-10 h-px my-1 ml-7 mr-1 ${isDark ? 'bg-zinc-700' : 'bg-[#d4d6da]'}`} />
+
+                      {/* 12. Quick Trace */}
+                      <button
+                        disabled={!selectedObject}
+                        onMouseEnter={() => setActiveBitmapSubmenu(null)}
+                        onClick={() => {
+                          onBitmapAction?.('quick_trace');
+                          setActiveMenu(null);
+                          setActiveBitmapSubmenu(null);
+                        }}
+                        className="relative z-10 w-full text-left pl-1 pr-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center gap-2.5 disabled:opacity-45 disabled:pointer-events-none"
+                      >
+                        <span className="w-5 flex items-center justify-center shrink-0">
+                          <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.2">
+                            <path d="M9.5 3.5H3v9.5h9.5V6.5" />
+                            <path d="M8.5 7.5l4.2-4.2 1.2 1.2-4.2 4.2-1.8.4.6-1.6z" />
+                            <path d="M5 10.2c1.2-1.2 2.2-.8 3.2-1.8" strokeDasharray="1.5 1.2" />
+                          </svg>
+                        </span>
+                        <span>
+                          <span className="underline">Q</span>uick Trace
+                        </span>
+                      </button>
+
+                      {/* 13. Centerline Trace ▶ */}
+                      <div
+                        className="relative z-10"
+                        onMouseEnter={() => setActiveBitmapSubmenu('centerline')}
+                      >
+                        <button
+                          disabled={!selectedObject}
+                          onClick={() => setActiveBitmapSubmenu('centerline')}
+                          className={`w-full text-left pl-1 pr-2.5 py-1 flex items-center justify-between disabled:opacity-45 disabled:pointer-events-none ${
+                            activeBitmapSubmenu === 'centerline'
+                              ? isDark
+                                ? 'bg-zinc-700'
+                                : 'bg-[#d4d7dc]'
+                              : 'hover:bg-[#c9ced4] dark:hover:bg-zinc-700'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <span className="w-5 shrink-0" />
+                            <span>
+                              <span className="underline">C</span>enterline Trace
+                            </span>
+                          </span>
+                          <span className="text-[9px] text-zinc-600 dark:text-zinc-400">▶</span>
+                        </button>
+                        {activeBitmapSubmenu === 'centerline' && selectedObject && (
+                          <div
+                            className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                              isDark
+                                ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                            }`}
+                          >
+                            {centerlineItems.map((c) => (
+                              <button
+                                key={c.id}
+                                onClick={() => {
+                                  onBitmapAction?.('centerline_trace', { preset: c.preset });
+                                  setActiveMenu(null);
+                                  setActiveBitmapSubmenu(null);
+                                }}
+                                className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex items-center"
+                              >
+                                {c.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 14. Outline Trace ▶ */}
+                      <div
+                        className="relative z-10"
+                        onMouseEnter={() => setActiveBitmapSubmenu('outline')}
+                      >
+                        <button
+                          disabled={!selectedObject}
+                          onClick={() => setActiveBitmapSubmenu('outline')}
+                          className={`w-full text-left pl-1 pr-2.5 py-1 flex items-center justify-between disabled:opacity-45 disabled:pointer-events-none ${
+                            activeBitmapSubmenu === 'outline'
+                              ? isDark
+                                ? 'bg-zinc-700'
+                                : 'bg-[#d4d7dc]'
+                              : 'hover:bg-[#c9ced4] dark:hover:bg-zinc-700'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <span className="w-5 shrink-0" />
+                            <span>
+                              <span className="underline">O</span>utline Trace
+                            </span>
+                          </span>
+                          <span className="text-[9px] text-zinc-600 dark:text-zinc-400">▶</span>
+                        </button>
+                        {activeBitmapSubmenu === 'outline' && selectedObject && (
+                          <div
+                            className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                              isDark
+                                ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                            }`}
+                          >
+                            {outlineItems.map((o) => (
+                              <button
+                                key={o.id}
+                                onClick={() => {
+                                  onBitmapAction?.('outline_trace', { preset: o.preset });
+                                  setActiveMenu(null);
+                                  setActiveBitmapSubmenu(null);
+                                }}
+                                className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex items-center"
+                              >
+                                {o.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className={`relative z-10 h-px my-1 ml-7 mr-1 ${isDark ? 'bg-zinc-700' : 'bg-[#d4d6da]'}`} />
+
+                      {/* 15. Plug-ins ▶ */}
+                      <div
+                        className="relative z-10"
+                        onMouseEnter={() => setActiveBitmapSubmenu('plugins')}
+                      >
+                        <button
+                          onClick={() => setActiveBitmapSubmenu('plugins')}
+                          className={`w-full text-left pl-1 pr-2.5 py-1 flex items-center justify-between ${
+                            activeBitmapSubmenu === 'plugins'
+                              ? isDark
+                                ? 'bg-zinc-700'
+                                : 'bg-[#d4d7dc]'
+                              : 'hover:bg-[#c9ced4] dark:hover:bg-zinc-700'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <span className="w-5 shrink-0" />
+                            <span>
+                              <span className="underline">P</span>lug-ins
+                            </span>
+                          </span>
+                          <span className="text-[9px] text-zinc-600 dark:text-zinc-400">▶</span>
+                        </button>
+                        {activeBitmapSubmenu === 'plugins' && (
+                          <div
+                            className={`absolute left-full top-0 ml-0.5 w-56 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                              isDark
+                                ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                            }`}
+                          >
+                            <button
+                              disabled={!selectedObject}
+                              onClick={() => {
+                                onBitmapCmykSeparation?.();
+                                setActiveMenu(null);
+                                setActiveBitmapSubmenu(null);
+                              }}
+                              className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex items-center justify-between disabled:opacity-45 disabled:pointer-events-none"
+                            >
+                              <span>CMYK Color Separation (New Page)</span>
+                            </button>
+                            <div className={`h-px my-1 mx-2 ${isDark ? 'bg-zinc-700' : 'bg-[#d4d6da]'}`} />
+                            <button
+                              disabled={!selectedObject}
+                              onClick={() => {
+                                onEffectAction?.('filter', { category: 'Blur', effectName: 'Gaussian Blur...' });
+                                setActiveMenu(null);
+                                setActiveBitmapSubmenu(null);
+                              }}
+                              className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex items-center disabled:opacity-45 disabled:pointer-events-none"
+                            >
+                              <span>Gaussian Blur...</span>
+                            </button>
+                            <button
+                              disabled={!selectedObject}
+                              onClick={() => {
+                                onEffectAction?.('filter', { category: 'Sharpen', effectName: 'Sharpen...' });
+                                setActiveMenu(null);
+                                setActiveBitmapSubmenu(null);
+                              }}
+                              className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex items-center disabled:opacity-45 disabled:pointer-events-none"
+                            >
+                              <span>Sharpen...</span>
+                            </button>
+                            <button
+                              disabled={!selectedObject}
+                              onClick={() => {
+                                onEffectAction?.('filter', { category: 'Sharpen', effectName: 'Unsharp Mask...' });
+                                setActiveMenu(null);
+                                setActiveBitmapSubmenu(null);
+                              }}
+                              className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex items-center disabled:opacity-45 disabled:pointer-events-none"
+                            >
+                              <span>Unsharp Mask...</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className={`relative z-10 h-px my-1 ml-7 mr-1 ${isDark ? 'bg-zinc-700' : 'bg-[#d4d6da]'}`} />
+
+                      {/* 16. Bitmap Mask */}
+                      <button
+                        disabled={!selectedObject}
+                        onMouseEnter={() => setActiveBitmapSubmenu(null)}
+                        onClick={() => {
+                          onBitmapAction?.('bitmap_mask');
+                          setActiveMenu(null);
+                          setActiveBitmapSubmenu(null);
+                        }}
+                        className="relative z-10 w-full text-left pl-1 pr-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center gap-2.5 disabled:opacity-45 disabled:pointer-events-none"
+                      >
+                        <span className="w-5 shrink-0" />
+                        <span>
+                          Bitmap <span className="underline">M</span>ask
+                        </span>
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    disabled={!selectedObject}
-                    onClick={() => {
-                      if (selectedObject) {
-                        onConvertToCurves?.();
-                      }
-                    }}
-                    className="w-full text-left px-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex justify-between items-center disabled:opacity-40 disabled:pointer-events-none"
-                  >
-                    <span className="font-medium">Quick Trace</span>
-                    <span className="text-[10px] opacity-70">1-Click</span>
-                  </button>
-                  <button
-                    onClick={() => onToggleDocker('ai_generate')}
-                    className="w-full text-left px-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex justify-between items-center"
-                  >
-                    <span>Centerline Trace...</span>
-                    <span className="text-[10px] opacity-70">Technical</span>
-                  </button>
-                  <button
-                    onClick={() => onToggleDocker('ai_generate')}
-                    className="w-full text-left px-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex justify-between items-center"
-                  >
-                    <span>Outline Trace &gt; Clipart / Logo...</span>
-                  </button>
-
-                  <div className={`h-px my-1 mx-2 ${isDark ? 'bg-zinc-700' : 'bg-zinc-300'}`} />
-                  <div className="px-2.5 py-0.5 font-semibold text-[10px] uppercase text-zinc-500 dark:text-zinc-400">Quick Color</div>
-                  <button
-                    disabled={!selectedObject}
-                    onClick={() => {
-                      if (onBitmapGrayscale) {
-                        onBitmapGrayscale();
-                      } else if (selectedObject) {
-                        selectedObject.set('fill', '#334155');
-                        onUpdateProperties({ fill: '#334155' });
-                      }
-                    }}
-                    className="w-full text-left px-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 disabled:opacity-40 disabled:pointer-events-none"
-                  >
-                    <span>Grayscale</span>
-                  </button>
-                  <button
-                    disabled={!selectedObject}
-                    onClick={() => {
-                      if (onBitmapInvert) {
-                        onBitmapInvert();
-                      } else if (selectedObject) {
-                        const cur = typeof selectedObject.fill === 'string' ? selectedObject.fill : '#000000';
-                        const inv = cur === '#000000' ? '#ffffff' : '#000000';
-                        selectedObject.set('fill', inv);
-                        onUpdateProperties({ fill: inv });
-                      }
-                    }}
-                    className="w-full text-left px-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 disabled:opacity-40 disabled:pointer-events-none"
-                  >
-                    <span>Invert Colors</span>
-                  </button>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Effects Dropdown Menu (Exact NuraDraw Effects Menu matching effect_tab_19a41bcd.jpg) */}
               {activeMenu === 'effects' && item.key === 'effects' && (() => {
@@ -3975,7 +4442,24 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         <span className="underline">A</span>djust
                       </span>
                     ),
-                    items: ['Image Adjustment Lab...', 'Brightness / Contrast / Intensity...', 'Color Balance...', 'Gamma...', 'Hue / Saturation / Lightness...', 'Auto Equalize'],
+                    items: [
+                      'Auto Adjust',
+                      'Levels...',
+                      'Equalize...',
+                      'Sample & Target...',
+                      'Tone Curve...',
+                      'Light...',
+                      'Color Balance...',
+                      'Gamma...',
+                      'White Balance...',
+                      'Hue/Saturation/Lightness...',
+                      'Black & White...',
+                      'Vibrance...',
+                      'Selective Color...',
+                      'Replace Colors...',
+                      'Desaturate',
+                      'Channel Mixer...',
+                    ],
                   },
                   {
                     key: 'art_strokes',
@@ -3985,7 +4469,23 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         <span className="underline">A</span>rt Strokes
                       </span>
                     ),
-                    items: ['Charcoal...', 'Conte Crayon...', 'Crayon...', 'Cubist...', 'Impressionist...', 'Palette Knife...', 'Pastels...', 'Pen & Ink...', 'Pointillist...', 'Scraperboard...', 'Sketch Pad...', 'Watercolor...'],
+                    items: [
+                      'Charcoal...',
+                      'Conté Crayon...',
+                      'Crayon...',
+                      'Cubist...',
+                      'Dabble...',
+                      'Impressionist...',
+                      'Palette Knife...',
+                      'Pastels...',
+                      'Pen & Ink...',
+                      'Pointillist...',
+                      'Scraperboard...',
+                      'Sketch Pad...',
+                      'Watercolor...',
+                      'Water Marker...',
+                      'Wave Paper...',
+                    ],
                   },
                   {
                     key: 'blur',
@@ -3995,7 +4495,20 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         <span className="underline">B</span>lur
                       </span>
                     ),
-                    items: ['Directional Smooth...', 'Gaussian Blur...', 'Jaggy Despeckle...', 'Low Pass...', 'Motion Blur...', 'Radial Blur...', 'Smart Blur...', 'Smooth...', 'Zoom...'],
+                    items: [
+                      'Tune Blur...',
+                      'Directional Smooth...',
+                      'Feather...',
+                      'Gaussian Blur...',
+                      'Jaggy Despeckle...',
+                      'Low Pass...',
+                      'Motion Blur...',
+                      'Radial Blur...',
+                      'Smart Blur...',
+                      'Smooth...',
+                      'Soften...',
+                      'Zoom...',
+                    ],
                   },
                   {
                     key: 'camera',
@@ -4005,7 +4518,16 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         <span className="underline">C</span>amera
                       </span>
                     ),
-                    items: ['Colorize...', 'Diffuse...', 'Lens Flare...', 'Photo Filter...', 'Sepia Toning...', 'Time Machine...'],
+                    items: [
+                      'Colorize...',
+                      'Diffuse...',
+                      'Photo Filter...',
+                      'Lens Flare...',
+                      'Lighting Effects...',
+                      'Sepia Toning...',
+                      'Spot Filter...',
+                      'Time Machine...',
+                    ],
                   },
                   {
                     key: 'color_transform',
@@ -4035,7 +4557,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         C<span className="underline">o</span>rrection
                       </span>
                     ),
-                    items: ['Dust & Scratch...'],
+                    items: ['Dust and Scratch...', 'Tune Sharpen...'],
                   },
                   {
                     key: 'creative',
@@ -4045,7 +4567,19 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         Creati<span className="underline">v</span>e
                       </span>
                     ),
-                    items: ['Crafts...', 'Crystalize...', 'Fabric...', 'Frame...', 'Glass Block...', 'Kids Play...', 'Mosaic...', 'Particles...', 'Scatter...', 'Smoked Glass...', 'Stained Glass...', 'Vignette...', 'Vortex...', 'Weather...'],
+                    items: [
+                      'Art Style...',
+                      'Crystalize...',
+                      'Fabric...',
+                      'Frame...',
+                      'Glass Block...',
+                      'Mosaic...',
+                      'Scatter...',
+                      'Smoked Glass...',
+                      'Stained Glass...',
+                      'Vignette...',
+                      'Vortex...',
+                    ],
                   },
                   {
                     key: 'custom',
@@ -4055,7 +4589,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         C<span className="underline">u</span>stom
                       </span>
                     ),
-                    items: ['Bump Map...', 'User Defined...'],
+                    items: ['Band Pass...', 'Bump Map...', 'User Defined...'],
                   },
                   {
                     key: 'distort',
@@ -4065,7 +4599,20 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         <span className="underline">D</span>istort
                       </span>
                     ),
-                    items: ['Blocks...', 'Displace...', 'Offset...', 'Pixelate...', 'Ripple...', 'Swirl...', 'Tile...', 'Wet Paint...', 'Whirlpool...', 'Wind...'],
+                    items: [
+                      'Blocks...',
+                      'Displace...',
+                      'Mesh Warp...',
+                      'Offset...',
+                      'Pixelate...',
+                      'Ripple...',
+                      'Shear...',
+                      'Swirl...',
+                      'Tile...',
+                      'Wet Paint...',
+                      'Whirlpool...',
+                      'Wind...',
+                    ],
                   },
                   {
                     key: 'noise',
@@ -4075,7 +4622,16 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         <span className="underline">N</span>oise
                       </span>
                     ),
-                    items: ['Add Noise...', 'Maximum...', 'Median...', 'Minimum...', 'Remove Moire...', 'Remove Noise...'],
+                    items: [
+                      'Tune Noise...',
+                      'Add Noise...',
+                      '3-D Stereo Noise...',
+                      'Maximum...',
+                      'Median...',
+                      'Minimum...',
+                      'Remove Moiré...',
+                      'Remove Noise...',
+                    ],
                   },
                   {
                     key: 'sharpen',
@@ -4095,7 +4651,20 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         <span className="underline">T</span>exture
                       </span>
                     ),
-                    items: ['Brick Wall...', 'Bubbles...', 'Canvas...', 'Cobblestone...', 'Elephant Skin...', 'Etching...', 'Plastic...', 'Relief Sculpture...', 'Stone...', 'Underpainting...', 'Woodgrain...'],
+                    items: [
+                      'Brick Wall...',
+                      'Bubbles...',
+                      'Canvas...',
+                      'Cobblestone...',
+                      'Elephant Skin...',
+                      'Etching...',
+                      'Plastic...',
+                      'Plaster Wall...',
+                      'Relief Sculpture...',
+                      'Screen Door...',
+                      'Stone...',
+                      'Underpainting...',
+                    ],
                   },
                   {
                     key: 'transform_cat',
@@ -4105,7 +4674,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         Tran<span className="underline">s</span>form
                       </span>
                     ),
-                    items: ['Deinterlace...', 'Invert Colors', 'Posterize...'],
+                    items: ['DeInterlace...', 'Invert Colors', 'Posterize...', 'Threshold...'],
                   },
                 ];
 
@@ -4156,6 +4725,24 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         >
                           <button
                             onClick={() => {
+                              if (
+                                cat.key === 'adjust' ||
+                                cat.key === 'art_strokes' ||
+                                cat.key === 'blur' ||
+                                cat.key === 'camera' ||
+                                cat.key === 'color_transform' ||
+                                cat.key === 'correction' ||
+                                cat.key === 'creative' ||
+                                cat.key === 'custom' ||
+                                cat.key === 'distort' ||
+                                cat.key === 'noise' ||
+                                cat.key === 'sharpen' ||
+                                cat.key === 'texture' ||
+                                cat.key === 'transform_cat'
+                              ) {
+                                setActiveEffectsSubmenu(cat.key);
+                                return;
+                              }
                               onEffectAction?.('filter', {
                                 category: cat.labelText,
                                 effectName: cat.items[0],
@@ -4175,7 +4762,1539 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                             <span className="text-[9px] text-zinc-600 dark:text-zinc-400">▶</span>
                           </button>
 
-                          {activeEffectsSubmenu === cat.key && (
+                          {activeEffectsSubmenu === cat.key && cat.key === 'adjust' && (
+                            <div
+                              className={`absolute left-full top-0 ml-0.5 w-[268px] rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                                isDark
+                                  ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                  : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                              }`}
+                            >
+                              {(
+                                [
+                                  { id: 'auto_adjust', label: <>Au<span className="underline">t</span>o Adjust</>, icon: 'auto', dividerAfter: true },
+                                  { id: 'levels', label: <><span className="underline">L</span>evels...</>, icon: 'levels', dividerAfter: true },
+                                  { id: 'equalize', label: <><span className="underline">E</span>qualize...</>, icon: 'equalize' },
+                                  { id: 'sample_target', label: <>Sa<span className="underline">m</span>ple &amp; Target...</>, icon: 'sample' },
+                                  { id: 'tone_curve', label: <><span className="underline">T</span>one Curve...</>, icon: 'curve', dividerAfter: true },
+                                  { id: 'light', label: <><span className="underline">L</span>ight...</>, shortcut: 'Ctrl+Shift+B', icon: 'light' },
+                                  { id: 'color_balance', label: <>Co<span className="underline">l</span>or Balance...</>, shortcut: 'Ctrl+Shift+K', icon: 'balance' },
+                                  { id: 'gamma', label: <><span className="underline">G</span>amma...</>, icon: 'gamma', dividerAfter: true },
+                                  { id: 'white_balance', label: <><span className="underline">W</span>hite Balance...</>, icon: 'wb' },
+                                  { id: 'hsl', label: <>Hue/<span className="underline">S</span>aturation/Lightness...</>, shortcut: 'Ctrl+Shift+U', icon: 'hsl' },
+                                  { id: 'black_white', label: <>Blac<span className="underline">k</span> &amp; White...</>, icon: 'bw' },
+                                  { id: 'vibrance', label: <>Vib<span className="underline">r</span>ance...</>, icon: 'vibrance' },
+                                  { id: 'selective_color', label: <>Selecti<span className="underline">v</span>e Color...</>, icon: 'selective' },
+                                  { id: 'replace_colors', label: <><span className="underline">R</span>eplace Colors...</>, icon: 'replace' },
+                                  { id: 'desaturate', label: <><span className="underline">D</span>esaturate</>, icon: 'desat', dividerAfter: true },
+                                  { id: 'channel_mixer', label: <>Cha<span className="underline">n</span>nel Mixer...</>, icon: 'mixer' },
+                                ] as Array<{
+                                  id: string;
+                                  label: React.ReactNode;
+                                  icon: string;
+                                  shortcut?: string;
+                                  dividerAfter?: boolean;
+                                }>
+                              ).map((adj) => (
+                                <React.Fragment key={adj.id}>
+                                  <button
+                                    onClick={() => {
+                                      onEffectAction?.('adjust', { adjustId: adj.id });
+                                      setActiveMenu(null);
+                                      setActiveEffectsSubmenu(null);
+                                    }}
+                                    className="w-full text-left px-2 py-1 hover:bg-[#0078d7] hover:text-white flex items-center justify-between gap-2"
+                                  >
+                                    <span className="flex items-center gap-2 min-w-0">
+                                      <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                                        {adj.icon === 'auto' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.3">
+                                            <rect x="2" y="3" width="12" height="10" rx="1" />
+                                            <path d="M9.5 3v10" />
+                                            <path d="M11 4.5l1.2 1.2 2-2.2" stroke="#16a34a" strokeWidth="1.6" />
+                                          </svg>
+                                        )}
+                                        {adj.icon === 'levels' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                            <rect x="2" y="2.5" width="12" height="11" />
+                                            <rect x="2.5" y="8" width="11" height="5" fill="currentColor" stroke="none" />
+                                          </svg>
+                                        )}
+                                        {adj.icon === 'equalize' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                            <rect x="2" y="2.5" width="12" height="11" />
+                                            <rect x="3.5" y="5" width="3" height="3" fill="#ef4444" stroke="none" />
+                                            <rect x="6.5" y="4" width="3" height="4" fill="#22c55e" stroke="none" />
+                                            <rect x="9.5" y="5" width="3" height="3" fill="#3b82f6" stroke="none" />
+                                            <path d="M3 11h10" />
+                                          </svg>
+                                        )}
+                                        {adj.icon === 'sample' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                            <rect x="2" y="2.5" width="12" height="11" />
+                                            <path d="M3 13L13 3v10H3z" fill="currentColor" fillOpacity="0.25" stroke="none" />
+                                            <path d="M5 11l6-6" strokeWidth="1.6" />
+                                          </svg>
+                                        )}
+                                        {adj.icon === 'curve' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                            <rect x="2" y="2.5" width="12" height="11" />
+                                            <path d="M3 12.5C6.5 12.5 9.5 3.5 13 3.5" strokeWidth="1.5" />
+                                          </svg>
+                                        )}
+                                        {adj.icon === 'light' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                            <circle cx="8" cy="7" r="3" />
+                                            <path d="M6.5 10.5h3M7 12.5h2M8 1.5v1.3M3 7H1.5M14.5 7H13M4.2 3.2l1 1M11.8 3.2l-1 1" />
+                                          </svg>
+                                        )}
+                                        {adj.icon === 'balance' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                            <rect x="2" y="2.5" width="12" height="11" />
+                                            <rect x="3" y="3.5" width="10" height="2.5" fill="#ef4444" stroke="none" />
+                                            <rect x="3" y="6.8" width="10" height="2.5" fill="#22c55e" stroke="none" />
+                                            <rect x="3" y="10.1" width="10" height="2.5" fill="#3b82f6" stroke="none" />
+                                          </svg>
+                                        )}
+                                        {adj.icon === 'gamma' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                            <rect x="2" y="2.5" width="12" height="11" />
+                                            <path d="M4.5 5c1.5 0 2.8 3.5 3.5 6 .7-2.5 2-6 3.5-6" />
+                                          </svg>
+                                        )}
+                                        {adj.icon === 'wb' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                            <rect x="2" y="2.5" width="12" height="11" />
+                                            <path d="M2 13.5L14 2.5v11H2z" fill="currentColor" stroke="none" />
+                                          </svg>
+                                        )}
+                                        {adj.icon === 'hsl' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                            <circle cx="8" cy="5.5" r="3" fill="#ef4444" fillOpacity="0.85" />
+                                            <circle cx="5.8" cy="9.5" r="3" fill="#22c55e" fillOpacity="0.85" />
+                                            <circle cx="10.2" cy="9.5" r="3" fill="#3b82f6" fillOpacity="0.85" />
+                                          </svg>
+                                        )}
+                                        {adj.icon === 'bw' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                            <rect x="2" y="2" width="12" height="12" />
+                                            <text x="3.2" y="7.2" fontSize="4.6" fontWeight="bold" fill="currentColor" stroke="none">GR</text>
+                                            <text x="3.5" y="12.4" fontSize="4.6" fontWeight="bold" fill="currentColor" stroke="none">AY</text>
+                                          </svg>
+                                        )}
+                                        {adj.icon === 'vibrance' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                            <rect x="2" y="2.5" width="12" height="11" />
+                                            <path d="M4.5 4.5h7L8 11.5z" />
+                                          </svg>
+                                        )}
+                                        {adj.icon === 'selective' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                            <rect x="2" y="2.5" width="12" height="11" />
+                                            <path d="M5 11l5.5-5.5" strokeWidth="1.6" />
+                                            <circle cx="11" cy="5" r="1.2" fill="#f59e0b" stroke="none" />
+                                          </svg>
+                                        )}
+                                        {adj.icon === 'replace' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                            <rect x="2" y="3" width="10.5" height="10" />
+                                            <path d="M4.5 10.5L9.5 5.5" strokeWidth="1.5" />
+                                            <path d="M11 2.5h3v3" strokeWidth="1.2" />
+                                          </svg>
+                                        )}
+                                        {adj.icon === 'desat' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                            <rect x="2" y="2.5" width="12" height="11" />
+                                            <path d="M3 12.5L13 3.5" />
+                                          </svg>
+                                        )}
+                                        {adj.icon === 'mixer' && (
+                                          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                            <rect x="2" y="2.5" width="12" height="11" />
+                                            <path d="M3.5 5.5h9M3.5 8h9M3.5 10.5h9" />
+                                            <circle cx="6" cy="5.5" r="1" fill="currentColor" />
+                                            <circle cx="10" cy="8" r="1" fill="currentColor" />
+                                            <circle cx="7.5" cy="10.5" r="1" fill="currentColor" />
+                                          </svg>
+                                        )}
+                                      </span>
+                                      <span className="truncate">{adj.label}</span>
+                                    </span>
+                                    {adj.shortcut && (
+                                      <span className="text-[11px] opacity-75 shrink-0">{adj.shortcut}</span>
+                                    )}
+                                  </button>
+                                  {adj.dividerAfter && (
+                                    <div className={`h-px my-1 ${isDark ? 'bg-zinc-600' : 'bg-[#d4d6da]'}`} />
+                                  )}
+                                </React.Fragment>
+                              ))}
+                            </div>
+                          )}
+
+                          {activeEffectsSubmenu === cat.key && cat.key === 'art_strokes' && (
+                            <div
+                              className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                                isDark
+                                  ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                  : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                              }`}
+                            >
+                              {(
+                                [
+                                  { name: 'Charcoal...', icon: 'charcoal', label: <><span className="underline">C</span>harcoal...</> },
+                                  { name: 'Conté Crayon...', icon: 'conte', label: <>C<span className="underline">o</span>nté Crayon...</> },
+                                  { name: 'Crayon...', icon: 'crayon', label: <>C<span className="underline">r</span>ayon...</> },
+                                  { name: 'Cubist...', icon: 'cubist', label: <>C<span className="underline">u</span>bist...</> },
+                                  { name: 'Dabble...', icon: 'dabble', label: <><span className="underline">D</span>abble...</> },
+                                  { name: 'Impressionist...', icon: 'impressionist', label: <><span className="underline">I</span>mpressionist...</> },
+                                  { name: 'Palette Knife...', icon: 'knife', label: <><span className="underline">P</span>alette Knife...</> },
+                                  { name: 'Pastels...', icon: 'pastels', label: <>P<span className="underline">a</span>stels...</> },
+                                  { name: 'Pen & Ink...', icon: 'pen', label: <>P<span className="underline">e</span>n &amp; Ink...</> },
+                                  { name: 'Pointillist...', icon: 'pointillist', label: <>Pointi<span className="underline">l</span>list...</> },
+                                  { name: 'Scraperboard...', icon: 'scraperboard', label: <><span className="underline">S</span>craperboard...</> },
+                                  { name: 'Sketch Pad...', icon: 'sketchpad', label: <>S<span className="underline">k</span>etch Pad...</> },
+                                  { name: 'Watercolor...', icon: 'watercolor', label: <><span className="underline">W</span>atercolor...</> },
+                                  { name: 'Water Marker...', icon: 'marker', label: <>Water <span className="underline">M</span>arker...</> },
+                                  { name: 'Wave Paper...', icon: 'wavepaper', label: <>Wa<span className="underline">v</span>e Paper...</> },
+                                ] as Array<{ name: string; icon: string; label: React.ReactNode }>
+                              ).map((art) => (
+                                <button
+                                  key={art.name}
+                                  onClick={() => {
+                                    onEffectAction?.('filter', {
+                                      category: 'Art Strokes',
+                                      effectName: art.name,
+                                    });
+                                    setActiveMenu(null);
+                                    setActiveEffectsSubmenu(null);
+                                  }}
+                                  className="w-full text-left px-2 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2"
+                                >
+                                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                                    {art.icon === 'charcoal' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <rect x="4" y="2" width="5" height="12" fill="#27272a" />
+                                        <rect x="9" y="2" width="3" height="12" fill="#52525b" />
+                                      </svg>
+                                    )}
+                                    {art.icon === 'conte' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <polygon points="4,4 8,2 12,4 8,6" fill="#fb923c" />
+                                        <rect x="4" y="4" width="4" height="10" fill="#ea580c" />
+                                        <rect x="8" y="4" width="4" height="10" fill="#f97316" />
+                                      </svg>
+                                    )}
+                                    {art.icon === 'crayon' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <polygon points="8,1.5 11.5,7 4.5,7" fill="#ea580c" />
+                                        <rect x="4.5" y="7" width="7" height="7" rx="1" fill="#f97316" />
+                                        <rect x="4.5" y="8.5" width="7" height="1.5" fill="#fff" fillOpacity="0.7" />
+                                      </svg>
+                                    )}
+                                    {art.icon === 'cubist' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <rect x="2" y="2" width="12" height="12" />
+                                        <path d="M2 8l6-6 6 6-6 6z" fill="currentColor" fillOpacity="0.25" />
+                                        <path d="M6 2v12M2 6h12" />
+                                      </svg>
+                                    )}
+                                    {art.icon === 'dabble' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <ellipse cx="8" cy="9.5" rx="6" ry="4" fill="#d4d4d8" stroke="#3f3f46" strokeWidth="1" />
+                                        <circle cx="5.2" cy="9" r="1" fill="#ef4444" />
+                                        <circle cx="7.8" cy="7.5" r="1" fill="#eab308" />
+                                        <circle cx="10.5" cy="9" r="1" fill="#3b82f6" />
+                                        <path d="M9 6.5l4.5-4" stroke="#27272a" strokeWidth="1.4" />
+                                      </svg>
+                                    )}
+                                    {art.icon === 'impressionist' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <circle cx="8" cy="8" r="4" />
+                                        <circle cx="8" cy="3" r="1" />
+                                        <circle cx="8" cy="13" r="1" />
+                                        <circle cx="3" cy="8" r="1" />
+                                        <circle cx="13" cy="8" r="1" />
+                                      </svg>
+                                    )}
+                                    {art.icon === 'knife' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <ellipse cx="8" cy="5.5" rx="2.5" ry="4" />
+                                        <path d="M8 9.5v2M6.5 11.5h3v3h-3z" />
+                                      </svg>
+                                    )}
+                                    {art.icon === 'pastels' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <polygon points="4,4 8,2 12,4 8,6" fill="#4ade80" />
+                                        <rect x="4" y="4" width="4" height="10" fill="#16a34a" />
+                                        <rect x="8" y="4" width="4" height="10" fill="#22c55e" />
+                                      </svg>
+                                    )}
+                                    {art.icon === 'pen' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <path d="M8 2l3 5-1.5 5h-3L5 7z" />
+                                        <path d="M8 2v5" />
+                                        <circle cx="8" cy="7.5" r="0.8" fill="currentColor" />
+                                      </svg>
+                                    )}
+                                    {art.icon === 'pointillist' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <circle cx="8" cy="3.5" r="1.4" fill="#22c55e" />
+                                        <circle cx="4" cy="6.5" r="1.4" fill="#f97316" />
+                                        <circle cx="12" cy="6.5" r="1.4" fill="#0ea5e9" />
+                                        <circle cx="5.2" cy="11.5" r="1.4" fill="#ef4444" />
+                                        <circle cx="10.8" cy="11.5" r="1.4" fill="#27272a" />
+                                      </svg>
+                                    )}
+                                    {art.icon === 'scraperboard' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <path d="M5.5 5a2.5 2.5 0 0 1 5 0v4.5h-5z" />
+                                        <path d="M6.5 9.5v4.5M9.5 9.5v4.5" />
+                                      </svg>
+                                    )}
+                                    {art.icon === 'sketchpad' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <rect x="2.5" y="3" width="11" height="11" />
+                                        <path d="M4.5 1.8v2.4M8 1.8v2.4M11.5 1.8v2.4M9.5 14l4-4" />
+                                      </svg>
+                                    )}
+                                    {art.icon === 'watercolor' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <path d="M8 2C8 2 3.5 7.2 3.5 10.2a4.5 4.5 0 0 0 9 0C12.5 7.2 8 2 8 2z" fill="#0ea5e9" />
+                                      </svg>
+                                    )}
+                                    {art.icon === 'marker' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <path d="M6.5 5L8 2l1.5 3z" />
+                                        <rect x="5" y="5" width="6" height="9" />
+                                        <path d="M5 7.5h6" />
+                                      </svg>
+                                    )}
+                                    {art.icon === 'wavepaper' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <path d="M2 12c2-6 4.5-8.5 8-8.5 2.2 0 3.5 1.2 3.5 2.8 0 1.4-1.2 2.2-2.4 2.2-1.5 0-2 1.2-1 2.2 1 1 3 1.3 4 1.3H2z" fill="#0284c7" />
+                                      </svg>
+                                    )}
+                                  </span>
+                                  <span className="truncate">{art.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {activeEffectsSubmenu === cat.key && cat.key === 'blur' && (
+                            <div
+                              className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                                isDark
+                                  ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                  : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                              }`}
+                            >
+                              {(
+                                [
+                                  { name: 'Tune Blur...', icon: 'tune', label: <><span className="underline">T</span>une Blur...</>, dividerAfter: true },
+                                  { name: 'Directional Smooth...', icon: 'dir', label: <><span className="underline">D</span>irectional Smooth...</> },
+                                  { name: 'Feather...', icon: 'feather', label: <><span className="underline">F</span>eather...</> },
+                                  { name: 'Gaussian Blur...', icon: 'gaussian', label: <><span className="underline">G</span>aussian Blur...</> },
+                                  { name: 'Jaggy Despeckle...', icon: 'jaggy', label: <><span className="underline">J</span>aggy Despeckle...</> },
+                                  { name: 'Low Pass...', icon: 'lowpass', label: <><span className="underline">L</span>ow Pass...</> },
+                                  { name: 'Motion Blur...', icon: 'motion', label: <><span className="underline">M</span>otion Blur...</> },
+                                  { name: 'Radial Blur...', icon: 'radial', label: <><span className="underline">R</span>adial Blur...</> },
+                                  { name: 'Smart Blur...', icon: 'smart', label: <>Sm<span className="underline">a</span>rt Blur...</> },
+                                  { name: 'Smooth...', icon: 'smooth', label: <><span className="underline">S</span>mooth...</> },
+                                  { name: 'Soften...', icon: 'soften', label: <>Sof<span className="underline">t</span>en...</> },
+                                  { name: 'Zoom...', icon: 'zoom', label: <>Z<span className="underline">o</span>om...</> },
+                                ] as Array<{ name: string; icon: string; label: React.ReactNode; dividerAfter?: boolean }>
+                              ).map((bl) => (
+                                <React.Fragment key={bl.name}>
+                                  <button
+                                    onClick={() => {
+                                      onEffectAction?.('filter', {
+                                        category: 'Blur',
+                                        effectName: bl.name,
+                                      });
+                                      setActiveMenu(null);
+                                      setActiveEffectsSubmenu(null);
+                                    }}
+                                    className="w-full text-left px-2 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2"
+                                  >
+                                    <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                                      {bl.icon === 'tune' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                          <rect x="2" y="3" width="12" height="10" rx="1" />
+                                          <path d="M5 10.5c1.5-2 3.5-5 6-5.5l-1 1.5c-1.5 2-3.2 4-5 4z" fill="currentColor" fillOpacity="0.25" />
+                                        </svg>
+                                      )}
+                                      {bl.icon === 'dir' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                          <path d="M3 4h10M4 4l1.5-1.5M12 4l-1.5-1.5" />
+                                          <path d="M4.5 11.5l5-5M3 13h10" />
+                                        </svg>
+                                      )}
+                                      {bl.icon === 'feather' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                          <path d="M8 2c2.5 2 3.5 5 2 8-.8 1.5-2 2.5-2 4 0-1.5-1.2-2.5-2-4-1.5-3-.5-6 2-8z" fill="currentColor" fillOpacity="0.25" />
+                                          <path d="M8 3v11" />
+                                        </svg>
+                                      )}
+                                      {bl.icon === 'gaussian' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                          <rect x="2.5" y="2.5" width="11" height="11" strokeDasharray="1.5 1.2" />
+                                          <rect x="5" y="5" width="6" height="6" fill="currentColor" />
+                                        </svg>
+                                      )}
+                                      {bl.icon === 'jaggy' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                          <path d="M2 5l2.5-2.5L7 5l2.5-2.5L12 5" />
+                                          <path d="M3 9l4 4M7 9l-4 4" />
+                                          <circle cx="11" cy="10" r="0.8" fill="currentColor" />
+                                          <circle cx="13" cy="12" r="0.8" fill="currentColor" />
+                                        </svg>
+                                      )}
+                                      {bl.icon === 'lowpass' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                          <path d="M3 13V6c2 2 3-1 5 1s2-2 4 0v6H3z" fill="currentColor" fillOpacity="0.7" />
+                                          <path d="M13 3v10" />
+                                        </svg>
+                                      )}
+                                      {bl.icon === 'motion' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                          <path d="M2 6h5M2 8h6M2 10h5" />
+                                          <circle cx="10.5" cy="8" r="2.8" fill="currentColor" />
+                                        </svg>
+                                      )}
+                                      {bl.icon === 'radial' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                          <circle cx="8" cy="8" r="3" fill="currentColor" />
+                                          <circle cx="8" cy="8" r="5.5" strokeDasharray="1.5 1.5" />
+                                        </svg>
+                                      )}
+                                      {bl.icon === 'smart' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                          <circle cx="8" cy="8" r="5.5" />
+                                          <path d="M5 6l2 2-2 2M9 6l2 2-2 2" />
+                                        </svg>
+                                      )}
+                                      {bl.icon === 'smooth' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                          <rect x="2" y="3" width="12" height="10" />
+                                          <path d="M4 11c2-4 5-1 8-5" />
+                                        </svg>
+                                      )}
+                                      {bl.icon === 'soften' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                          <path d="M4 3c1.5 2-1.5 4 0 6s-1.5 3 0 4" />
+                                          <path d="M12 3v10M7 8h4" />
+                                        </svg>
+                                      )}
+                                      {bl.icon === 'zoom' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                          <circle cx="8" cy="8" r="5.5" />
+                                          <path d="M8 2.5v3M8 10.5v3M2.5 8h3M10.5 8h3" />
+                                        </svg>
+                                      )}
+                                    </span>
+                                    <span className="truncate">{bl.label}</span>
+                                  </button>
+                                  {bl.dividerAfter && (
+                                    <div className={`h-px my-1 ${isDark ? 'bg-zinc-600' : 'bg-[#d4d6da]'}`} />
+                                  )}
+                                </React.Fragment>
+                              ))}
+                            </div>
+                          )}
+
+                          {activeEffectsSubmenu === cat.key && cat.key === 'camera' && (
+                            <div
+                              className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                                isDark
+                                  ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                  : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                              }`}
+                            >
+                              {(
+                                [
+                                  { name: 'Colorize...', icon: 'colorize', label: <><span className="underline">C</span>olorize...</> },
+                                  { name: 'Diffuse...', icon: 'diffuse', label: <><span className="underline">D</span>iffuse...</> },
+                                  { name: 'Photo Filter...', icon: 'photo', label: <>Pho<span className="underline">t</span>o Filter...</> },
+                                  { name: 'Lens Flare...', icon: 'flare', label: <>Lens <span className="underline">F</span>lare...</> },
+                                  { name: 'Lighting Effects...', icon: 'lighting', label: <><span className="underline">L</span>ighting Effects...</> },
+                                  { name: 'Sepia Toning...', icon: 'sepia', label: <><span className="underline">S</span>epia Toning...</> },
+                                  { name: 'Spot Filter...', icon: 'spot', label: <>S<span className="underline">p</span>ot Filter...</> },
+                                  { name: 'Time Machine...', icon: 'time', label: <><span className="underline">T</span>ime Machine...</> },
+                                ] as Array<{ name: string; icon: string; label: React.ReactNode }>
+                              ).map((cam) => (
+                                <button
+                                  key={cam.name}
+                                  onClick={() => {
+                                    onEffectAction?.('filter', {
+                                      category: 'Camera',
+                                      effectName: cam.name,
+                                    });
+                                    setActiveMenu(null);
+                                    setActiveEffectsSubmenu(null);
+                                  }}
+                                  className="w-full text-left px-2 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2"
+                                >
+                                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                                    {cam.icon === 'colorize' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <rect x="2" y="2" width="5.5" height="5.5" fill="#3f3f46" />
+                                        <circle cx="4.75" cy="4.75" r="1.2" fill="#ffffff" />
+                                        <path d="M9 3.5c1.5 0 2.5 1 2.5 2.5" fill="none" stroke="currentColor" strokeWidth="1.1" />
+                                        <path d="M10.5 5.2l1 1.2 1-1.2" fill="none" stroke="currentColor" strokeWidth="1.1" />
+                                        <rect x="8.5" y="8.5" width="5.5" height="5.5" fill="#0ea5e9" />
+                                        <circle cx="11.25" cy="11.25" r="1.2" fill="#ffffff" />
+                                      </svg>
+                                    )}
+                                    {cam.icon === 'diffuse' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <path d="M2 3h11M11 1.5l2 1.5-2 1.5" />
+                                        <rect x="2" y="5.5" width="5" height="8" fill="currentColor" stroke="none" />
+                                        <circle cx="9" cy="7" r="0.8" fill="currentColor" stroke="none" />
+                                        <circle cx="11.5" cy="8.5" r="0.8" fill="currentColor" stroke="none" />
+                                        <circle cx="8.5" cy="10.5" r="0.8" fill="currentColor" stroke="none" />
+                                        <circle cx="12" cy="12" r="0.8" fill="currentColor" stroke="none" />
+                                        <circle cx="10" cy="12.5" r="0.8" fill="currentColor" stroke="none" />
+                                      </svg>
+                                    )}
+                                    {cam.icon === 'photo' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <rect x="2.5" y="2.5" width="11" height="11" />
+                                        <circle cx="6.5" cy="6.2" r="1.6" />
+                                        <path d="M4 12.2c0-1.8 1.2-2.8 2.5-2.8s2.5 1 2.5 2.8" />
+                                        <path d="M9 3l4.5 4.5M9 6.5l4.5 4.5M9 10l3.5 3.5" strokeWidth="0.9" />
+                                      </svg>
+                                    )}
+                                    {cam.icon === 'flare' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <path d="M2 5.5h2.5l1-1.5h5l1 1.5H14v7.5H2z" />
+                                        <circle cx="8" cy="9" r="2.2" />
+                                        <circle cx="11.8" cy="7.2" r="0.6" fill="currentColor" stroke="none" />
+                                      </svg>
+                                    )}
+                                    {cam.icon === 'lighting' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <path d="M5.5 9.5a3.5 3.5 0 1 1 5 0c-.6.6-.8 1.2-.8 2h-3.4c0-.8-.2-1.4-.8-2z" />
+                                        <path d="M6.5 13h3M7 14.5h2" />
+                                      </svg>
+                                    )}
+                                    {cam.icon === 'sepia' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <rect x="2" y="2" width="5.5" height="5.5" fill="#3f3f46" />
+                                        <circle cx="4.75" cy="4.75" r="1.2" fill="#ffffff" />
+                                        <path d="M9 3.5c1.5 0 2.5 1 2.5 2.5" fill="none" stroke="currentColor" strokeWidth="1.1" />
+                                        <path d="M10.5 5.2l1 1.2 1-1.2" fill="none" stroke="currentColor" strokeWidth="1.1" />
+                                        <rect x="8.5" y="8.5" width="5.5" height="5.5" fill="#f97316" />
+                                        <circle cx="11.25" cy="11.25" r="1.2" fill="#ffffff" />
+                                      </svg>
+                                    )}
+                                    {cam.icon === 'spot' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <path d="M2 5.5h2.5l1-1.5h5l1 1.5H14v7.5H2z" />
+                                        <circle cx="8" cy="9" r="2.2" />
+                                        <circle cx="11.8" cy="7.2" r="0.6" fill="currentColor" stroke="none" />
+                                      </svg>
+                                    )}
+                                    {cam.icon === 'time' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <path d="M3.2 6.2A5.5 5.5 0 1 1 2.8 9.8" />
+                                        <path d="M2 7.5l1.2-1.8 1.5 1.4" />
+                                        <path d="M8.5 5v3.5l2.2 1.2" />
+                                      </svg>
+                                    )}
+                                  </span>
+                                  <span className="truncate">{cam.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {activeEffectsSubmenu === cat.key && cat.key === 'color_transform' && (
+                            <div
+                              className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                                isDark
+                                  ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                  : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                              }`}
+                            >
+                              {(
+                                [
+                                  { name: 'Bit Planes...', icon: 'bitplanes', label: <><span className="underline">B</span>it Planes...</> },
+                                  { name: 'Halftone...', icon: 'halftone', label: <><span className="underline">H</span>alftone...</> },
+                                  { name: 'Psychedelic...', icon: 'psychedelic', label: <><span className="underline">P</span>sychedelic...</> },
+                                  { name: 'Solarize...', icon: 'solarize', label: <><span className="underline">S</span>olarize...</> },
+                                ] as Array<{ name: string; icon: string; label: React.ReactNode }>
+                              ).map((ct) => (
+                                <button
+                                  key={ct.name}
+                                  onClick={() => {
+                                    onEffectAction?.('filter', {
+                                      category: 'Color Transform',
+                                      effectName: ct.name,
+                                    });
+                                    setActiveMenu(null);
+                                    setActiveEffectsSubmenu(null);
+                                  }}
+                                  className="w-full text-left px-2 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2"
+                                >
+                                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                                    {ct.icon === 'bitplanes' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <path d="M2 2h6a6 6 0 0 0 6 6v6H2z" fill="currentColor" opacity="0.85" />
+                                        <path d="M2 9h5v5H2z" fill="#ffffff" />
+                                        <path d="M2 10.5h5M2 12.5h5M3.5 9v5M5.5 9v5" stroke="currentColor" strokeWidth="0.9" />
+                                      </svg>
+                                    )}
+                                    {ct.icon === 'halftone' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="currentColor">
+                                        <circle cx="8" cy="8" r="2.1" />
+                                        <circle cx="8" cy="3.5" r="1.1" />
+                                        <circle cx="8" cy="12.5" r="1.1" />
+                                        <circle cx="3.5" cy="8" r="1.1" />
+                                        <circle cx="12.5" cy="8" r="1.1" />
+                                        <circle cx="4.8" cy="4.8" r="0.9" />
+                                        <circle cx="11.2" cy="4.8" r="0.9" />
+                                        <circle cx="4.8" cy="11.2" r="0.9" />
+                                        <circle cx="11.2" cy="11.2" r="0.9" />
+                                      </svg>
+                                    )}
+                                    {ct.icon === 'psychedelic' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <path d="M2 2h6c0 4-3 5-3 12H2z" fill="currentColor" opacity="0.85" />
+                                        <rect x="8.5" y="2.5" width="5.5" height="6.5" fill="none" stroke="currentColor" strokeWidth="0.9" strokeDasharray="1.2 1.2" />
+                                        <path d="M9 4.5h4M9 6.8h4" stroke="currentColor" strokeWidth="0.9" strokeDasharray="1.2 1.2" />
+                                      </svg>
+                                    )}
+                                    {ct.icon === 'solarize' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <rect x="3" y="2" width="5" height="12" fill="currentColor" opacity="0.88" />
+                                        <path d="M8 5a3 3 0 0 0 0 6z" fill="#ffffff" />
+                                        <path d="M8 5a3 3 0 0 1 0 6z" fill="currentColor" opacity="0.88" />
+                                        <circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" strokeWidth="0.9" />
+                                      </svg>
+                                    )}
+                                  </span>
+                                  <span className="truncate">{ct.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {activeEffectsSubmenu === cat.key && cat.key === 'correction' && (
+                            <div
+                              className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                                isDark
+                                  ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                  : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                              }`}
+                            >
+                              {(
+                                [
+                                  {
+                                    name: 'Dust and Scratch...',
+                                    icon: 'dust',
+                                    label: (
+                                      <>
+                                        Dust and <span className="underline">S</span>cratch...
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: 'Tune Sharpen...',
+                                    icon: 'tunesharpen',
+                                    label: (
+                                      <>
+                                        <span className="underline">T</span>une Sharpen...
+                                      </>
+                                    ),
+                                  },
+                                ] as Array<{ name: string; icon: string; label: React.ReactNode }>
+                              ).map((corr) => (
+                                <button
+                                  key={corr.name}
+                                  onClick={() => {
+                                    onEffectAction?.('filter', {
+                                      category: 'Correction',
+                                      effectName: corr.name,
+                                    });
+                                    setActiveMenu(null);
+                                    setActiveEffectsSubmenu(null);
+                                  }}
+                                  className="w-full text-left px-2 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2"
+                                >
+                                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                                    {corr.icon === 'dust' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <rect x="2" y="2" width="12" height="12" />
+                                        <circle cx="4.2" cy="4.2" r="0.6" fill="currentColor" stroke="none" />
+                                        <circle cx="6" cy="4.8" r="0.6" fill="currentColor" stroke="none" />
+                                        <circle cx="4.5" cy="6.6" r="0.6" fill="currentColor" stroke="none" />
+                                        <circle cx="6.2" cy="8" r="0.6" fill="currentColor" stroke="none" />
+                                        <circle cx="4.8" cy="9.4" r="0.6" fill="currentColor" stroke="none" />
+                                        <path d="M8.5 13c0-4 2.2-6 4.8-6" />
+                                        <path d="M10.8 13c0-2.5 1.2-3.8 2.6-3.8" />
+                                      </svg>
+                                    )}
+                                    {corr.icon === 'tunesharpen' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <rect x="2" y="2" width="12" height="12" />
+                                        <polygon points="4.2,8.8 6.4,4.2 8.6,8.8" />
+                                        <path d="M3.5 11.5h9" />
+                                        <path d="M6 10.2v2.6" strokeWidth="1.4" />
+                                      </svg>
+                                    )}
+                                  </span>
+                                  <span className="truncate">{corr.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {activeEffectsSubmenu === cat.key && cat.key === 'creative' && (
+                            <div
+                              className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                                isDark
+                                  ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                  : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                              }`}
+                            >
+                              {(
+                                [
+                                  { name: 'Art Style...', icon: 'artstyle', label: <>Art Style...</> },
+                                  { name: 'Crystalize...', icon: 'crystalize', label: <>Cr<span className="underline">y</span>stalize...</> },
+                                  { name: 'Fabric...', icon: 'fabric', label: <><span className="underline">F</span>abric...</> },
+                                  { name: 'Frame...', icon: 'frame', label: <>F<span className="underline">r</span>ame...</> },
+                                  { name: 'Glass Block...', icon: 'glassblock', label: <><span className="underline">G</span>lass Block...</> },
+                                  { name: 'Mosaic...', icon: 'mosaic', label: <><span className="underline">M</span>osaic...</> },
+                                  { name: 'Scatter...', icon: 'scatter', label: <><span className="underline">S</span>catter...</> },
+                                  { name: 'Smoked Glass...', icon: 'smokedglass', label: <>Sm<span className="underline">o</span>ked Glass...</> },
+                                  { name: 'Stained Glass...', icon: 'stainedglass', label: <>S<span className="underline">t</span>ained Glass...</> },
+                                  { name: 'Vignette...', icon: 'vignette', label: <><span className="underline">V</span>ignette...</> },
+                                  { name: 'Vortex...', icon: 'vortex', label: <>Vorte<span className="underline">x</span>...</> },
+                                ] as Array<{ name: string; icon: string; label: React.ReactNode }>
+                              ).map((cr) => (
+                                <button
+                                  key={cr.name}
+                                  onClick={() => {
+                                    onEffectAction?.('filter', {
+                                      category: 'Creative',
+                                      effectName: cr.name,
+                                    });
+                                    setActiveMenu(null);
+                                    setActiveEffectsSubmenu(null);
+                                  }}
+                                  className="w-full text-left px-2 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2"
+                                >
+                                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                                    {cr.icon === 'artstyle' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <path d="M3.5 8L12.5 3.5M3.5 8h9M3.5 8l9 4.5" />
+                                        <circle cx="3.2" cy="8" r="1.4" fill="currentColor" stroke="none" />
+                                        <circle cx="12.5" cy="3.5" r="1.4" fill="currentColor" stroke="none" />
+                                        <circle cx="12.5" cy="8" r="1.4" fill="currentColor" stroke="none" />
+                                        <circle cx="12.5" cy="12.5" r="1.4" fill="currentColor" stroke="none" />
+                                      </svg>
+                                    )}
+                                    {cr.icon === 'crystalize' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <polygon points="4,3 12,3 14.5,6 8,14 1.5,6" />
+                                        <path d="M1.5 6h13M4 3l2 3 2 8 2-8 2-3" />
+                                      </svg>
+                                    )}
+                                    {cr.icon === 'fabric' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <path d="M2.5 12.5C4.5 6 7 10 13 3.5" />
+                                        <path d="M3 10C6.5 3 9 11 13.5 5.5" />
+                                      </svg>
+                                    )}
+                                    {cr.icon === 'frame' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <path d="M2.5 3.5l2-.8 2 .7 2-.8 2.5.9 2-.7v2.5l-.7 2 .8 2-.9 2.7-2.2.5-2-.7-2.2.8-2.3-.7-2.2.6V10l.7-2-.7-2z" />
+                                      </svg>
+                                    )}
+                                    {cr.icon === 'glassblock' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <rect x="2" y="2" width="12" height="12" fill="currentColor" opacity="0.88" />
+                                        <circle cx="6.2" cy="6.2" r="4.2" fill="#ffffff" />
+                                      </svg>
+                                    )}
+                                    {cr.icon === 'mosaic' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <rect x="2" y="2" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1" />
+                                        <rect x="3" y="3" width="2.7" height="2.7" fill="#3f3f46" />
+                                        <rect x="6.6" y="3" width="2.7" height="2.7" fill="#0ea5e9" />
+                                        <rect x="10.2" y="3" width="2.7" height="2.7" fill="#ef4444" />
+                                        <rect x="3" y="6.6" width="2.7" height="2.7" fill="#22c55e" />
+                                        <rect x="6.6" y="6.6" width="2.7" height="2.7" fill="#a855f7" />
+                                        <rect x="10.2" y="6.6" width="2.7" height="2.7" fill="#eab308" />
+                                        <rect x="3" y="10.2" width="2.7" height="2.7" fill="#ef4444" />
+                                        <rect x="6.6" y="10.2" width="2.7" height="2.7" fill="#22c55e" />
+                                        <rect x="10.2" y="10.2" width="2.7" height="2.7" fill="#3b82f6" />
+                                      </svg>
+                                    )}
+                                    {cr.icon === 'scatter' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <rect x="2.5" y="6" width="2" height="2" fill="currentColor" />
+                                        <rect x="2.5" y="10.5" width="2" height="2" fill="currentColor" />
+                                        <rect x="6.5" y="4.5" width="2" height="2" fill="none" stroke="currentColor" strokeWidth="0.9" />
+                                        <rect x="8.5" y="8" width="2" height="2" fill="currentColor" />
+                                        <rect x="11.5" y="2.5" width="2" height="2" fill="currentColor" />
+                                        <rect x="11" y="11" width="2" height="2" fill="none" stroke="currentColor" strokeWidth="0.9" />
+                                      </svg>
+                                    )}
+                                    {cr.icon === 'smokedglass' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <rect x="2.5" y="2.5" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.2" />
+                                        <path d="M5 13.5C7 8 9 6 13.5 5v8.5z" fill="currentColor" opacity="0.85" />
+                                      </svg>
+                                    )}
+                                    {cr.icon === 'stainedglass' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <polygon points="2,2 10,2 6.5,6.5 2,5" fill="#0ea5e9" />
+                                        <polygon points="10,2 14,2 14,7.5 6.5,6.5" fill="#27272a" />
+                                        <polygon points="2,5 6.5,6.5 5,11 2,12" fill="#16a34a" />
+                                        <polygon points="6.5,6.5 14,7.5 14,14 8,14 5,11" fill="#ef4444" />
+                                        <polygon points="2,12 5,11 8,14 2,14" fill="#f97316" />
+                                      </svg>
+                                    )}
+                                    {cr.icon === 'vignette' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <rect x="2" y="2" width="12" height="12" fill="currentColor" opacity="0.88" />
+                                        <circle cx="8" cy="8" r="4.2" fill="#ffffff" />
+                                      </svg>
+                                    )}
+                                    {cr.icon === 'vortex' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <circle cx="8" cy="8" r="2.2" fill="currentColor" />
+                                        <path d="M8 2.5c2 0 3 1.5 2.5 3.5M13.5 8c0 2-1.5 3-3.5 2.5M8 13.5c-2 0-3-1.5-2.5-3.5M2.5 8c0-2 1.5-3 3.5-2.5" />
+                                      </svg>
+                                    )}
+                                  </span>
+                                  <span className="truncate">{cr.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {activeEffectsSubmenu === cat.key && cat.key === 'custom' && (
+                            <div
+                              className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                                isDark
+                                  ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                  : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                              }`}
+                            >
+                              {(
+                                [
+                                  {
+                                    name: 'Band Pass...',
+                                    icon: 'bandpass',
+                                    label: (
+                                      <>
+                                        Band <span className="underline">P</span>ass...
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: 'Bump Map...',
+                                    icon: 'bumpmap',
+                                    label: (
+                                      <>
+                                        <span className="underline">B</span>ump Map...
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: 'User Defined...',
+                                    icon: 'userdefined',
+                                    label: (
+                                      <>
+                                        <span className="underline">U</span>ser Defined...
+                                      </>
+                                    ),
+                                  },
+                                ] as Array<{ name: string; icon: string; label: React.ReactNode }>
+                              ).map((cu) => (
+                                <button
+                                  key={cu.name}
+                                  onClick={() => {
+                                    onEffectAction?.('filter', {
+                                      category: 'Custom',
+                                      effectName: cu.name,
+                                    });
+                                    setActiveMenu(null);
+                                    setActiveEffectsSubmenu(null);
+                                  }}
+                                  className="w-full text-left px-2 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2"
+                                >
+                                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                                    {cu.icon === 'bandpass' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <path d="M2.5 2v12M5.5 2v12M8.5 2v12M11.5 2v12" strokeOpacity="0.45" strokeWidth="0.9" />
+                                        <path d="M2.5 2.5v3.5M2.5 10v3.5" strokeWidth="1.4" />
+                                        <circle cx="8" cy="8" r="4.3" />
+                                      </svg>
+                                    )}
+                                    {cu.icon === 'bumpmap' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <path d="M2 3l3 2.5L8 3v3.5L5 9 2 6.5z" fill="currentColor" opacity="0.88" />
+                                        <path d="M8 3l3 2.5L14 3v3.5L11 9 8 6.5z" fill="currentColor" opacity="0.7" />
+                                        <path d="M5 8.5l3 2.5 3-2.5V12l-3 2.5L5 12z" fill="currentColor" opacity="0.88" />
+                                      </svg>
+                                    )}
+                                    {cu.icon === 'userdefined' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1">
+                                        <rect x="2" y="2" width="3" height="3" />
+                                        <rect x="6.5" y="2" width="3" height="3" />
+                                        <path d="M11 2h3v3h-3" />
+                                        <rect x="2" y="6.5" width="3" height="3" />
+                                        <rect x="6.5" y="6.5" width="3" height="3" />
+                                        <path d="M11 6.5h3v3h-3" />
+                                        <path d="M2 11h3v3H2" />
+                                        <path d="M6.5 11h3v3h-3" />
+                                        <path d="M11 11h3v3" />
+                                      </svg>
+                                    )}
+                                  </span>
+                                  <span className="truncate">{cu.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {activeEffectsSubmenu === cat.key && cat.key === 'distort' && (
+                            <div
+                              className={`absolute left-full bottom-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                                isDark
+                                  ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                  : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                              }`}
+                            >
+                              {(
+                                [
+                                  { name: 'Blocks...', icon: 'blocks', label: <><span className="underline">B</span>locks...</> },
+                                  { name: 'Displace...', icon: 'displace', label: <><span className="underline">D</span>isplace...</> },
+                                  { name: 'Mesh Warp...', icon: 'meshwarp', label: <><span className="underline">M</span>esh Warp...</> },
+                                  { name: 'Offset...', icon: 'offset', label: <><span className="underline">O</span>ffset...</> },
+                                  { name: 'Pixelate...', icon: 'pixelate', label: <><span className="underline">P</span>ixelate...</> },
+                                  { name: 'Ripple...', icon: 'ripple', label: <><span className="underline">R</span>ipple...</> },
+                                  { name: 'Shear...', icon: 'shear', label: <><span className="underline">S</span>hear...</> },
+                                  { name: 'Swirl...', icon: 'swirl', label: <>Sw<span className="underline">i</span>rl...</> },
+                                  { name: 'Tile...', icon: 'tile', label: <><span className="underline">T</span>ile...</> },
+                                  { name: 'Wet Paint...', icon: 'wetpaint', label: <><span className="underline">W</span>et Paint...</> },
+                                  { name: 'Whirlpool...', icon: 'whirlpool', label: <>W<span className="underline">h</span>irlpool...</> },
+                                  { name: 'Wind...', icon: 'wind', label: <>Wi<span className="underline">n</span>d...</> },
+                                ] as Array<{ name: string; icon: string; label: React.ReactNode }>
+                              ).map((di) => (
+                                <button
+                                  key={di.name}
+                                  onClick={() => {
+                                    onEffectAction?.('filter', {
+                                      category: 'Distort',
+                                      effectName: di.name,
+                                    });
+                                    setActiveMenu(null);
+                                    setActiveEffectsSubmenu(null);
+                                  }}
+                                  className="w-full text-left px-2 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2"
+                                >
+                                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                                    {di.icon === 'blocks' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="currentColor">
+                                        <rect x="2" y="2" width="4" height="4" transform="rotate(-12 4 4)" />
+                                        <rect x="9" y="2.5" width="4" height="4" transform="rotate(15 11 4.5)" />
+                                        <rect x="5" y="7" width="4" height="4" transform="rotate(20 7 9)" />
+                                        <rect x="10" y="9.5" width="4" height="4" transform="rotate(-15 12 11.5)" />
+                                        <rect x="2" y="10.5" width="3.5" height="3.5" />
+                                      </svg>
+                                    )}
+                                    {di.icon === 'displace' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <path d="M2.5 2.5v11h11v-3h-8v-8z" />
+                                        <rect x="8.5" y="2.5" width="4.5" height="4.5" />
+                                        <path d="M5 4.8h2.5M10.8 10V7.8" />
+                                      </svg>
+                                    )}
+                                    {di.icon === 'meshwarp' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <path d="M2.5 5.5c3.5-1.5 7.5 1.5 11 0M2.5 10.5c3.5-1.5 7.5 1.5 11 0" />
+                                        <path d="M5.5 2.5c1.5 3.5-1.5 7.5 0 11M10.5 2.5c1.5 3.5-1.5 7.5 0 11" />
+                                        <circle cx="5.5" cy="5.5" r="1.1" fill="#fff" />
+                                        <circle cx="10.5" cy="10.5" r="1.1" fill="#fff" />
+                                      </svg>
+                                    )}
+                                    {di.icon === 'offset' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <path d="M4.5 2v10.5H15" />
+                                        <path d="M4.5 5.5h5v5" />
+                                        <path d="M8.3 9.3l1.2 1.4 1.2-1.4" />
+                                      </svg>
+                                    )}
+                                    {di.icon === 'pixelate' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <circle cx="4.8" cy="4.8" r="2.8" fill="currentColor" />
+                                        <path d="M3.5 9.5c0 2 1.2 3 3 3" fill="none" stroke="currentColor" strokeWidth="1.1" />
+                                        <path d="M9.5 7.5h4v4h-4z" fill="currentColor" />
+                                        <rect x="8.5" y="8.5" width="6" height="2" fill="currentColor" />
+                                        <rect x="10.5" y="6.5" width="2" height="6" fill="currentColor" />
+                                      </svg>
+                                    )}
+                                    {di.icon === 'ripple' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="currentColor">
+                                        <path d="M2 2h12v4l-2 3-2-3-2 3-2-3-2 3-2-3z" opacity="0.88" />
+                                        <path d="M2 14h12v-4l-2-3-2 3-2-3-2 3-2-3-2 3z" opacity="0.5" />
+                                      </svg>
+                                    )}
+                                    {di.icon === 'shear' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <polygon points="2.5,2.5 11.5,5 13.5,13.5 4.5,11" />
+                                        <path d="M5 4.5c5 2-1 5 6 7" />
+                                        <circle cx="6.2" cy="5.8" r="1" fill="#fff" />
+                                        <circle cx="9.8" cy="10.2" r="1" fill="#fff" />
+                                      </svg>
+                                    )}
+                                    {di.icon === 'swirl' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <path d="M8 8a1 1 0 0 1 1 1 2 2 0 0 1-2 2 3 3 0 0 1-3-3 4 4 0 0 1 4-4 5 5 0 0 1 5 5 5.5 5.5 0 0 1-5.5 5.5" />
+                                      </svg>
+                                    )}
+                                    {di.icon === 'tile' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1">
+                                        <rect x="2" y="2" width="4.5" height="4.5" />
+                                        <path d="M7.5 3.5c2 0 3.2 1.2 3.2 3.2" />
+                                        <rect x="2.5" y="9" width="11" height="4.5" />
+                                        <path d="M5.2 9v4.5M8 9v4.5M10.8 9v4.5M2.5 11.2h11" />
+                                      </svg>
+                                    )}
+                                    {di.icon === 'wetpaint' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="currentColor">
+                                        <path d="M2 5h1.5v5h1.5V4h1.5v7h1.5V6h1.5v4h1.5V3.5h1.5V14H2z" />
+                                      </svg>
+                                    )}
+                                    {di.icon === 'whirlpool' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <ellipse cx="8" cy="3.8" rx="5.5" ry="1.5" />
+                                        <ellipse cx="8" cy="6.8" rx="4" ry="1.1" />
+                                        <ellipse cx="8" cy="9.6" rx="2.6" ry="0.9" />
+                                        <ellipse cx="8" cy="12.2" rx="1.2" ry="0.6" />
+                                      </svg>
+                                    )}
+                                    {di.icon === 'wind' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <path d="M2 4.8h7.5a1.5 1.5 0 1 0-1.5-1.5" />
+                                        <path d="M2 8h10a1.5 1.5 0 1 1-1.5 1.5" />
+                                        <path d="M2 11.2h5.5a1.5 1.5 0 1 1-1.5 1.5" />
+                                      </svg>
+                                    )}
+                                  </span>
+                                  <span className="truncate">{di.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {activeEffectsSubmenu === cat.key && cat.key === 'noise' && (
+                            <div
+                              className={`absolute left-full bottom-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                                isDark
+                                  ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                  : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                              }`}
+                            >
+                              {(
+                                [
+                                  {
+                                    name: 'Tune Noise...',
+                                    icon: 'tunen',
+                                    label: (
+                                      <>
+                                        <span className="underline">T</span>une Noise...
+                                      </>
+                                    ),
+                                    dividerAfter: true,
+                                  },
+                                  {
+                                    name: 'Add Noise...',
+                                    icon: 'addn',
+                                    label: (
+                                      <>
+                                        <span className="underline">A</span>dd Noise...
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: '3-D Stereo Noise...',
+                                    icon: 'stereo',
+                                    label: (
+                                      <>
+                                        <span className="underline">3</span>-D Stereo Noise...
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: 'Maximum...',
+                                    icon: 'max',
+                                    label: (
+                                      <>
+                                        <span className="underline">M</span>aximum...
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: 'Median...',
+                                    icon: 'med',
+                                    label: (
+                                      <>
+                                        M<span className="underline">e</span>dian...
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: 'Minimum...',
+                                    icon: 'min',
+                                    label: (
+                                      <>
+                                        M<span className="underline">i</span>nimum...
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: 'Remove Moiré...',
+                                    icon: 'remm',
+                                    label: (
+                                      <>
+                                        <span className="underline">R</span>emove Moiré...
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: 'Remove Noise...',
+                                    icon: 'remn',
+                                    label: (
+                                      <>
+                                        Remove <span className="underline">N</span>oise...
+                                      </>
+                                    ),
+                                  },
+                                ] as Array<{ name: string; icon: string; label: React.ReactNode; dividerAfter?: boolean }>
+                              ).map((no) => (
+                                <React.Fragment key={no.name}>
+                                  <button
+                                    onClick={() => {
+                                      onEffectAction?.('filter', {
+                                        category: 'Noise',
+                                        effectName: no.name,
+                                      });
+                                      setActiveMenu(null);
+                                      setActiveEffectsSubmenu(null);
+                                    }}
+                                    className="w-full text-left px-2 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2"
+                                  >
+                                    <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                                      {no.icon === 'tunen' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                          <rect x="2" y="2" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1" strokeDasharray="1.2 1.2" />
+                                          <circle cx="4.5" cy="4.5" r="0.8" fill="currentColor" />
+                                          <circle cx="4.5" cy="8.5" r="0.8" fill="currentColor" />
+                                          <circle cx="4.5" cy="11.5" r="0.8" fill="currentColor" />
+                                          <path d="M9.5 3.5v9M7.8 5.2L9.5 3.5l1.7 1.7M7.8 10.8l1.7 1.7 1.7-1.7" fill="none" stroke="currentColor" strokeWidth="1.2" />
+                                        </svg>
+                                      )}
+                                      {no.icon === 'addn' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                          <circle cx="3.5" cy="4.5" r="0.8" fill="currentColor" />
+                                          <circle cx="6" cy="7" r="0.8" fill="currentColor" />
+                                          <circle cx="4" cy="10" r="0.8" fill="currentColor" />
+                                          <circle cx="7.5" cy="11.5" r="0.8" fill="currentColor" />
+                                          <circle cx="3.5" cy="13" r="0.8" fill="currentColor" />
+                                          <circle cx="11" cy="12" r="0.8" fill="currentColor" />
+                                          <rect x="9" y="2" width="5.5" height="5.5" rx="0.8" fill="#16a34a" />
+                                          <path d="M11.75 3.2v3.1M10.2 4.75h3.1" stroke="#ffffff" strokeWidth="1.2" />
+                                        </svg>
+                                      )}
+                                      {no.icon === 'stereo' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                          <path d="M2 6.5h2.5L8.5 3.5v9L4.5 9.5H2z" />
+                                          <path d="M10.5 5.2c1.2 1.5 1.2 4.1 0 5.6M12.3 3.5c1.9 2.4 1.9 6.6 0 9" />
+                                        </svg>
+                                      )}
+                                      {no.icon === 'max' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.3">
+                                          <path d="M2 4h5M2 8h3.5M2 12h2.5" />
+                                          <path d="M14 4H9m1.5-1.5L9 4l1.5 1.5" strokeWidth="1.1" />
+                                        </svg>
+                                      )}
+                                      {no.icon === 'med' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.3">
+                                          <path d="M2 4h5M2 8h3.5M2 12h2.5" />
+                                          <path d="M14 8H8m1.5-1.5L8 8l1.5 1.5" strokeWidth="1.1" />
+                                        </svg>
+                                      )}
+                                      {no.icon === 'min' && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.3">
+                                          <path d="M2 4h5M2 8h3.5M2 12h2.5" />
+                                          <path d="M14 12H7m1.5-1.5L7 12l1.5 1.5" strokeWidth="1.1" />
+                                        </svg>
+                                      )}
+                                      {(no.icon === 'remm' || no.icon === 'remn') && (
+                                        <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                          <circle cx="3.5" cy="4.5" r="0.8" fill="currentColor" />
+                                          <circle cx="6" cy="7" r="0.8" fill="currentColor" />
+                                          <circle cx="4" cy="10" r="0.8" fill="currentColor" />
+                                          <circle cx="7.5" cy="11.5" r="0.8" fill="currentColor" />
+                                          <circle cx="3.5" cy="13" r="0.8" fill="currentColor" />
+                                          <circle cx="11" cy="12" r="0.8" fill="currentColor" />
+                                          <circle cx="11.75" cy="4.75" r="2.8" fill="#dc2626" />
+                                          <path d="M10.2 4.75h3.1" stroke="#ffffff" strokeWidth="1.3" />
+                                        </svg>
+                                      )}
+                                    </span>
+                                    <span className="truncate">{no.label}</span>
+                                  </button>
+                                  {no.dividerAfter && (
+                                    <div className={`h-px my-1 ${isDark ? 'bg-zinc-600' : 'bg-[#d4d6da]'}`} />
+                                  )}
+                                </React.Fragment>
+                              ))}
+                            </div>
+                          )}
+
+                          {activeEffectsSubmenu === cat.key && cat.key === 'sharpen' && (
+                            <div
+                              className={`absolute left-full bottom-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                                isDark
+                                  ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                  : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                              }`}
+                            >
+                              {(
+                                [
+                                  {
+                                    name: 'Adaptive Unsharp...',
+                                    icon: 'adaptive',
+                                    label: (
+                                      <>
+                                        <span className="underline">A</span>daptive Unsharp...
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: 'Directional Sharpen...',
+                                    icon: 'directional',
+                                    label: (
+                                      <>
+                                        <span className="underline">D</span>irectional Sharpen...
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: 'High Pass...',
+                                    icon: 'highpass',
+                                    label: (
+                                      <>
+                                        <span className="underline">H</span>igh Pass...
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: 'Sharpen...',
+                                    icon: 'sharpen',
+                                    label: (
+                                      <>
+                                        <span className="underline">S</span>harpen...
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: 'Unsharp Mask...',
+                                    icon: 'unsharp',
+                                    label: (
+                                      <>
+                                        <span className="underline">U</span>nsharp Mask...
+                                      </>
+                                    ),
+                                  },
+                                ] as Array<{ name: string; icon: string; label: React.ReactNode }>
+                              ).map((sh) => (
+                                <button
+                                  key={sh.name}
+                                  onClick={() => {
+                                    onEffectAction?.('filter', {
+                                      category: 'Sharpen',
+                                      effectName: sh.name,
+                                    });
+                                    setActiveMenu(null);
+                                    setActiveEffectsSubmenu(null);
+                                  }}
+                                  className="w-full text-left px-2 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2"
+                                >
+                                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                                    {sh.icon === 'adaptive' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <path d="M2.5 11.5C3.5 7 7 8 10 2.5M4.5 13c1-4 4-3 7-8.5" />
+                                        <path d="M12.5 2v5M11.3 3.2L12.5 2l1.2 1.2M11.3 5.8L12.5 7l1.2-1.2" />
+                                        <path d="M8.5 8.5l3.5 3.5" strokeWidth="2.2" />
+                                      </svg>
+                                    )}
+                                    {sh.icon === 'directional' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <path d="M2.5 11.5C3.5 7 7 8 10 2.5M4.5 13c1-4 4-3 7-8.5" />
+                                        <path d="M5.5 13h5M6.7 11.8L5.5 13l1.2 1.2M9.3 11.8L10.5 13l-1.2 1.2" />
+                                        <path d="M8.5 8.5l3.5 3.5" strokeWidth="2.2" />
+                                      </svg>
+                                    )}
+                                    {sh.icon === 'highpass' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <path d="M2 2h8v7.5c-1.5-1.5-3 1.5-4.5 0S3.5 11 2 9.5z" fill="currentColor" opacity="0.88" />
+                                        <path d="M2 12c1.5-1.2 2.5 1 4 0s2.5 1 4 0" fill="none" stroke="currentColor" strokeWidth="0.9" />
+                                        <path d="M12.5 14V2.5M11 4.2L12.5 2.5 14 4.2" fill="none" stroke="currentColor" strokeWidth="1.2" />
+                                      </svg>
+                                    )}
+                                    {sh.icon === 'sharpen' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <path d="M2.5 11.5C3.5 7 7 8 10 2.5M4.5 13c1-4 4-3 7-8.5" />
+                                        <path d="M8.5 8.5l3.5 3.5" strokeWidth="2.2" />
+                                      </svg>
+                                    )}
+                                    {sh.icon === 'unsharp' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <path d="M2 8.5C3 4 6.5 5 9 1.5M3 10.5c1-4 4.2-3 6.8-7.5M5 12.5c1-4 4-3 7-8.5" />
+                                        <path d="M8.5 8.5l3.5 3.5" strokeWidth="2.2" />
+                                      </svg>
+                                    )}
+                                  </span>
+                                  <span className="truncate">{sh.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {activeEffectsSubmenu === cat.key && cat.key === 'texture' && (
+                            <div
+                              className={`absolute left-full bottom-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                                isDark
+                                  ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                  : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                              }`}
+                            >
+                              {(
+                                [
+                                  { name: 'Brick Wall...', icon: 'brick', label: <><span className="underline">B</span>rick Wall...</> },
+                                  { name: 'Bubbles...', icon: 'bubbles', label: <>Bubb<span className="underline">l</span>es...</> },
+                                  { name: 'Canvas...', icon: 'canvas', label: <><span className="underline">C</span>anvas...</> },
+                                  { name: 'Cobblestone...', icon: 'cobble', label: <>C<span className="underline">o</span>bblestone...</> },
+                                  { name: 'Elephant Skin...', icon: 'elephant', label: <><span className="underline">E</span>lephant Skin...</> },
+                                  { name: 'Etching...', icon: 'etching', label: <>E<span className="underline">t</span>ching...</> },
+                                  { name: 'Plastic...', icon: 'plastic', label: <><span className="underline">P</span>lastic...</> },
+                                  { name: 'Plaster Wall...', icon: 'plaster', label: <>Plaster <span className="underline">W</span>all...</> },
+                                  { name: 'Relief Sculpture...', icon: 'relief', label: <><span className="underline">R</span>elief Sculpture...</> },
+                                  { name: 'Screen Door...', icon: 'screendoor', label: <><span className="underline">S</span>creen Door...</> },
+                                  { name: 'Stone...', icon: 'stone', label: <>S<span className="underline">t</span>one...</> },
+                                  { name: 'Underpainting...', icon: 'underpaint', label: <><span className="underline">U</span>nderpainting...</> },
+                                ] as Array<{ name: string; icon: string; label: React.ReactNode }>
+                              ).map((tx) => (
+                                <button
+                                  key={tx.name}
+                                  onClick={() => {
+                                    onEffectAction?.('filter', {
+                                      category: 'Texture',
+                                      effectName: tx.name,
+                                    });
+                                    setActiveMenu(null);
+                                    setActiveEffectsSubmenu(null);
+                                  }}
+                                  className="w-full text-left px-2 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2"
+                                >
+                                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                                    {tx.icon === 'brick' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="currentColor">
+                                        <rect x="2" y="2" width="5.5" height="2.5" />
+                                        <rect x="8.5" y="2" width="5.5" height="2.5" />
+                                        <rect x="2" y="5.5" width="2.5" height="2.5" />
+                                        <rect x="5.5" y="5.5" width="5" height="2.5" />
+                                        <rect x="11.5" y="5.5" width="2.5" height="2.5" />
+                                        <rect x="2" y="9" width="5.5" height="2.5" />
+                                        <rect x="8.5" y="9" width="5.5" height="2.5" />
+                                        <rect x="2" y="12.5" width="2.5" height="1.8" />
+                                        <rect x="5.5" y="12.5" width="5" height="1.8" />
+                                        <rect x="11.5" y="12.5" width="2.5" height="1.8" />
+                                      </svg>
+                                    )}
+                                    {tx.icon === 'bubbles' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <rect x="2" y="2" width="12" height="12" fill="currentColor" opacity="0.88" />
+                                        <circle cx="8" cy="8" r="5" fill="#ffffff" />
+                                        <path d="M5 7c0-2 2-3.5 4-3.5-1.5 1-2 2.5-1.5 4.2.5 1.5 2 2 3.2 1.8C9.8 11.2 7 11 5 7z" fill="currentColor" opacity="0.88" />
+                                      </svg>
+                                    )}
+                                    {tx.icon === 'canvas' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1">
+                                        <path d="M2 4l2-2M2 8l6-6M2 12l10-10M4 14l10-10M8 14l6-6M12 14l2-2" />
+                                        <path d="M4 2l10 10M2 4l10 10M2 8l6 6" opacity="0.5" />
+                                      </svg>
+                                    )}
+                                    {tx.icon === 'cobble' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="currentColor">
+                                        <rect x="2" y="2" width="3.5" height="4" rx="1" />
+                                        <rect x="6.5" y="2" width="3.5" height="3.2" rx="1" />
+                                        <rect x="11" y="2" width="3" height="4.5" rx="1" />
+                                        <rect x="2" y="7" width="4" height="3.5" rx="1" />
+                                        <rect x="7" y="6.2" width="3.2" height="4" rx="1" />
+                                        <rect x="11" y="7.5" width="3" height="3" rx="1" />
+                                        <rect x="2" y="11.5" width="3.5" height="2.5" rx="0.8" />
+                                        <rect x="6.5" y="11" width="4" height="3" rx="0.8" />
+                                        <rect x="11.2" y="11.2" width="2.8" height="2.8" rx="0.8" />
+                                      </svg>
+                                    )}
+                                    {tx.icon === 'elephant' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.1">
+                                        <path d="M8 2.5C7 5.5 8 7.5 13 8M12 12.5C9.5 10 7.5 10 6.5 14M2.5 8C5.5 7 6.5 5 5.5 2.5M3.5 12c2.5-1.5 4.5-1 5.5 1" />
+                                      </svg>
+                                    )}
+                                    {tx.icon === 'etching' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <path d="M2 10l4 4M2 6l8 8M2 2l12 12M6 2l8 8M10 2l4 4" />
+                                      </svg>
+                                    )}
+                                    {tx.icon === 'plastic' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.4">
+                                        <rect x="2.5" y="2.5" width="11" height="11" rx="3.2" />
+                                      </svg>
+                                    )}
+                                    {tx.icon === 'plaster' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <rect x="2" y="2" width="12" height="12" fill="currentColor" opacity="0.88" />
+                                        <path d="M2 8l3-2 1-4 4 3 4-1-3 4 1 6-5-3-5 2z" fill="#ffffff" />
+                                      </svg>
+                                    )}
+                                    {tx.icon === 'relief' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.2">
+                                        <polygon points="8,2 9.8,6 14,6.4 10.8,9.2 11.8,13.5 8,11.2 4.2,13.5 5.2,9.2 2,6.4 6.2,6" />
+                                      </svg>
+                                    )}
+                                    {tx.icon === 'screendoor' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.5">
+                                        <path d="M4 2v12M8 2v12M12 2v12M2 4h12M2 8h12M2 12h12" />
+                                      </svg>
+                                    )}
+                                    {tx.icon === 'stone' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="currentColor">
+                                        <ellipse cx="5" cy="5.5" rx="2.6" ry="3.2" transform="rotate(-15 5 5.5)" />
+                                        <ellipse cx="11.2" cy="5.2" rx="2.2" ry="1.8" transform="rotate(20 11.2 5.2)" />
+                                        <ellipse cx="9.2" cy="11" rx="3.2" ry="2.4" transform="rotate(-10 9.2 11)" />
+                                      </svg>
+                                    )}
+                                    {tx.icon === 'underpaint' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <rect x="2" y="2" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1" strokeDasharray="1.5 1.5" />
+                                        <path d="M2 14V6l3 2 3-5 3 4 3-2v9z" fill="currentColor" opacity="0.8" />
+                                      </svg>
+                                    )}
+                                  </span>
+                                  <span className="truncate">{tx.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {activeEffectsSubmenu === cat.key && cat.key === 'transform_cat' && (
+                            <div
+                              className={`absolute left-full bottom-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
+                                isDark
+                                  ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                                  : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                              }`}
+                            >
+                              {(
+                                [
+                                  {
+                                    name: 'DeInterlace...',
+                                    icon: 'deinterlace',
+                                    label: (
+                                      <>
+                                        <span className="underline">D</span>eInterlace...
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: 'Invert Colors',
+                                    icon: 'invert',
+                                    label: (
+                                      <>
+                                        <span className="underline">I</span>nvert Colors
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: 'Posterize...',
+                                    icon: 'posterize',
+                                    label: (
+                                      <>
+                                        <span className="underline">P</span>osterize...
+                                      </>
+                                    ),
+                                  },
+                                  {
+                                    name: 'Threshold...',
+                                    icon: 'threshold',
+                                    label: (
+                                      <>
+                                        <span className="underline">T</span>hreshold...
+                                      </>
+                                    ),
+                                  },
+                                ] as Array<{ name: string; icon: string; label: React.ReactNode }>
+                              ).map((tr) => (
+                                <button
+                                  key={tr.name}
+                                  onClick={() => {
+                                    onEffectAction?.('filter', {
+                                      category: 'Transform',
+                                      effectName: tr.name,
+                                    });
+                                    setActiveMenu(null);
+                                    setActiveEffectsSubmenu(null);
+                                  }}
+                                  className="w-full text-left px-2 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2"
+                                >
+                                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                                    {tr.icon === 'deinterlace' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <path d="M2 3h5M2 5.5h5M2 8h5M2 10.5h12M2 13h12" stroke="currentColor" strokeWidth="1.2" />
+                                        <path d="M9.5 2.5l4 4M13.5 2.5l-4 4" stroke="#dc2626" strokeWidth="1.4" />
+                                      </svg>
+                                    )}
+                                    {tr.icon === 'invert' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <rect x="2" y="2" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1" />
+                                        <path d="M2 14L14 2v12H2z" fill="currentColor" opacity="0.88" />
+                                        <polygon points="4.5,6.5 8,4.5 8,8.5" fill="currentColor" />
+                                        <polygon points="11.5,9.5 8,7.5 8,11.5" fill="#ffffff" />
+                                      </svg>
+                                    )}
+                                    {tr.icon === 'posterize' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <rect x="2" y="2" width="12" height="12" fill="currentColor" opacity="0.88" />
+                                        <polygon points="3.5,13 8,4 12.5,13" fill="#e4e4e7" />
+                                        <polygon points="5.5,13 8,7.5 10.5,13" fill="#ffffff" />
+                                      </svg>
+                                    )}
+                                    {tr.icon === 'threshold' && (
+                                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5">
+                                        <path d="M2.5 3.5c1.5-.5 2.5 1.2 1.5 2.5-1 .8-1.8-.5-1.5-2.5z" fill="#0ea5e9" />
+                                        <path d="M8.5 3.5h4.5c0 1.2-2 1.5-4.5 1z" fill="#0ea5e9" />
+                                        <path d="M2.5 13c.5-4 3-6.5 5.5-5.5 1.5.5 2.5 2 4 1.5 1-.3 1.5 1.5 1 4h-2c0-1.8-1-2.2-1.8-1.5-.8.8-1.2 1.5-2.2 1.5H2.5z" fill="currentColor" opacity="0.88" />
+                                      </svg>
+                                    )}
+                                  </span>
+                                  <span className="truncate">{tr.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {activeEffectsSubmenu === cat.key && cat.key !== 'adjust' && cat.key !== 'art_strokes' && cat.key !== 'blur' && cat.key !== 'camera' && cat.key !== 'color_transform' && cat.key !== 'correction' && cat.key !== 'creative' && cat.key !== 'custom' && cat.key !== 'distort' && cat.key !== 'noise' && cat.key !== 'sharpen' && cat.key !== 'texture' && cat.key !== 'transform_cat' && (
                             <div
                               className={`absolute left-full ${catIdx >= 8 ? 'bottom-0' : 'top-0'} ml-0.5 w-56 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                                 isDark
@@ -8097,7 +10216,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
             <button
               onClick={() => onZoomSet(1)}
               className="h-6 px-2 bg-white border border-[#abadb3] hover:bg-[#e5f1fb] hover:border-[#0078d7] rounded-xs text-[11px] text-zinc-900 font-medium cursor-pointer shrink-0"
-              title="Zoom to Actual Size (100%)"
+              title="Zoom to Actual Size (100%) (Ctrl+Alt+0)"
             >
               1:1 (100%)
             </button>
@@ -8105,7 +10224,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
             <button
               onClick={() => onZoomMode?.('to_page')}
               className="h-6 px-2.5 bg-[#e5f1fb] border border-[#0078d7] hover:bg-[#cce8ff] rounded-xs text-[11px] text-zinc-900 font-semibold cursor-pointer shrink-0"
-              title="Zoom To Page (Shift+F4)"
+              title="Fit to Page (Ctrl+Shift+E / Shift+F4)"
             >
               To Page
             </button>
@@ -8197,6 +10316,63 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               </>
             ) : null}
 
+            {/* Angle of Rotation + Mirror Horizontally/Vertically (matches Text Property Bar) */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center" title="Angle of Rotation">
+                <RotateCcw className="w-3.5 h-3.5 text-zinc-600 mr-1" />
+                <input
+                  type="text"
+                  disabled={!selectedObject}
+                  value={
+                    numDraft?.field === 'text_angle'
+                      ? numDraft.value
+                      : Number((((properties.angle || 0) % 360) + 360) % 360).toFixed(1)
+                  }
+                  onFocus={() =>
+                    setNumDraft({
+                      field: 'text_angle',
+                      value: Number((((properties.angle || 0) % 360) + 360) % 360).toFixed(1),
+                    })
+                  }
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setNumDraft({ field: 'text_angle', value: raw });
+                    const parsed = parseFloat(raw);
+                    if (!isNaN(parsed)) onUpdateProperties({ angle: parsed });
+                  }}
+                  onBlur={() => setNumDraft(null)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                  }}
+                  className="w-12 h-6 bg-white border border-[#abadb3] px-1 text-right text-xs font-mono text-zinc-900 outline-none focus:border-[#0078d7] disabled:bg-zinc-100 disabled:text-zinc-400"
+                />
+                <span className="text-zinc-600 text-xs ml-0.5">°</span>
+              </div>
+
+              <div className="flex items-center bg-[#f0f1f3] border border-[#abadb3] rounded-xs p-0.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={!selectedObject}
+                  onClick={onFlipH}
+                  title="Mirror Horizontally"
+                  className="p-0.5 hover:bg-[#dbe0e6] rounded-xs disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                >
+                  <IconMirrorHorizontal className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!selectedObject}
+                  onClick={onFlipV}
+                  title="Mirror Vertically"
+                  className="p-0.5 hover:bg-[#dbe0e6] rounded-xs disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                >
+                  <IconMirrorVertical className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="h-6 w-px bg-[#c2c5cb] shrink-0" />
+
             {/* Font Family Dropdown */}
             <div className="flex items-center gap-1 shrink-0">
               <span className="text-zinc-500 font-semibold text-[11px]">Font:</span>
@@ -8259,7 +10435,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     if (val > 0) onUpdateProperties({ fontSize: val });
                   }}
                   className="w-12 px-1 text-center text-xs text-zinc-900 outline-none font-mono"
-                  title="Font Size (pt)"
+                  title="Font Size (pt) — Ctrl+Shift+> to Increase"
                 />
                 <select
                   value={properties.fontSize || 24}
@@ -8275,6 +10451,51 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                 </select>
               </div>
               <span className="text-zinc-500 text-[10px]">pt</span>
+            </div>
+
+            {/* Change Case (AA) quick menu button right next to Font Size */}
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                disabled={!selectedObject}
+                onClick={() => setCaseMenuOpen((o) => !o)}
+                title="Change Case (AA)"
+                className="h-6 px-1.5 flex items-center gap-0.5 rounded-xs border border-[#abadb3] bg-white hover:bg-[#e5f1fb] hover:border-[#0078d7] text-zinc-800 disabled:opacity-40 cursor-pointer disabled:cursor-default"
+              >
+                <IconChangeCase className="w-4 h-4" />
+                <ChevronDown className="w-2.5 h-2.5 text-zinc-500" />
+              </button>
+              {caseMenuOpen && selectedObject && (
+                <div
+                  className="absolute left-0 top-7 z-50 w-36 bg-white border border-[#abadb3] shadow-md py-1 text-xs text-zinc-800"
+                  onMouseLeave={() => setCaseMenuOpen(false)}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleTransformCase('upper')}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[#e5f1fb] flex items-center justify-between"
+                  >
+                    <span>UPPERCASE</span>
+                    <span className="font-mono text-[10px] text-zinc-500">AA</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTransformCase('lower')}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[#e5f1fb] flex items-center justify-between"
+                  >
+                    <span>lowercase</span>
+                    <span className="font-mono text-[10px] text-zinc-500">aa</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTransformCase('title')}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[#e5f1fb] flex items-center justify-between"
+                  >
+                    <span>Title Case</span>
+                    <span className="font-mono text-[10px] text-zinc-500">Aa</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="h-6 w-px bg-[#c2c5cb] shrink-0" />
@@ -8302,7 +10523,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     fontStyle: properties.fontStyle === 'italic' ? 'normal' : 'italic',
                   })
                 }
-                title="Italic"
+                title="Italic (Ctrl+I)"
                 className={`w-6 h-5 flex items-center justify-center rounded-xs transition ${
                   properties.fontStyle === 'italic'
                     ? 'bg-[#00aeef] text-white'
@@ -8313,7 +10534,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               </button>
               <button
                 onClick={() => onUpdateProperties({ underline: !properties.underline })}
-                title="Underline"
+                title="Underline (Ctrl+U)"
                 className={`w-6 h-5 flex items-center justify-center rounded-xs transition ${
                   properties.underline ? 'bg-[#00aeef] text-white' : 'text-zinc-700 hover:bg-zinc-200'
                 }`}
@@ -8322,7 +10543,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               </button>
               <button
                 onClick={() => onUpdateProperties({ linethrough: !properties.linethrough })}
-                title="Strikethrough"
+                title="Strikethrough (Ctrl+Shift+K)"
                 className={`w-6 h-5 flex items-center justify-center rounded-xs transition ${
                   properties.linethrough ? 'bg-[#00aeef] text-white' : 'text-zinc-700 hover:bg-zinc-200'
                 }`}
@@ -8337,7 +10558,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
             <div className="flex items-center border border-[#abadb3] rounded-xs bg-white p-0.5 gap-0.5 shrink-0">
               <button
                 onClick={() => onUpdateProperties({ textAlign: 'left' })}
-                title="Align Left (Ctrl+L)"
+                title="Align Left (L)"
                 className={`w-6 h-5 flex items-center justify-center rounded-xs transition ${
                   properties.textAlign === 'left' || !properties.textAlign ? 'bg-[#00aeef] text-white' : 'text-zinc-700 hover:bg-zinc-200'
                 }`}
@@ -8346,7 +10567,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               </button>
               <button
                 onClick={() => onUpdateProperties({ textAlign: 'center' })}
-                title="Align Center (Ctrl+E)"
+                title="Align Center"
                 className={`w-6 h-5 flex items-center justify-center rounded-xs transition ${
                   properties.textAlign === 'center' ? 'bg-[#00aeef] text-white' : 'text-zinc-700 hover:bg-zinc-200'
                 }`}
@@ -8770,7 +10991,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               <div className="flex items-center gap-0.5 shrink-0">
                 <button
                   onClick={() => onShapeOperation?.('combine')}
-                  title="Combine (Ctrl+L)"
+                  title="Combine (Ctrl+L) — Merges curves into one object or punches holes/cutouts"
                   className="w-6 h-6 flex items-center justify-center rounded-xs border border-transparent hover:bg-[#e5f1fb] hover:border-[#0078d7] text-zinc-800 transition cursor-pointer"
                 >
                   <IconShapeCombine className="w-4 h-4" />

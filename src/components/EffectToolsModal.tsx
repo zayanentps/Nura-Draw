@@ -162,16 +162,106 @@ function applyPixelEffectToCanvas(
   const eff = effectName.toLowerCase();
   const cat = category.toLowerCase();
 
-  // 1. BLUR EFFECTS
+  // 1. BLUR EFFECTS (Tune Blur, Directional Smooth, Feather, Gaussian Blur, Jaggy Despeckle, Low Pass, Motion Blur, Radial Blur, Smart Blur, Smooth, Soften, Zoom)
+  if (eff.includes('feather')) {
+    // Feather soft-edges: progressively fade alpha inward from canvas bounds and existing transparent borders
+    ctx.drawImage(srcCanvas, 0, 0);
+    const fImg = ctx.getImageData(0, 0, w, h);
+    const fd = fImg.data;
+    const rad = Math.max(4, Math.round(6 + norm * Math.min(w, h) * 0.28));
+    // First blur alpha mask via offscreen canvas for smooth contour feathering on cutouts too
+    const maskC = document.createElement('canvas');
+    maskC.width = w;
+    maskC.height = h;
+    const mctx = maskC.getContext('2d')!;
+    mctx.filter = `blur(${(rad * 0.45).toFixed(1)}px)`;
+    mctx.drawImage(srcCanvas, 0, 0);
+    const md = mctx.getImageData(0, 0, w, h).data;
+    for (let y = 0; y < h; y++) {
+      const edgeY = Math.min(y + 1, h - y) / rad;
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        if (fd[idx + 3] === 0) continue;
+        const edgeX = Math.min(x + 1, w - x) / rad;
+        const rectMask = Math.min(1, edgeX) * Math.min(1, edgeY);
+        const softAlpha = Math.min(fd[idx + 3], md[idx + 3]) * rectMask;
+        fd[idx + 3] = clamp255(softAlpha);
+      }
+    }
+    ctx.putImageData(fImg, 0, 0);
+    return out;
+  }
+
+  if (eff.includes('soften') || eff.includes('tune blur')) {
+    // Soften / Tune Blur: blend soft Gaussian glow/blur cleanly with original detail
+    const px = eff.includes('tune blur') ? 1.5 + norm * 10 : 2 + norm * 14;
+    const blurC = document.createElement('canvas');
+    blurC.width = w;
+    blurC.height = h;
+    const bctx = blurC.getContext('2d')!;
+    bctx.filter = `blur(${px.toFixed(1)}px)`;
+    bctx.drawImage(srcCanvas, 0, 0);
+    const bData = bctx.getImageData(0, 0, w, h).data;
+    ctx.drawImage(srcCanvas, 0, 0);
+    const oImg = ctx.getImageData(0, 0, w, h);
+    const od = oImg.data;
+    const blendAmt = eff.includes('soften') ? 0.35 + norm * 0.48 : 0.25 + norm * 0.72;
+    for (let i = 0; i < od.length; i += 4) {
+      if (od[i + 3] === 0) continue;
+      if (eff.includes('soften')) {
+        // Screen-tinted dreamy soften glow
+        const screenR = 255 - ((255 - od[i]) * (255 - bData[i])) / 255;
+        const screenG = 255 - ((255 - od[i + 1]) * (255 - bData[i + 1])) / 255;
+        const screenB = 255 - ((255 - od[i + 2]) * (255 - bData[i + 2])) / 255;
+        od[i] = clamp255(od[i] * (1 - blendAmt) + (bData[i] * 0.65 + screenR * 0.35) * blendAmt);
+        od[i + 1] = clamp255(od[i + 1] * (1 - blendAmt) + (bData[i + 1] * 0.65 + screenG * 0.35) * blendAmt);
+        od[i + 2] = clamp255(od[i + 2] * (1 - blendAmt) + (bData[i + 2] * 0.65 + screenB * 0.35) * blendAmt);
+      } else {
+        // Tune Blur: adaptive edge-weighted blend
+        const diff = (Math.abs(od[i] - bData[i]) + Math.abs(od[i + 1] - bData[i + 1]) + Math.abs(od[i + 2] - bData[i + 2])) / 765;
+        const localW = blendAmt * Math.max(0.25, 1 - diff * 1.6);
+        od[i] = clamp255(od[i] + (bData[i] - od[i]) * localW);
+        od[i + 1] = clamp255(od[i + 1] + (bData[i + 1] - od[i + 1]) * localW);
+        od[i + 2] = clamp255(od[i + 2] + (bData[i + 2] - od[i + 2]) * localW);
+      }
+    }
+    ctx.putImageData(oImg, 0, 0);
+    return out;
+  }
+
+  if (eff.includes('smart blur')) {
+    // Edge-preserving bilateral-like blur (smooths flat tones while keeping crisp edges)
+    const blurC = document.createElement('canvas');
+    blurC.width = w;
+    blurC.height = h;
+    const bctx = blurC.getContext('2d')!;
+    bctx.filter = `blur(${(1.5 + norm * 7).toFixed(1)}px)`;
+    bctx.drawImage(srcCanvas, 0, 0);
+    const bData = bctx.getImageData(0, 0, w, h).data;
+    ctx.drawImage(srcCanvas, 0, 0);
+    const oImg = ctx.getImageData(0, 0, w, h);
+    const od = oImg.data;
+    const threshold = 18 + norm * 55;
+    for (let i = 0; i < od.length; i += 4) {
+      if (od[i + 3] === 0) continue;
+      const d = (Math.abs(od[i] - bData[i]) + Math.abs(od[i + 1] - bData[i + 1]) + Math.abs(od[i + 2] - bData[i + 2])) / 3;
+      const wKeep = Math.max(0, 1 - d / threshold);
+      od[i] = clamp255(od[i] + (bData[i] - od[i]) * wKeep);
+      od[i + 1] = clamp255(od[i + 1] + (bData[i + 1] - od[i + 1]) * wKeep);
+      od[i + 2] = clamp255(od[i + 2] + (bData[i + 2] - od[i + 2]) * wKeep);
+    }
+    ctx.putImageData(oImg, 0, 0);
+    return out;
+  }
+
   if (
     eff.includes('gaussian blur') ||
     eff.includes('low pass') ||
     eff.includes('smooth') ||
-    eff.includes('smart blur') ||
     eff.includes('directional smooth') ||
     eff.includes('underpainting')
   ) {
-    const px = eff.includes('directional smooth') || eff.includes('smart') ? norm * 8 : norm * 14;
+    const px = eff.includes('directional smooth') ? norm * 8 : eff.includes('low pass') ? norm * 12 : norm * 14;
     ctx.filter = `blur(${px.toFixed(1)}px)`;
     ctx.drawImage(srcCanvas, 0, 0);
     if (eff.includes('underpainting')) {
@@ -328,7 +418,36 @@ function applyPixelEffectToCanvas(
     return out;
   }
 
-  if (eff.includes('sepia') || eff.includes('time machine')) {
+  if (eff.includes('time machine')) {
+    // Vintage photographic plate / aged film: warm faded amber-sepia curve + fine grain + subtle edge age
+    const cx = w / 2;
+    const cy = h / 2;
+    const maxR = Math.hypot(cx, cy) || 1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        if (orig[i + 3] === 0) continue;
+        const r = orig[i];
+        const g = orig[i + 1];
+        const b = orig[i + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        // Fade blacks up (film lift) and warm highlights
+        const agedR = Math.min(255, lum * 1.08 + 28 * norm);
+        const agedG = Math.min(255, lum * 0.96 + 18 * norm);
+        const agedB = Math.min(255, lum * 0.74 + 10 * norm);
+        const grain = (Math.sin(x * 12.9898 + y * 78.233) * 43758.5453 % 1 - 0.5) * 28 * norm;
+        const dist = Math.hypot(x - cx, y - cy) / maxR;
+        const edgeFade = 1 - Math.pow(dist, 2.2) * (0.42 * norm);
+        data[i] = clamp255((r + (agedR - r) * norm) * edgeFade + grain);
+        data[i + 1] = clamp255((g + (agedG - g) * norm) * edgeFade + grain);
+        data[i + 2] = clamp255((b + (agedB - b) * norm) * edgeFade + grain);
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return out;
+  }
+
+  if (eff.includes('sepia')) {
     for (let i = 0; i < data.length; i += 4) {
       const r = orig[i];
       const g = orig[i + 1];
@@ -371,7 +490,21 @@ function applyPixelEffectToCanvas(
     return out;
   }
 
-  if (eff.includes('posterize') || eff.includes('bit planes') || eff.includes('watercolor') || eff.includes('cubist') || eff.includes('crafts') || eff.includes('kids play')) {
+  if (eff.includes('bit planes')) {
+    const shift = Math.max(1, Math.min(7, Math.round(2 + norm * 5)));
+    const mask = (0xff << shift) & 0xff;
+    const scale = 255 / Math.max(1, mask);
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] === 0) continue;
+      data[i] = clamp255((orig[i] & mask) * scale);
+      data[i + 1] = clamp255((orig[i + 1] & mask) * scale);
+      data[i + 2] = clamp255((orig[i + 2] & mask) * scale);
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return out;
+  }
+
+  if (eff.includes('posterize') || eff.includes('crafts') || eff.includes('kids play')) {
     const levels = Math.max(2, Math.round(10 - norm * 7.5));
     const step = 255 / (levels - 1);
     for (let i = 0; i < data.length; i += 4) {
@@ -402,8 +535,70 @@ function applyPixelEffectToCanvas(
     return out;
   }
 
-  // 5. NOISE & CORRECTION FILTERS (Note: check 'remove noise' / 'median' BEFORE 'add noise'!)
-  if (eff.includes('remove noise') || eff.includes('remove moire') || eff.includes('median') || eff.includes('dust & scratch') || eff.includes('jaggy despeckle')) {
+  if (eff.includes('threshold')) {
+    const thresh = Math.round(25 + norm * 205);
+    for (let i = 0; i < data.length; i += 4) {
+      if (orig[i + 3] === 0) continue;
+      const lum = 0.299 * orig[i] + 0.587 * orig[i + 1] + 0.114 * orig[i + 2];
+      const v = lum >= thresh ? 255 : 0;
+      data[i] = v;
+      data[i + 1] = v;
+      data[i + 2] = v;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return out;
+  }
+
+  // 5. NOISE & CORRECTION FILTERS (Note: check 'remove noise' / 'tune noise' / '3-d stereo noise' / 'median' BEFORE 'add noise'!)
+  if (eff.includes('tune noise')) {
+    const tmp = new Uint8ClampedArray(orig);
+    applyRankFilter3x3(orig, tmp, w, h, 'median', 0.45 + norm * 0.55);
+    const edgeThresh = 18 + (1 - norm) * 42;
+    for (let i = 0; i < data.length; i += 4) {
+      if (orig[i + 3] === 0) continue;
+      const diff = (Math.abs(orig[i] - tmp[i]) + Math.abs(orig[i + 1] - tmp[i + 1]) + Math.abs(orig[i + 2] - tmp[i + 2])) / 3;
+      const blend = diff > edgeThresh ? norm * 0.25 : 0.45 + norm * 0.55;
+      data[i] = clamp255(orig[i] + (tmp[i] - orig[i]) * blend);
+      data[i + 1] = clamp255(orig[i + 1] + (tmp[i + 1] - orig[i + 1]) * blend);
+      data[i + 2] = clamp255(orig[i + 2] + (tmp[i + 2] - orig[i + 2]) * blend);
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return out;
+  }
+  if (eff.includes('3-d stereo noise')) {
+    const stripW = Math.max(18, Math.round(w / 6));
+    const maxShift = Math.max(3, Math.round(4 + norm * 10));
+    const grain = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        if (x < stripW) {
+          grain[y * w + x] = (Math.random() - 0.5) * (65 + norm * 140);
+        } else {
+          const lum = (0.299 * orig[idx] + 0.587 * orig[idx + 1] + 0.114 * orig[idx + 2]) / 255;
+          const shift = Math.round(lum * maxShift);
+          const sx = Math.max(0, x - stripW + shift);
+          grain[y * w + x] = grain[y * w + sx];
+        }
+        if (orig[idx + 3] === 0) continue;
+        const n = grain[y * w + x];
+        data[idx] = clamp255(orig[idx] + n);
+        data[idx + 1] = clamp255(orig[idx + 1] + n);
+        data[idx + 2] = clamp255(orig[idx + 2] + n);
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return out;
+  }
+  if (
+    eff.includes('remove noise') ||
+    eff.includes('remove moire') ||
+    eff.includes('remove moiré') ||
+    eff.includes('median') ||
+    eff.includes('dust & scratch') ||
+    eff.includes('dust and scratch') ||
+    eff.includes('jaggy despeckle')
+  ) {
     applyRankFilter3x3(orig, data, w, h, 'median', 0.35 + norm * 0.65);
     ctx.putImageData(imgData, 0, 0);
     return out;
@@ -431,29 +626,52 @@ function applyPixelEffectToCanvas(
     return out;
   }
 
-  // 6. ART STROKES (Charcoal, Conte Crayon, Crayon, Pastels, Pen & Ink, Scraperboard, Sketch Pad, Impressionist, Palette Knife)
-  if (eff.includes('pen & ink') || eff.includes('scraperboard') || eff.includes('sketch pad') || eff.includes('charcoal') || eff.includes('conte') || eff.includes('crayon') || eff.includes('pastels')) {
+  // 6. ART STROKES (Charcoal, Conté Crayon, Crayon, Cubist, Dabble, Impressionist, Palette Knife, Pastels, Pen & Ink, Pointillist, Scraperboard, Sketch Pad, Watercolor, Water Marker, Wave Paper)
+  if (
+    eff.includes('pen & ink') ||
+    eff.includes('scraperboard') ||
+    eff.includes('sketch pad') ||
+    eff.includes('charcoal') ||
+    eff.includes('conte') ||
+    eff.includes('conté') ||
+    eff.includes('crayon') ||
+    eff.includes('pastels')
+  ) {
     const isDarkMode = eff.includes('scraperboard');
-    const isColorSketch = eff.includes('crayon') || eff.includes('pastels');
+    const isColorSketch = (eff.includes('crayon') && !eff.includes('cont')) || eff.includes('pastels');
+    const isConteWarm = eff.includes('conte') || eff.includes('conté');
     const thresh = 90 + norm * 90;
     for (let y = 1; y < h - 1; y++) {
       for (let x = 1; x < w - 1; x++) {
         const di = (y * w + x) * 4;
         if (orig[di + 3] === 0) continue;
         const lum = 0.299 * orig[di] + 0.587 * orig[di + 1] + 0.114 * orig[di + 2];
-        const rx = ((y * w + (x + 1)) * 4);
-        const dy = (((y + 1) * w + x) * 4);
+        const rx = (y * w + (x + 1)) * 4;
+        const dy = ((y + 1) * w + x) * 4;
         const lumR = 0.299 * orig[rx] + 0.587 * orig[rx + 1] + 0.114 * orig[rx + 2];
         const lumD = 0.299 * orig[dy] + 0.587 * orig[dy + 1] + 0.114 * orig[dy + 2];
         const edge = Math.abs(lum - lumR) + Math.abs(lum - lumD);
-        const hatch = ((x + y) % 5 === 0 && lum < thresh) ? 1 : 0;
-        const grain = (Math.random() - 0.5) * 32;
+        const hatch = (x + y) % 5 === 0 && lum < thresh ? 1 : 0;
+        const grain = (Math.sin(x * 1.7 + y * 2.3) * 0.5 + (Math.random() - 0.5)) * 28;
 
         if (isColorSketch) {
           const edgeDark = edge > 24 ? 0.55 : 1;
           data[di] = clamp255(orig[di] * edgeDark + grain);
           data[di + 1] = clamp255(orig[di + 1] * edgeDark + grain);
           data[di + 2] = clamp255(orig[di + 2] * edgeDark + grain);
+        } else if (isConteWarm) {
+          // Warm terracotta/sepia-brown & cream Conté chalk strokes
+          const darkInk = edge > 20 || hatch;
+          if (darkInk) {
+            data[di] = 115;
+            data[di + 1] = 48;
+            data[di + 2] = 28;
+          } else {
+            const t = Math.min(1, (lum + 35 + grain * 0.6) / 255);
+            data[di] = clamp255(155 + t * 95);
+            data[di + 1] = clamp255(82 + t * 145);
+            data[di + 2] = clamp255(52 + t * 155);
+          }
         } else if (isDarkMode) {
           const ink = edge > 20 || lum > 255 - thresh * 0.6 ? 245 : 18;
           data[di] = ink;
@@ -465,6 +683,125 @@ function applyPixelEffectToCanvas(
           data[di + 1] = clamp255(strokeVal);
           data[di + 2] = clamp255(strokeVal);
         }
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return out;
+  }
+
+  if (eff.includes('cubist')) {
+    const cell = Math.max(8, Math.round(8 + norm * 22));
+    ctx.clearRect(0, 0, w, h);
+    for (let y = 0; y < h; y += Math.floor(cell * 0.8)) {
+      for (let x = 0; x < w; x += Math.floor(cell * 0.8)) {
+        const sx = Math.min(w - 1, Math.max(0, x + Math.floor(cell * 0.4)));
+        const sy = Math.min(h - 1, Math.max(0, y + Math.floor(cell * 0.4)));
+        const si = (sy * w + sx) * 4;
+        if (orig[si + 3] < 20) continue;
+        const rot = (((x * 13 + y * 7) % 11) - 5) * 0.11;
+        const shade = 0.86 + (((x + y) % 5) / 5) * 0.28;
+        ctx.save();
+        ctx.translate(x + cell * 0.4, y + cell * 0.4);
+        ctx.rotate(rot);
+        ctx.fillStyle = `rgba(${clamp255(orig[si] * shade)},${clamp255(orig[si + 1] * shade)},${clamp255(orig[si + 2] * shade)},${(orig[si + 3] / 255).toFixed(2)})`;
+        ctx.strokeStyle = 'rgba(24,24,27,0.22)';
+        ctx.lineWidth = 0.8;
+        ctx.fillRect(-cell * 0.55, -cell * 0.45, cell * 1.1, cell * 0.9);
+        ctx.strokeRect(-cell * 0.55, -cell * 0.45, cell * 1.1, cell * 0.9);
+        ctx.restore();
+      }
+    }
+    return out;
+  }
+
+  if (eff.includes('dabble')) {
+    const rad = Math.max(3, Math.round(3 + norm * 10));
+    const step = Math.max(2, Math.floor(rad * 0.85));
+    ctx.clearRect(0, 0, w, h);
+    for (let y = 0; y < h; y += step) {
+      for (let x = 0; x < w; x += step) {
+        const jx = Math.min(w - 1, Math.max(0, x + ((x * 7 + y * 3) % 5) - 2));
+        const jy = Math.min(h - 1, Math.max(0, y + ((x * 5 + y * 11) % 5) - 2));
+        const si = (jy * w + jx) * 4;
+        if (orig[si + 3] < 20) continue;
+        ctx.fillStyle = `rgba(${orig[si]},${orig[si + 1]},${orig[si + 2]},0.84)`;
+        ctx.beginPath();
+        ctx.ellipse(jx, jy, rad * 0.95, rad * 0.65, ((x + y) % 6) * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    return out;
+  }
+
+  if (eff.includes('watercolor')) {
+    // Soft washed paint + crisp dark pigment pooling on edges + subtle cold-press grain
+    const blurCanvas = document.createElement('canvas');
+    blurCanvas.width = w;
+    blurCanvas.height = h;
+    const bctx = blurCanvas.getContext('2d')!;
+    bctx.filter = `blur(${(1.5 + norm * 3.5).toFixed(1)}px) saturate(${(1.1 + norm * 0.35).toFixed(2)})`;
+    bctx.drawImage(srcCanvas, 0, 0);
+    const bData = bctx.getImageData(0, 0, w, h).data;
+    const levels = Math.max(6, Math.round(14 - norm * 6));
+    const step = 255 / (levels - 1);
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const di = (y * w + x) * 4;
+        if (orig[di + 3] === 0) continue;
+        const lC = 0.299 * bData[di] + 0.587 * bData[di + 1] + 0.114 * bData[di + 2];
+        const lR = 0.299 * bData[di + 4] + 0.587 * bData[di + 5] + 0.114 * bData[di + 6];
+        const lD = 0.299 * bData[di + w * 4] + 0.587 * bData[di + w * 4 + 1] + 0.114 * bData[di + w * 4 + 2];
+        const edgePool = Math.min(0.42, (Math.abs(lC - lR) + Math.abs(lC - lD)) * 0.012 * norm);
+        const paper = Math.sin(x * 0.55) * Math.cos(y * 0.55) * 9 * norm;
+        for (let c = 0; c < 3; c++) {
+          const washed = Math.round(bData[di + c] / step) * step;
+          const blended = orig[di + c] * 0.22 + washed * 0.78;
+          data[di + c] = clamp255(blended * (1 - edgePool) + paper);
+        }
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return out;
+  }
+
+  if (eff.includes('water marker')) {
+    const strokeW = Math.max(4, Math.round(4 + norm * 10));
+    ctx.clearRect(0, 0, w, h);
+    const step = Math.max(3, Math.floor(strokeW * 0.72));
+    for (let y = 0; y < h; y += step) {
+      for (let x = 0; x < w; x += step) {
+        const si = (y * w + x) * 4;
+        if (orig[si + 3] < 20) continue;
+        // Vivid translucent felt-tip chisel stroke at 35deg
+        const avg = (orig[si] + orig[si + 1] + orig[si + 2]) / 3;
+        const vr = clamp255(avg + (orig[si] - avg) * 1.28);
+        const vg = clamp255(avg + (orig[si + 1] - avg) * 1.28);
+        const vb = clamp255(avg + (orig[si + 2] - avg) * 1.28);
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(-0.6);
+        ctx.fillStyle = `rgba(${vr},${vg},${vb},0.72)`;
+        ctx.fillRect(-strokeW * 0.9, -strokeW * 0.25, strokeW * 1.8, strokeW * 0.5);
+        ctx.restore();
+      }
+    }
+    return out;
+  }
+
+  if (eff.includes('wave paper')) {
+    const freq = 0.14 + norm * 0.18;
+    const amp = 14 + norm * 38;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const di = (y * w + x) * 4;
+        if (orig[di + 3] === 0) continue;
+        const wave = Math.sin(x * freq + Math.sin(y * freq * 0.65) * 2.2) * Math.cos(y * freq * 0.45);
+        const sx = Math.min(w - 1, Math.max(0, Math.round(x + wave * norm * 5)));
+        const si = (y * w + sx) * 4;
+        const relief = wave * amp;
+        data[di] = clamp255(orig[si] + relief);
+        data[di + 1] = clamp255(orig[si + 1] + relief);
+        data[di + 2] = clamp255(orig[si + 2] + relief);
       }
     }
     ctx.putImageData(imgData, 0, 0);
@@ -489,12 +826,70 @@ function applyPixelEffectToCanvas(
     return out;
   }
 
-  // 7. PIXELATE / MOSAIC / CRYSTALIZE / STAINED GLASS / GLASS BLOCK / BLOCKS
+  if (eff.includes('art style')) {
+    // Stylized artistic paint: smoothed vibrant color regions + crisp dark ink contours
+    const blurC = document.createElement('canvas');
+    blurC.width = w;
+    blurC.height = h;
+    const bctx = blurC.getContext('2d')!;
+    bctx.filter = `blur(${(1.2 + norm * 3.2).toFixed(1)}px) saturate(${(1.2 + norm * 0.6).toFixed(2)})`;
+    bctx.drawImage(srcCanvas, 0, 0);
+    const bData = bctx.getImageData(0, 0, w, h).data;
+    const levels = Math.max(5, Math.round(12 - norm * 6));
+    const step = 255 / (levels - 1);
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const di = (y * w + x) * 4;
+        if (orig[di + 3] === 0) continue;
+        const lC = 0.299 * bData[di] + 0.587 * bData[di + 1] + 0.114 * bData[di + 2];
+        const lR = 0.299 * bData[di + 4] + 0.587 * bData[di + 5] + 0.114 * bData[di + 6];
+        const lD = 0.299 * bData[di + w * 4] + 0.587 * bData[di + w * 4 + 1] + 0.114 * bData[di + w * 4 + 2];
+        const edge = Math.abs(lC - lR) + Math.abs(lC - lD);
+        if (edge > 26 - norm * 10) {
+          data[di] = clamp255(bData[di] * 0.28);
+          data[di + 1] = clamp255(bData[di + 1] * 0.28);
+          data[di + 2] = clamp255(bData[di + 2] * 0.32);
+        } else {
+          data[di] = clamp255(Math.round(bData[di] / step) * step);
+          data[di + 1] = clamp255(Math.round(bData[di + 1] / step) * step);
+          data[di + 2] = clamp255(Math.round(bData[di + 2] / step) * step);
+        }
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return out;
+  }
+
+  if (eff.includes('glass block')) {
+    const block = Math.max(8, Math.round(10 + norm * 24));
+    for (let y = 0; y < h; y++) {
+      const by = y % block;
+      const ny = (by / block) * 2 - 1;
+      for (let x = 0; x < w; x++) {
+        const bx = x % block;
+        const nx = (bx / block) * 2 - 1;
+        const di = (y * w + x) * 4;
+        if (orig[di + 3] === 0) continue;
+        const sx = Math.min(w - 1, Math.max(0, Math.round(x - Math.sin(nx * Math.PI) * block * 0.28)));
+        const sy = Math.min(h - 1, Math.max(0, Math.round(y - Math.sin(ny * Math.PI) * block * 0.28)));
+        const si = (sy * w + sx) * 4;
+        const isTopLeftBevel = bx < 2 || by < 2;
+        const isBottomRightBevel = bx >= block - 2 || by >= block - 2;
+        const bevel = isTopLeftBevel ? 32 : isBottomRightBevel ? -36 : 0;
+        data[di] = clamp255(orig[si] + bevel);
+        data[di + 1] = clamp255(orig[si + 1] + bevel);
+        data[di + 2] = clamp255(orig[si + 2] + bevel);
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return out;
+  }
+
+  // 7. PIXELATE / MOSAIC / CRYSTALIZE / STAINED GLASS / BLOCKS
   if (
     eff.includes('pixelate') ||
     eff.includes('mosaic') ||
     eff.includes('blocks') ||
-    eff.includes('glass block') ||
     eff.includes('stained glass') ||
     eff.includes('crystalize')
   ) {
@@ -551,7 +946,77 @@ function applyPixelEffectToCanvas(
     return out;
   }
 
-  // 9. EMBOSS / BUMP MAP / RELIEF / CONTOUR / EDGE / SHARPEN / HIGH PASS / USER DEFINED
+  if (eff.includes('band pass')) {
+    // Difference-of-Gaussians (DoG) frequency bandpass isolating mid-frequency detail
+    const rLow = 0.8 + norm * 2.2;
+    const rHigh = 2.8 + norm * 10;
+    const c1 = document.createElement('canvas');
+    c1.width = w;
+    c1.height = h;
+    const x1 = c1.getContext('2d')!;
+    x1.filter = `blur(${rLow.toFixed(1)}px)`;
+    x1.drawImage(srcCanvas, 0, 0);
+    const d1 = x1.getImageData(0, 0, w, h).data;
+
+    const c2 = document.createElement('canvas');
+    c2.width = w;
+    c2.height = h;
+    const x2 = c2.getContext('2d')!;
+    x2.filter = `blur(${rHigh.toFixed(1)}px)`;
+    x2.drawImage(srcCanvas, 0, 0);
+    const d2 = x2.getImageData(0, 0, w, h).data;
+
+    const gain = 1.6 + norm * 2.4;
+    for (let i = 0; i < data.length; i += 4) {
+      if (orig[i + 3] === 0) continue;
+      data[i] = clamp255(128 + (d1[i] - d2[i]) * gain);
+      data[i + 1] = clamp255(128 + (d1[i + 1] - d2[i + 1]) * gain);
+      data[i + 2] = clamp255(128 + (d1[i + 2] - d2[i + 2]) * gain);
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return out;
+  }
+
+  if (eff.includes('high pass')) {
+    const blurC = document.createElement('canvas');
+    blurC.width = w;
+    blurC.height = h;
+    const bctx = blurC.getContext('2d')!;
+    bctx.filter = `blur(${(1.2 + norm * 9.5).toFixed(1)}px)`;
+    bctx.drawImage(srcCanvas, 0, 0);
+    const bData = bctx.getImageData(0, 0, w, h).data;
+    for (let i = 0; i < data.length; i += 4) {
+      if (orig[i + 3] === 0) continue;
+      data[i] = clamp255(128 + (orig[i] - bData[i]));
+      data[i + 1] = clamp255(128 + (orig[i + 1] - bData[i + 1]));
+      data[i + 2] = clamp255(128 + (orig[i + 2] - bData[i + 2]));
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return out;
+  }
+
+  if (eff.includes('unsharp') || eff.includes('adaptive unsharp')) {
+    const blurC = document.createElement('canvas');
+    blurC.width = w;
+    blurC.height = h;
+    const bctx = blurC.getContext('2d')!;
+    bctx.filter = `blur(${(1.2 + norm * 3.5).toFixed(1)}px)`;
+    bctx.drawImage(srcCanvas, 0, 0);
+    const bData = bctx.getImageData(0, 0, w, h).data;
+    const amt = 0.7 + norm * 2.5;
+    const thresh = eff.includes('adaptive') ? 10 : 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (orig[i + 3] === 0) continue;
+      for (let c = 0; c < 3; c++) {
+        const diff = orig[i + c] - bData[i + c];
+        data[i + c] = Math.abs(diff) > thresh ? clamp255(orig[i + c] + diff * amt) : orig[i + c];
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return out;
+  }
+
+  // 9. EMBOSS / BUMP MAP / RELIEF / CONTOUR / EDGE / SHARPEN / USER DEFINED
   if (
     eff.includes('emboss') ||
     eff.includes('bump map') ||
@@ -560,20 +1025,20 @@ function applyPixelEffectToCanvas(
     eff.includes('find edges') ||
     eff.includes('trace contour') ||
     eff.includes('sharpen') ||
-    eff.includes('unsharp') ||
-    eff.includes('high pass') ||
     eff.includes('user defined')
   ) {
     const isEdge = eff.includes('edge') || eff.includes('trace contour');
     const isEmboss = eff.includes('emboss') || eff.includes('relief') || eff.includes('bump map');
-    const isHighPass = eff.includes('high pass');
+    const isDirSharpen = eff.includes('directional sharpen');
     const strength = 0.5 + norm * 2.2;
     const kernel = isEmboss
       ? [-2 * strength, -1 * strength, 0, -1 * strength, 1, 1 * strength, 0, 1 * strength, 2 * strength]
-      : isEdge || isHighPass
+      : isEdge
       ? [-1, -1, -1, -1, 8, -1, -1, -1, -1]
+      : isDirSharpen
+      ? [0, 0, 0, -strength, 1 + 2 * strength, -strength, 0, 0, 0]
       : [0, -strength, 0, -strength, 1 + 4 * strength, -strength, 0, -strength, 0];
-    const bias = isEmboss || isHighPass ? 128 : 0;
+    const bias = isEmboss ? 128 : 0;
     applyConvolution3x3(orig, data, w, h, kernel, bias, true);
     if (eff.includes('trace contour')) {
       for (let i = 0; i < data.length; i += 4) {
@@ -717,6 +1182,55 @@ function applyPixelEffectToCanvas(
     return out;
   }
 
+  if (eff.includes('mesh warp')) {
+    ctx.clearRect(0, 0, w, h);
+    const outImg = ctx.createImageData(w, h);
+    const od = outImg.data;
+    const amp = 0.08 + norm * 0.24;
+    for (let y = 0; y < h; y++) {
+      const ny = (y / Math.max(1, h - 1)) * 2 - 1;
+      for (let x = 0; x < w; x++) {
+        const nx = (x / Math.max(1, w - 1)) * 2 - 1;
+        const dx = Math.sin(ny * Math.PI * 1.5) * Math.cos(nx * Math.PI * 0.5) * amp * w;
+        const dy = Math.sin(nx * Math.PI * 1.5) * Math.cos(ny * Math.PI * 0.5) * amp * h;
+        const sx = Math.round(x - dx);
+        const sy = Math.round(y - dy);
+        if (sx >= 0 && sx < w && sy >= 0 && sy < h) {
+          const si = (sy * w + sx) * 4;
+          const di = (y * w + x) * 4;
+          od[di] = orig[si];
+          od[di + 1] = orig[si + 1];
+          od[di + 2] = orig[si + 2];
+          od[di + 3] = orig[si + 3];
+        }
+      }
+    }
+    ctx.putImageData(outImg, 0, 0);
+    return out;
+  }
+
+  if (eff.includes('shear')) {
+    ctx.clearRect(0, 0, w, h);
+    const outImg = ctx.createImageData(w, h);
+    const od = outImg.data;
+    const shiftMax = (0.12 + norm * 0.36) * w;
+    for (let y = 0; y < h; y++) {
+      const ny = (y / Math.max(1, h - 1)) * 2 - 1;
+      const sxShift = Math.sin(ny * Math.PI) * shiftMax + ny * shiftMax * 0.35;
+      for (let x = 0; x < w; x++) {
+        const sx = (Math.round(x - sxShift) % w + w) % w;
+        const si = (y * w + sx) * 4;
+        const di = (y * w + x) * 4;
+        od[di] = orig[si];
+        od[di + 1] = orig[si + 1];
+        od[di + 2] = orig[si + 2];
+        od[di + 3] = orig[si + 3];
+      }
+    }
+    ctx.putImageData(outImg, 0, 0);
+    return out;
+  }
+
   if (
     eff.includes('swirl') ||
     eff.includes('whirlpool') ||
@@ -815,6 +1329,8 @@ function applyPixelEffectToCanvas(
     const fx = w * 0.32;
     const fy = h * 0.28;
     const rad = Math.max(w, h) * (0.35 + norm * 0.35);
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-atop';
     const flare = ctx.createRadialGradient(fx, fy, 2, fx, fy, rad);
     flare.addColorStop(0, `rgba(255, 255, 240, ${(0.65 + norm * 0.35).toFixed(2)})`);
     flare.addColorStop(0.2, `rgba(255, 220, 140, ${(0.35 + norm * 0.35).toFixed(2)})`);
@@ -831,6 +1347,54 @@ function applyPixelEffectToCanvas(
       ctx.fillStyle = `rgba(125, 211, 252, ${(0.14 + norm * 0.14).toFixed(2)})`;
       ctx.fill();
     });
+    ctx.restore();
+    return out;
+  }
+
+  if (eff.includes('lighting effects')) {
+    // Directional studio spotlight illumination with ambient shadow falloff
+    const lx = w * 0.38;
+    const ly = h * 0.34;
+    const spotR = Math.max(w, h) * (0.38 + (1 - norm) * 0.25);
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-atop';
+    const lightGrad = ctx.createRadialGradient(lx, ly, 4, lx, ly, spotR);
+    lightGrad.addColorStop(0, `rgba(255, 248, 225, ${(0.22 + norm * 0.38).toFixed(2)})`);
+    lightGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0)');
+    lightGrad.addColorStop(1, `rgba(8, 12, 24, ${(0.35 + norm * 0.5).toFixed(2)})`);
+    ctx.fillStyle = lightGrad;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+    return out;
+  }
+
+  if (eff.includes('spot filter')) {
+    // Crisp, vivid center spot with softly blurred and darkened/desaturated surround
+    const blurC = document.createElement('canvas');
+    blurC.width = w;
+    blurC.height = h;
+    const bctx = blurC.getContext('2d')!;
+    bctx.filter = `blur(${(2 + norm * 9).toFixed(1)}px) brightness(${(0.82 - norm * 0.35).toFixed(2)}) saturate(${(0.85 - norm * 0.65).toFixed(2)})`;
+    bctx.drawImage(srcCanvas, 0, 0);
+    const bData = bctx.getImageData(0, 0, w, h).data;
+    const cx = w / 2;
+    const cy = h / 2;
+    const maxR = Math.min(w, h) * 0.5;
+    const innerR = maxR * (0.3 + (1 - norm) * 0.25);
+    const outerR = Math.max(innerR + 4, maxR * 0.95);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        if (orig[i + 3] === 0) continue;
+        const d = Math.hypot(x - cx, y - cy);
+        const t = Math.max(0, Math.min(1, (d - innerR) / (outerR - innerR)));
+        const smoothT = t * t * (3 - 2 * t);
+        data[i] = clamp255(orig[i] + (bData[i] - orig[i]) * smoothT);
+        data[i + 1] = clamp255(orig[i + 1] + (bData[i + 1] - orig[i + 1]) * smoothT);
+        data[i + 2] = clamp255(orig[i + 2] + (bData[i + 2] - orig[i + 2]) * smoothT);
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
     return out;
   }
 
@@ -905,7 +1469,7 @@ function applyPixelEffectToCanvas(
     return out;
   }
 
-  // 12. PROCEDURAL TEXTURES (Brick Wall, Woodgrain, Fabric, Etching, Plastic, Canvas, Cobblestone, Stone, Elephant Skin)
+  // 12. PROCEDURAL TEXTURES (Brick Wall, Canvas, Cobblestone, Elephant Skin, Etching, Plastic, Plaster Wall, Screen Door, Stone)
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const idx = (y * w + x) * 4;
@@ -917,7 +1481,30 @@ function applyPixelEffectToCanvas(
         const row = Math.floor(y / bh);
         const shift = (row % 2) * (bw / 2);
         const isMortar = y % bh < 2 || (x + shift) % bw < 2;
-        delta = isMortar ? -norm * 75 : ((Math.sin(x * 0.3) * Math.cos(y * 0.3)) * norm * 16);
+        delta = isMortar ? -norm * 75 : Math.sin(x * 0.3) * Math.cos(y * 0.3) * norm * 16;
+      } else if (eff.includes('cobblestone')) {
+        const cw = 20;
+        const ch = 16;
+        const row = Math.floor(y / ch);
+        const cx = (x + (row % 2) * 10) % cw - cw / 2;
+        const cy = (y % ch) - ch / 2;
+        const d = Math.hypot(cx * 0.9, cy * 1.1) / (cw * 0.48);
+        delta = d > 0.9 ? -norm * 72 : (1 - d * d) * norm * 34;
+      } else if (eff.includes('elephant skin')) {
+        const crack = Math.abs(Math.sin(x * 0.14 + Math.sin(y * 0.12) * 2.2) + Math.cos(y * 0.15 + Math.cos(x * 0.1) * 2));
+        delta = (crack < 0.28 ? -62 : (crack - 1.0) * 18) * norm;
+      } else if (eff.includes('plaster wall')) {
+        const stucco = (Math.sin(x * 0.22 + y * 0.13) + Math.cos(x * 0.09 - y * 0.27)) * 22;
+        const flake = ((x * 37 + y * 91) % 29 === 0 ? -48 : 0);
+        delta = (stucco + flake) * norm;
+      } else if (eff.includes('screen door')) {
+        const step = 6;
+        const wire = x % step <= 1 || y % step <= 1;
+        delta = wire ? -norm * 78 : norm * 18;
+      } else if (eff.includes('stone')) {
+        const grain = Math.sin(x * 0.45) * Math.cos(y * 0.45) + Math.sin((x + y) * 0.22);
+        const speckle = (((x * 19 + y * 53) % 11) - 5) * 3.5;
+        delta = (grain * 24 + speckle) * norm;
       } else if (eff.includes('woodgrain')) {
         const ring = Math.sin(Math.hypot(x - w * 0.3, (y - h * 0.5) * 0.35) * 0.35);
         delta = ring * norm * 42;
@@ -931,7 +1518,6 @@ function applyPixelEffectToCanvas(
         const weave = (Math.sin(x * 1.4) + Math.cos(y * 1.4)) * 0.5;
         delta = weave * norm * 32;
       } else {
-        // Stone / Cobblestone / Elephant Skin / Generic Texture fallback
         delta = (Math.sin(x * 0.45) * Math.cos(y * 0.45) + Math.sin((x + y) * 0.22)) * norm * 30;
       }
       data[idx] = clamp255(orig[idx] + delta);
