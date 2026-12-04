@@ -7,6 +7,7 @@ export interface CalculatedSnapPoint {
   type: SnapPointType;
   label: string;
   source: 'object' | 'page' | 'grid';
+  objectId?: string;
 }
 
 export interface LineSegment {
@@ -226,9 +227,11 @@ export function getObjectCenterlineCorners(
 export function extractObjectFeaturePoints(
   obj: fabric.FabricObject,
   source: 'object' | 'page' = 'object',
-  parentMatrix?: fabric.TMat2D
+  parentMatrix?: fabric.TMat2D,
+  ownerObjectId?: string
 ): CalculatedSnapPoint[] {
   const points: CalculatedSnapPoint[] = [];
+  const objId = source === 'object' ? (ownerObjectId ?? ((obj as any).id as string | undefined)) : undefined;
 
   try {
     const matrix = getEffectiveMatrix(obj, parentMatrix);
@@ -238,14 +241,15 @@ export function extractObjectFeaturePoints(
       const lp = (obj as fabric.Line).calcLinePoints();
       const p1 = transformPt(lp.x1, lp.y1, matrix);
       const p2 = transformPt(lp.x2, lp.y2, matrix);
-      points.push({ x: p1.x, y: p1.y, type: 'node', label: 'Endpoint', source });
-      points.push({ x: p2.x, y: p2.y, type: 'node', label: 'Endpoint', source });
+      points.push({ x: p1.x, y: p1.y, type: 'node', label: 'Endpoint', source, objectId: objId });
+      points.push({ x: p2.x, y: p2.y, type: 'node', label: 'Endpoint', source, objectId: objId });
       points.push({
         x: (p1.x + p2.x) / 2,
         y: (p1.y + p2.y) / 2,
         type: 'midpoint',
         label: 'Midpoint',
         source,
+        objectId: objId,
       });
       return points;
     }
@@ -253,7 +257,7 @@ export function extractObjectFeaturePoints(
     // 2. Circle / Ellipse: Center + 4 Quadrants
     if (obj.type === 'circle' || obj.type === 'ellipse') {
       const center = transformPt(0, 0, matrix);
-      points.push({ x: center.x, y: center.y, type: 'center', label: 'Center', source });
+      points.push({ x: center.x, y: center.y, type: 'center', label: 'Center', source, objectId: objId });
 
       const rx = obj.type === 'circle' ? (obj as fabric.Circle).radius || 0 : (obj as fabric.Ellipse).rx || 0;
       const ry = obj.type === 'circle' ? (obj as fabric.Circle).radius || 0 : (obj as fabric.Ellipse).ry || 0;
@@ -262,10 +266,10 @@ export function extractObjectFeaturePoints(
       const qBottom = transformPt(0, ry, matrix);
       const qLeft = transformPt(-rx, 0, matrix);
 
-      points.push({ x: qTop.x, y: qTop.y, type: 'quadrant', label: 'Quadrant', source });
-      points.push({ x: qRight.x, y: qRight.y, type: 'quadrant', label: 'Quadrant', source });
-      points.push({ x: qBottom.x, y: qBottom.y, type: 'quadrant', label: 'Quadrant', source });
-      points.push({ x: qLeft.x, y: qLeft.y, type: 'quadrant', label: 'Quadrant', source });
+      points.push({ x: qTop.x, y: qTop.y, type: 'quadrant', label: 'Quadrant', source, objectId: objId });
+      points.push({ x: qRight.x, y: qRight.y, type: 'quadrant', label: 'Quadrant', source, objectId: objId });
+      points.push({ x: qBottom.x, y: qBottom.y, type: 'quadrant', label: 'Quadrant', source, objectId: objId });
+      points.push({ x: qLeft.x, y: qLeft.y, type: 'quadrant', label: 'Quadrant', source, objectId: objId });
       return points;
     }
 
@@ -276,7 +280,7 @@ export function extractObjectFeaturePoints(
       const worldPts = polyPts.map((p) => transformPt(p.x - offset.x, p.y - offset.y, matrix));
 
       for (let i = 0; i < worldPts.length; i++) {
-        points.push({ x: worldPts[i].x, y: worldPts[i].y, type: 'node', label: 'Endpoint', source });
+        points.push({ x: worldPts[i].x, y: worldPts[i].y, type: 'node', label: 'Endpoint', source, objectId: objId });
       }
 
       const edgeCount = obj.type === 'polygon' ? worldPts.length : worldPts.length - 1;
@@ -289,11 +293,12 @@ export function extractObjectFeaturePoints(
           type: 'midpoint',
           label: 'Midpoint',
           source,
+          objectId: objId,
         });
       }
 
       const center = transformPt(0, 0, matrix);
-      points.push({ x: center.x, y: center.y, type: 'center', label: 'Center', source });
+      points.push({ x: center.x, y: center.y, type: 'center', label: 'Center', source, objectId: objId });
       return points;
     }
 
@@ -309,10 +314,10 @@ export function extractObjectFeaturePoints(
         if (op === 'M' && cmd.length >= 3) {
           cur = transformPt(cmd[1] - offset.x, cmd[2] - offset.y, matrix);
           subStart = cur;
-          points.push({ x: cur.x, y: cur.y, type: 'node', label: 'Endpoint', source });
+          points.push({ x: cur.x, y: cur.y, type: 'node', label: 'Endpoint', source, objectId: objId });
         } else if (op === 'L' && cmd.length >= 3) {
           const next = transformPt(cmd[1] - offset.x, cmd[2] - offset.y, matrix);
-          points.push({ x: next.x, y: next.y, type: 'node', label: 'Endpoint', source });
+          points.push({ x: next.x, y: next.y, type: 'node', label: 'Endpoint', source, objectId: objId });
           if (cur) {
             points.push({
               x: (cur.x + next.x) / 2,
@@ -320,16 +325,17 @@ export function extractObjectFeaturePoints(
               type: 'midpoint',
               label: 'Midpoint',
               source,
+              objectId: objId,
             });
           }
           cur = next;
         } else if (op === 'Q' && cmd.length >= 5) {
           const next = transformPt(cmd[3] - offset.x, cmd[4] - offset.y, matrix);
-          points.push({ x: next.x, y: next.y, type: 'node', label: 'Endpoint', source });
+          points.push({ x: next.x, y: next.y, type: 'node', label: 'Endpoint', source, objectId: objId });
           cur = next;
         } else if (op === 'C' && cmd.length >= 7) {
           const next = transformPt(cmd[5] - offset.x, cmd[6] - offset.y, matrix);
-          points.push({ x: next.x, y: next.y, type: 'node', label: 'Endpoint', source });
+          points.push({ x: next.x, y: next.y, type: 'node', label: 'Endpoint', source, objectId: objId });
           cur = next;
         } else if (op === 'Z' && cur && subStart) {
           points.push({
@@ -338,52 +344,53 @@ export function extractObjectFeaturePoints(
             type: 'midpoint',
             label: 'Midpoint',
             source,
+            objectId: objId,
           });
           cur = subStart;
         }
       }
 
       const center = transformPt(0, 0, matrix);
-      points.push({ x: center.x, y: center.y, type: 'center', label: 'Center', source });
+      points.push({ x: center.x, y: center.y, type: 'center', label: 'Center', source, objectId: objId });
       return points;
     }
 
     // 5. Group / ActiveSelection: outer centerline bounds + child feature points
     if ((obj.type === 'group' || obj.type === 'activeselection') && typeof (obj as fabric.Group).getObjects === 'function') {
       const center = transformPt(0, 0, matrix);
-      points.push({ x: center.x, y: center.y, type: 'center', label: 'Center', source });
+      points.push({ x: center.x, y: center.y, type: 'center', label: 'Center', source, objectId: objId });
 
       const [tl, tr, br, bl] = getObjectCenterlineCorners(obj, parentMatrix);
-      points.push({ x: tl.x, y: tl.y, type: 'node', label: 'Endpoint', source });
-      points.push({ x: tr.x, y: tr.y, type: 'node', label: 'Endpoint', source });
-      points.push({ x: br.x, y: br.y, type: 'node', label: 'Endpoint', source });
-      points.push({ x: bl.x, y: bl.y, type: 'node', label: 'Endpoint', source });
-      points.push({ x: (tl.x + tr.x) / 2, y: (tl.y + tr.y) / 2, type: 'midpoint', label: 'Midpoint', source });
-      points.push({ x: (tr.x + br.x) / 2, y: (tr.y + br.y) / 2, type: 'midpoint', label: 'Midpoint', source });
-      points.push({ x: (br.x + bl.x) / 2, y: (br.y + bl.y) / 2, type: 'midpoint', label: 'Midpoint', source });
-      points.push({ x: (bl.x + tl.x) / 2, y: (bl.y + tl.y) / 2, type: 'midpoint', label: 'Midpoint', source });
+      points.push({ x: tl.x, y: tl.y, type: 'node', label: 'Endpoint', source, objectId: objId });
+      points.push({ x: tr.x, y: tr.y, type: 'node', label: 'Endpoint', source, objectId: objId });
+      points.push({ x: br.x, y: br.y, type: 'node', label: 'Endpoint', source, objectId: objId });
+      points.push({ x: bl.x, y: bl.y, type: 'node', label: 'Endpoint', source, objectId: objId });
+      points.push({ x: (tl.x + tr.x) / 2, y: (tl.y + tr.y) / 2, type: 'midpoint', label: 'Midpoint', source, objectId: objId });
+      points.push({ x: (tr.x + br.x) / 2, y: (tr.y + br.y) / 2, type: 'midpoint', label: 'Midpoint', source, objectId: objId });
+      points.push({ x: (br.x + bl.x) / 2, y: (br.y + bl.y) / 2, type: 'midpoint', label: 'Midpoint', source, objectId: objId });
+      points.push({ x: (bl.x + tl.x) / 2, y: (bl.y + tl.y) / 2, type: 'midpoint', label: 'Midpoint', source, objectId: objId });
 
       const children = (obj as fabric.Group).getObjects();
       for (const child of children) {
-        points.push(...extractObjectFeaturePoints(child, source, matrix));
+        points.push(...extractObjectFeaturePoints(child, source, matrix, objId));
       }
       return points;
     }
 
     // 6. Standard Rect / IText / Image / Fallback: exact vector centerline (±width/2, ±height/2)
     const [tl, tr, br, bl] = getObjectCenterlineCorners(obj, parentMatrix);
-    points.push({ x: tl.x, y: tl.y, type: 'node', label: 'Endpoint', source });
-    points.push({ x: tr.x, y: tr.y, type: 'node', label: 'Endpoint', source });
-    points.push({ x: br.x, y: br.y, type: 'node', label: 'Endpoint', source });
-    points.push({ x: bl.x, y: bl.y, type: 'node', label: 'Endpoint', source });
+    points.push({ x: tl.x, y: tl.y, type: 'node', label: 'Endpoint', source, objectId: objId });
+    points.push({ x: tr.x, y: tr.y, type: 'node', label: 'Endpoint', source, objectId: objId });
+    points.push({ x: br.x, y: br.y, type: 'node', label: 'Endpoint', source, objectId: objId });
+    points.push({ x: bl.x, y: bl.y, type: 'node', label: 'Endpoint', source, objectId: objId });
 
-    points.push({ x: (tl.x + tr.x) / 2, y: (tl.y + tr.y) / 2, type: 'midpoint', label: 'Midpoint', source });
-    points.push({ x: (tr.x + br.x) / 2, y: (tr.y + br.y) / 2, type: 'midpoint', label: 'Midpoint', source });
-    points.push({ x: (br.x + bl.x) / 2, y: (br.y + bl.y) / 2, type: 'midpoint', label: 'Midpoint', source });
-    points.push({ x: (bl.x + tl.x) / 2, y: (bl.y + tl.y) / 2, type: 'midpoint', label: 'Midpoint', source });
+    points.push({ x: (tl.x + tr.x) / 2, y: (tl.y + tr.y) / 2, type: 'midpoint', label: 'Midpoint', source, objectId: objId });
+    points.push({ x: (tr.x + br.x) / 2, y: (tr.y + br.y) / 2, type: 'midpoint', label: 'Midpoint', source, objectId: objId });
+    points.push({ x: (br.x + bl.x) / 2, y: (br.y + bl.y) / 2, type: 'midpoint', label: 'Midpoint', source, objectId: objId });
+    points.push({ x: (bl.x + tl.x) / 2, y: (bl.y + tl.y) / 2, type: 'midpoint', label: 'Midpoint', source, objectId: objId });
 
     const center = transformPt(0, 0, matrix);
-    points.push({ x: center.x, y: center.y, type: 'center', label: 'Center', source });
+    points.push({ x: center.x, y: center.y, type: 'center', label: 'Center', source, objectId: objId });
   } catch {
     // ignore
   }

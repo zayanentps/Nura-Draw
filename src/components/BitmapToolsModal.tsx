@@ -87,7 +87,7 @@ export const BitmapToolsModal: React.FC<BitmapToolsModalProps> = ({
     let cancelled = false;
     (async () => {
       try {
-        const { canvas: c, bounds } = await objectToSourceCanvas(selectedObject, 800);
+        const { canvas: c, bounds } = await objectToSourceCanvas(selectedObject, 1100);
         if (cancelled) return;
         setSrcCanvas(c);
         setSrcBounds(bounds);
@@ -100,21 +100,30 @@ export const BitmapToolsModal: React.FC<BitmapToolsModalProps> = ({
         } else if (dialog.kind === 'trace') {
           setTraceMode(dialog.mode);
           setTracePreset(dialog.preset);
+          const presetLc = dialog.preset.toLowerCase();
           if (dialog.mode === 'centerline') {
-            setTraceDetail(72);
-            setTraceSmoothing(20);
-          } else if (dialog.preset.toLowerCase().includes('high quality')) {
-            setTraceDetail(88);
-            setTraceColors(24);
-            setTraceSmoothing(15);
-          } else if (dialog.preset.toLowerCase().includes('line art')) {
-            setTraceDetail(75);
-            setTraceColors(4);
-            setTraceSmoothing(25);
+            setTraceDetail(78);
+            setTraceSmoothing(30);
+          } else if (presetLc.includes('high quality')) {
+            setTraceDetail(90);
+            setTraceColors(28);
+            setTraceSmoothing(30);
+          } else if (presetLc.includes('detailed logo')) {
+            setTraceDetail(84);
+            setTraceColors(20);
+            setTraceSmoothing(32);
+          } else if (presetLc.includes('low quality')) {
+            setTraceDetail(76);
+            setTraceColors(16);
+            setTraceSmoothing(48);
+          } else if (presetLc.includes('line art')) {
+            setTraceDetail(80);
+            setTraceColors(6);
+            setTraceSmoothing(35);
           } else {
-            setTraceDetail(65);
-            setTraceColors(12);
-            setTraceSmoothing(25);
+            setTraceDetail(80);
+            setTraceColors(16);
+            setTraceSmoothing(35);
           }
         }
       } catch (err) {
@@ -550,6 +559,7 @@ export const BitmapToolsModal: React.FC<BitmapToolsModalProps> = ({
                     {tracePreview && (
                       <svg
                         viewBox={`0 0 ${tracePreview.width} ${tracePreview.height}`}
+                        shapeRendering="geometricPrecision"
                         className="max-h-[240px] max-w-full"
                       >
                         {tracePreview.paths.map((p, idx) => (
@@ -557,8 +567,11 @@ export const BitmapToolsModal: React.FC<BitmapToolsModalProps> = ({
                             key={idx}
                             d={p.d}
                             fill={p.fill || 'none'}
+                            fillRule="evenodd"
                             stroke={p.stroke || 'none'}
                             strokeWidth={p.strokeWidth}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
                           />
                         ))}
                       </svg>
@@ -636,7 +649,7 @@ export const BitmapToolsModal: React.FC<BitmapToolsModalProps> = ({
                     <input
                       type="range"
                       min={2}
-                      max={32}
+                      max={48}
                       value={traceColors}
                       onChange={(e) => setTraceColors(Number(e.target.value))}
                     />

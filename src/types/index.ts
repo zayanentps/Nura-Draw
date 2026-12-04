@@ -40,7 +40,8 @@ export type ToolType =
   | 'transparency'
   | 'eyedropper'
   | 'gradient'
-  | 'smart_fill';
+  | 'smart_fill'
+  | 'param_pick';
 
 export interface DimensionConfig {
   precision: 0 | 1 | 2 | 3;
@@ -324,6 +325,19 @@ export interface GeometricConstraint {
   fixedTop?: number;
   fixedCenterX?: number;
   fixedCenterY?: number;
+  coincidentSeam?: {
+    idA: string;
+    idB: string;
+    axis: 'x' | 'y';
+    dir: 1 | -1;
+    alignOrth?: 'min' | 'center' | 'max' | 'none';
+  };
+  coincidentAnchors?: {
+    idA: string;
+    idxA: number;
+    idB: string;
+    idxB: number;
+  };
   enabled: boolean;
 }
 
@@ -335,6 +349,17 @@ export type DimConstraintKind =
   | 'diameter'
   | 'angular';
 
+export type ParamPickMode = 'auto' | 'horizontal' | 'vertical' | 'aligned';
+
+export interface DimAnchorRef {
+  objectId?: string;
+  nx?: number;
+  ny?: number;
+  worldX: number;
+  worldY: number;
+  snapLabel?: string;
+}
+
 export interface DimensionalConstraint {
   id: string;
   name: string;
@@ -344,6 +369,8 @@ export interface DimensionalConstraint {
   value: number;
   error?: string;
   offset?: number;
+  anchors?: [DimAnchorRef, DimAnchorRef];
+  signedOffset?: number;
 }
 
 export interface ParametricVariable {

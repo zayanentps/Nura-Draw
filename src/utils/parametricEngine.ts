@@ -1,5 +1,6 @@
 import * as fabric from 'fabric';
 import {
+  DimAnchorRef,
   DimConstraintKind,
   DimensionalConstraint,
   GeometricConstraint,
@@ -608,6 +609,85 @@ export function setObjectAngleDeg(obj: fabric.FabricObject, angleDeg: number) {
   setObjectCenter(obj, prevCenterScene.x, prevCenterScene.y);
 }
 
+function snapNormalizedCoord(n: number): number {
+  if (Math.abs(n) < 1e-4) return 0;
+  if (Math.abs(n - 0.5) < 1e-4) return 0.5;
+  if (Math.abs(n + 0.5) < 1e-4) return -0.5;
+  return n;
+}
+
+export function encodeDimAnchorRef(
+  obj: fabric.FabricObject | null,
+  pt: { x: number; y: number },
+  snapLabel?: string
+): DimAnchorRef {
+  if (!obj) {
+    return { worldX: pt.x, worldY: pt.y, snapLabel };
+  }
+  const objectId = ensureObjectId(obj);
+  if (obj.type === 'line') {
+    const { p1, p2 } = getLineEndpointsScene(obj as fabric.Line);
+    const vx = p2.x - p1.x;
+    const vy = p2.y - p1.y;
+    const lenSq = vx * vx + vy * vy;
+    const t = lenSq > 1e-6 ? ((pt.x - p1.x) * vx + (pt.y - p1.y) * vy) / lenSq : 0.5;
+    return {
+      objectId,
+      nx: snapNormalizedCoord(t - 0.5),
+      ny: 0,
+      worldX: pt.x,
+      worldY: pt.y,
+      snapLabel,
+    };
+  }
+  const m = getObjectMetrics(obj);
+  const rad = (-m.angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = pt.x - m.center.x;
+  const dy = pt.y - m.center.y;
+  const lx = dx * cos - dy * sin;
+  const ly = dx * sin + dy * cos;
+  return {
+    objectId,
+    nx: snapNormalizedCoord(m.width > 1e-4 ? lx / m.width : 0),
+    ny: snapNormalizedCoord(m.height > 1e-4 ? ly / m.height : 0),
+    worldX: pt.x,
+    worldY: pt.y,
+    snapLabel,
+  };
+}
+
+export function resolveDimAnchorScene(
+  canvas: fabric.Canvas,
+  anchor: DimAnchorRef
+): { x: number; y: number } {
+  if (!anchor.objectId) {
+    return { x: anchor.worldX, y: anchor.worldY };
+  }
+  const obj = findObjectById(canvas, anchor.objectId);
+  if (!obj) {
+    return { x: anchor.worldX, y: anchor.worldY };
+  }
+  const m = getObjectMetrics(obj);
+  if (obj.type === 'line' && m.p1 && m.p2) {
+    const t = (anchor.nx ?? 0) + 0.5;
+    return {
+      x: m.p1.x + (m.p2.x - m.p1.x) * t,
+      y: m.p1.y + (m.p2.y - m.p1.y) * t,
+    };
+  }
+  const lx = (anchor.nx ?? 0) * m.width;
+  const ly = (anchor.ny ?? 0) * m.height;
+  const rad = (m.angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return {
+    x: m.center.x + lx * cos - ly * sin,
+    y: m.center.y + lx * sin + ly * cos,
+  };
+}
+
 function getAnchorPoints(obj: fabric.FabricObject): { x: number; y: number }[] {
   const m = getObjectMetrics(obj);
   if (obj.type === 'line' && m.p1 && m.p2) {
@@ -711,6 +791,482 @@ export function pruneOrphanedConstraints(canvas: fabric.Canvas, state: Parametri
   return { ...state, dimConstraints, geomConstraints };
 }
 
+interface OrientedFrame {
+  ux: number;
+  uy: number;
+  vx: number;
+  vy: number;
+}
+
+interface ProjectedBounds {
+  uMin: number;
+  uMax: number;
+  vMin: number;
+  vMax: number;
+}
+
+interface FlushSeam {
+  idA: string;
+  idB: string;
+  axis: 'u' | 'v';
+  dir: 1 | -1; // +1 => B is on +axis side of A (A.max ≈ B.min)
+  frameDeg: number;
+}
+
+function getCanonicalFrameDeg(angleDeg: number): number {
+  let a = ((angleDeg % 90) + 90) % 90;
+  if (a > 45) a -= 90;
+  return Math.abs(a) < 0.5 ? 0 : a;
+}
+
+function getFrameFromDeg(frameDeg: number): OrientedFrame {
+  const rad = (frameDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return { ux: cos, uy: sin, vx: -sin, vy: cos };
+}
+
+function getObjectCornersScene(obj: fabric.FabricObject): { x: number; y: number }[] {
+  const m = getObjectMetrics(obj);
+  if (obj.type === 'line' && m.p1 && m.p2) {
+    return [m.p1, m.p2];
+  }
+  const hw = m.width / 2;
+  const hh = m.height / 2;
+  const rad = (m.angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const rot = (dx: number, dy: number) => ({
+    x: m.center.x + dx * cos - dy * sin,
+    y: m.center.y + dx * sin + dy * cos,
+  });
+  return [rot(-hw, -hh), rot(hw, -hh), rot(hw, hh), rot(-hw, hh)];
+}
+
+function projectObjectBounds(obj: fabric.FabricObject, frame: OrientedFrame): ProjectedBounds {
+  const pts = getObjectCornersScene(obj);
+  let uMin = Infinity;
+  let uMax = -Infinity;
+  let vMin = Infinity;
+  let vMax = -Infinity;
+  for (const p of pts) {
+    const u = p.x * frame.ux + p.y * frame.uy;
+    const v = p.x * frame.vx + p.y * frame.vy;
+    if (u < uMin) uMin = u;
+    if (u > uMax) uMax = u;
+    if (v < vMin) vMin = v;
+    if (v > vMax) vMax = v;
+  }
+  return { uMin, uMax, vMin, vMax };
+}
+
+function detectCoincidentSpec(
+  objA: fabric.FabricObject,
+  objB: fabric.FabricObject,
+  idA: string,
+  idB: string,
+  tolPx: number,
+  allowOverlapRatio = 0
+): {
+  coincidentSeam?: GeometricConstraint['coincidentSeam'];
+  coincidentAnchors?: GeometricConstraint['coincidentAnchors'];
+} {
+  const mA = getObjectMetrics(objA);
+  const mB = getObjectMetrics(objB);
+
+  if (objA.type !== 'line' && objB.type !== 'line') {
+    const frameA = getCanonicalFrameDeg(mA.angle);
+    const frameB = getCanonicalFrameDeg(mB.angle);
+    if (Math.abs(normalizeAngleDiff(frameA, frameB)) <= 3 && Math.abs(frameA) <= 2) {
+      const frame = getFrameFromDeg(0);
+      const bA = projectObjectBounds(objA, frame);
+      const bB = projectObjectBounds(objB, frame);
+      const uOverlap = Math.min(bA.uMax, bB.uMax) - Math.max(bA.uMin, bB.uMin);
+      const vOverlap = Math.min(bA.vMax, bB.vMax) - Math.max(bA.vMin, bB.vMin);
+      const maxUOverlap = Math.max(tolPx, Math.min(bA.uMax - bA.uMin, bB.uMax - bB.uMin) * allowOverlapRatio);
+      const maxVOverlap = Math.max(tolPx, Math.min(bA.vMax - bA.vMin, bB.vMax - bB.vMin) * allowOverlapRatio);
+
+      const dRightLeft = Math.abs(bA.uMax - bB.uMin);
+      const dLeftRight = Math.abs(bB.uMax - bA.uMin);
+      const dBottomTop = Math.abs(bA.vMax - bB.vMin);
+      const dTopBottom = Math.abs(bB.vMax - bA.vMin);
+
+      const xCand =
+        vOverlap > 2 && uOverlap <= maxUOverlap
+          ? Math.min(dRightLeft, dLeftRight)
+          : Infinity;
+      const yCand =
+        uOverlap > 2 && vOverlap <= maxVOverlap
+          ? Math.min(dBottomTop, dTopBottom)
+          : Infinity;
+
+      if (xCand <= tolPx && xCand <= yCand) {
+        const dir: 1 | -1 = dRightLeft <= dLeftRight ? 1 : -1;
+        const alignOrth: 'min' | 'center' | 'max' | 'none' =
+          Math.abs(bA.vMin - bB.vMin) <= 4
+            ? 'min'
+            : Math.abs(bA.vMax - bB.vMax) <= 4
+            ? 'max'
+            : Math.abs((bA.vMin + bA.vMax) / 2 - (bB.vMin + bB.vMax) / 2) <= 4
+            ? 'center'
+            : 'none';
+        return { coincidentSeam: { idA, idB, axis: 'x', dir, alignOrth } };
+      }
+      if (yCand <= tolPx) {
+        const dir: 1 | -1 = dBottomTop <= dTopBottom ? 1 : -1;
+        const alignOrth: 'min' | 'center' | 'max' | 'none' =
+          Math.abs(bA.uMin - bB.uMin) <= 4
+            ? 'min'
+            : Math.abs(bA.uMax - bB.uMax) <= 4
+            ? 'max'
+            : Math.abs((bA.uMin + bA.uMax) / 2 - (bB.uMin + bB.uMax) / 2) <= 4
+            ? 'center'
+            : 'none';
+        return { coincidentSeam: { idA, idB, axis: 'y', dir, alignOrth } };
+      }
+    }
+  }
+
+  const ptsA = getAnchorPoints(objA);
+  const ptsB = getAnchorPoints(objB);
+  let bestDist = Infinity;
+  let idxA = 0;
+  let idxB = 0;
+  for (let i = 0; i < ptsA.length; i++) {
+    for (let j = 0; j < ptsB.length; j++) {
+      const d = Math.hypot(ptsA[i].x - ptsB[j].x, ptsA[i].y - ptsB[j].y);
+      if (d < bestDist) {
+        bestDist = d;
+        idxA = i;
+        idxB = j;
+      }
+    }
+  }
+  return { coincidentAnchors: { idA, idxA, idB, idxB } };
+}
+
+function collectCanvasParametricObjects(canvas: fabric.Canvas): fabric.FabricObject[] {
+  const result: fabric.FabricObject[] = [];
+  for (const o of canvas.getObjects()) {
+    if (o.type === 'activeselection' && typeof (o as fabric.ActiveSelection).getObjects === 'function') {
+      for (const child of (o as fabric.ActiveSelection).getObjects()) {
+        if (child.visible !== false && !(child as any).excludeFromExport && !(child as any).isDimension) {
+          result.push(child);
+        }
+      }
+    } else if (o.visible !== false && !(o as any).excludeFromExport && !(o as any).isDimension) {
+      result.push(o);
+    }
+  }
+  return result;
+}
+
+function detectFlushSeams(canvas: fabric.Canvas, state: ParametricState): FlushSeam[] {
+  const objs = collectCanvasParametricObjects(canvas);
+  const seams: FlushSeam[] = [];
+  const seenKey = new Set<string>();
+
+  const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
+  const concentricPairs = new Set<string>();
+  const twoObjDistPairs = new Set<string>();
+  for (const gc of state.geomConstraints) {
+    if (!gc.enabled) continue;
+    if (gc.type === 'concentric') {
+      for (let i = 0; i < gc.objectIds.length; i++) {
+        for (let j = i + 1; j < gc.objectIds.length; j++) {
+          concentricPairs.add(pairKey(gc.objectIds[i], gc.objectIds[j]));
+        }
+      }
+    }
+  }
+  for (const dim of state.dimConstraints) {
+    if (dim.objectIds.length >= 2 && dim.kind !== 'angular') {
+      twoObjDistPairs.add(pairKey(dim.objectIds[0], dim.objectIds[1]));
+    }
+  }
+
+  // Merge explicit coincidentSeam constraints first
+  for (const gc of state.geomConstraints) {
+    if (!gc.enabled || gc.type !== 'coincident' || !gc.coincidentSeam) continue;
+    const cs = gc.coincidentSeam;
+    const objA = findObjectById(canvas, cs.idA);
+    if (!objA) continue;
+    const frameDeg = getCanonicalFrameDeg(getObjectMetrics(objA).angle);
+    const axis: 'u' | 'v' = cs.axis === 'x' ? 'u' : 'v';
+    const seam: FlushSeam =
+      cs.dir === 1
+        ? { idA: cs.idA, idB: cs.idB, axis, dir: 1, frameDeg }
+        : { idA: cs.idB, idB: cs.idA, axis, dir: 1, frameDeg };
+    const k = `${seam.idA}->${seam.idB}:${seam.axis}`;
+    if (!seenKey.has(k)) {
+      seenKey.add(k);
+      seams.push(seam);
+    }
+  }
+
+  const metricsCache = objs.map((o) => ({
+    obj: o,
+    id: ensureObjectId(o),
+    m: getObjectMetrics(o),
+    stroke: Number((o as any).strokeWidth) || 0,
+  }));
+
+  for (let i = 0; i < metricsCache.length; i++) {
+    for (let j = i + 1; j < metricsCache.length; j++) {
+      const A = metricsCache[i];
+      const B = metricsCache[j];
+      if (A.id === B.id) continue;
+      const pk = pairKey(A.id, B.id);
+      if (concentricPairs.has(pk) || twoObjDistPairs.has(pk)) continue;
+      if (Math.hypot(A.m.center.x - B.m.center.x, A.m.center.y - B.m.center.y) <= 2) continue;
+      if (A.obj.type === 'line' && B.obj.type === 'line') continue;
+
+      const frameA = getCanonicalFrameDeg(A.m.angle);
+      const frameB = getCanonicalFrameDeg(B.m.angle);
+      if (Math.abs(normalizeAngleDiff(frameA, frameB)) > 2.5) continue;
+
+      const frame = getFrameFromDeg(frameA);
+      const bA = projectObjectBounds(A.obj, frame);
+      const bB = projectObjectBounds(B.obj, frame);
+      const tol = Math.min(6, Math.max(2.5, (A.stroke + B.stroke) * 0.6 + 1.5));
+
+      const uOverlap = Math.min(bA.uMax, bB.uMax) - Math.max(bA.uMin, bB.uMin);
+      const vOverlap = Math.min(bA.vMax, bB.vMax) - Math.max(bA.vMin, bB.vMin);
+
+      if (vOverlap > 2 && uOverlap <= tol) {
+        if (Math.abs(bA.uMax - bB.uMin) <= tol) {
+          const k = `${A.id}->${B.id}:u`;
+          if (!seenKey.has(k)) {
+            seenKey.add(k);
+            seams.push({ idA: A.id, idB: B.id, axis: 'u', dir: 1, frameDeg: frameA });
+          }
+        } else if (Math.abs(bB.uMax - bA.uMin) <= tol) {
+          const k = `${B.id}->${A.id}:u`;
+          if (!seenKey.has(k)) {
+            seenKey.add(k);
+            seams.push({ idA: B.id, idB: A.id, axis: 'u', dir: 1, frameDeg: frameA });
+          }
+        }
+      }
+
+      if (uOverlap > 2 && vOverlap <= tol) {
+        if (Math.abs(bA.vMax - bB.vMin) <= tol) {
+          const k = `${A.id}->${B.id}:v`;
+          if (!seenKey.has(k)) {
+            seenKey.add(k);
+            seams.push({ idA: A.id, idB: B.id, axis: 'v', dir: 1, frameDeg: frameA });
+          }
+        } else if (Math.abs(bB.vMax - bA.vMin) <= tol) {
+          const k = `${B.id}->${A.id}:v`;
+          if (!seenKey.has(k)) {
+            seenKey.add(k);
+            seams.push({ idA: B.id, idB: A.id, axis: 'v', dir: 1, frameDeg: frameA });
+          }
+        }
+      }
+    }
+  }
+
+  return seams;
+}
+
+function getDirectedSeamNeighbors(
+  seams: FlushSeam[],
+  fromId: string,
+  axis: 'u' | 'v',
+  dir: 1 | -1,
+  frameDeg: number
+): string[] {
+  const out: string[] = [];
+  for (const s of seams) {
+    if (s.axis !== axis) continue;
+    if (Math.abs(normalizeAngleDiff(s.frameDeg, frameDeg)) > 2.5) continue;
+    if (s.idA === fromId && s.dir === dir) out.push(s.idB);
+    else if (s.idB === fromId && s.dir === -dir) out.push(s.idA);
+  }
+  return out;
+}
+
+function isSeamChainFixed(
+  seams: FlushSeam[],
+  startId: string,
+  axis: 'u' | 'v',
+  dir: 1 | -1,
+  frameDeg: number,
+  fixedIds: Set<string>
+): boolean {
+  const visited = new Set<string>([startId]);
+  const queue: string[] = getDirectedSeamNeighbors(seams, startId, axis, dir, frameDeg);
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    if (fixedIds.has(cur)) return true;
+    for (const nxt of getDirectedSeamNeighbors(seams, cur, axis, dir, frameDeg)) {
+      if (!visited.has(nxt)) queue.push(nxt);
+    }
+  }
+  return false;
+}
+
+function shiftSeamChainAlongAxis(
+  canvas: fabric.Canvas,
+  seams: FlushSeam[],
+  startId: string,
+  axis: 'u' | 'v',
+  dir: 1 | -1,
+  deltaScalar: number,
+  frameDeg: number,
+  fixedIds: Set<string>,
+  symmetricPairs: Set<string>,
+  excludeIds?: Set<string>
+): boolean {
+  if (Math.abs(deltaScalar) < 1e-4) return false;
+  const frame = getFrameFromDeg(frameDeg);
+  const dx = deltaScalar * (axis === 'u' ? frame.ux : frame.vx);
+  const dy = deltaScalar * (axis === 'u' ? frame.uy : frame.vy);
+
+  const visited = new Set<string>([startId]);
+  if (excludeIds) {
+    for (const ex of excludeIds) visited.add(ex);
+  }
+  const queue: string[] = getDirectedSeamNeighbors(seams, startId, axis, dir, frameDeg);
+  let shiftedAny = false;
+
+  while (queue.length > 0) {
+    const curId = queue.shift()!;
+    if (visited.has(curId)) continue;
+    visited.add(curId);
+    if (fixedIds.has(curId)) continue;
+    const pairKey = startId < curId ? `${startId}|${curId}` : `${curId}|${startId}`;
+    if (symmetricPairs.has(pairKey)) continue;
+
+    const target = findObjectById(canvas, curId);
+    if (!target) continue;
+    const c = target.getCenterPoint();
+    setObjectCenter(target, c.x + dx, c.y + dy);
+    shiftedAny = true;
+
+    for (const nxt of getDirectedSeamNeighbors(seams, curId, axis, dir, frameDeg)) {
+      if (!visited.has(nxt)) queue.push(nxt);
+    }
+  }
+
+  return shiftedAny;
+}
+
+function resizeObjectPreservingSeams(
+  canvas: fabric.Canvas,
+  obj: fabric.FabricObject,
+  targetW: number | null,
+  targetH: number | null,
+  seams: FlushSeam[],
+  fixedIds: Set<string>,
+  symmetricPairs: Set<string>,
+  symmetricAxisPartners: { id: string; axisMode?: 'vertical' | 'horizontal' | 'object'; axisPos?: number; otherId: string }[]
+) {
+  if (obj.type === 'line') {
+    setObjectDimensionsPx(obj, targetW, targetH, true);
+    return;
+  }
+
+  const objId = ensureObjectId(obj);
+  const m0 = getObjectMetrics(obj);
+  const frameDeg = getCanonicalFrameDeg(m0.angle);
+  const frame = getFrameFromDeg(frameDeg);
+  const before = projectObjectBounds(obj, frame);
+
+  setObjectDimensionsPx(obj, targetW, targetH, true);
+  const after = projectObjectBounds(obj, frame);
+
+  const hasNegU = getDirectedSeamNeighbors(seams, objId, 'u', -1, frameDeg).length > 0;
+  const hasPosU = getDirectedSeamNeighbors(seams, objId, 'u', 1, frameDeg).length > 0;
+  const hasNegV = getDirectedSeamNeighbors(seams, objId, 'v', -1, frameDeg).length > 0;
+  const hasPosV = getDirectedSeamNeighbors(seams, objId, 'v', 1, frameDeg).length > 0;
+
+  const isObjFixed = fixedIds.has(objId);
+  let shiftU = 0;
+  let shiftV = 0;
+
+  if (!isObjFixed) {
+    if (Math.abs((after.uMax - after.uMin) - (before.uMax - before.uMin)) > 1e-4 && (hasNegU || hasPosU)) {
+      const negBlocked = isSeamChainFixed(seams, objId, 'u', -1, frameDeg, fixedIds);
+      const posBlocked = isSeamChainFixed(seams, objId, 'u', 1, frameDeg, fixedIds);
+
+      // Check if obj touches a symmetric mirror axis at uMin or uMax
+      let symAnchorPosU = false;
+      let symAnchorNegU = false;
+      for (const sp of symmetricAxisPartners) {
+        if (sp.axisMode === 'vertical' && sp.axisPos !== undefined && Math.abs(frameDeg) < 2) {
+          if (Math.abs(before.uMax - sp.axisPos) <= 4) symAnchorPosU = true;
+          else if (Math.abs(before.uMin - sp.axisPos) <= 4) symAnchorNegU = true;
+        }
+      }
+
+      if (symAnchorPosU && !posBlocked) {
+        shiftU = before.uMax - after.uMax;
+      } else if (symAnchorNegU && !negBlocked) {
+        shiftU = before.uMin - after.uMin;
+      } else if (posBlocked && !negBlocked) {
+        shiftU = before.uMax - after.uMax;
+      } else {
+        shiftU = before.uMin - after.uMin;
+      }
+    }
+
+    if (Math.abs((after.vMax - after.vMin) - (before.vMax - before.vMin)) > 1e-4 && (hasNegV || hasPosV)) {
+      const negBlocked = isSeamChainFixed(seams, objId, 'v', -1, frameDeg, fixedIds);
+      const posBlocked = isSeamChainFixed(seams, objId, 'v', 1, frameDeg, fixedIds);
+
+      let symAnchorPosV = false;
+      let symAnchorNegV = false;
+      for (const sp of symmetricAxisPartners) {
+        if (sp.axisMode === 'horizontal' && sp.axisPos !== undefined && Math.abs(frameDeg) < 2) {
+          if (Math.abs(before.vMax - sp.axisPos) <= 4) symAnchorPosV = true;
+          else if (Math.abs(before.vMin - sp.axisPos) <= 4) symAnchorNegV = true;
+        }
+      }
+
+      if (symAnchorPosV && !posBlocked) {
+        shiftV = before.vMax - after.vMax;
+      } else if (symAnchorNegV && !negBlocked) {
+        shiftV = before.vMin - after.vMin;
+      } else if (posBlocked && !negBlocked) {
+        shiftV = before.vMax - after.vMax;
+      } else {
+        shiftV = before.vMin - after.vMin;
+      }
+    }
+  }
+
+  if (Math.abs(shiftU) > 1e-4 || Math.abs(shiftV) > 1e-4) {
+    const c = obj.getCenterPoint();
+    const dx = shiftU * frame.ux + shiftV * frame.vx;
+    const dy = shiftU * frame.uy + shiftV * frame.vy;
+    setObjectCenter(obj, c.x + dx, c.y + dy);
+  }
+
+  const finalBounds = projectObjectBounds(obj, frame);
+  const deltaNegU = finalBounds.uMin - before.uMin;
+  const deltaPosU = finalBounds.uMax - before.uMax;
+  const deltaNegV = finalBounds.vMin - before.vMin;
+  const deltaPosV = finalBounds.vMax - before.vMax;
+
+  if (hasNegU && Math.abs(deltaNegU) > 1e-4) {
+    shiftSeamChainAlongAxis(canvas, seams, objId, 'u', -1, deltaNegU, frameDeg, fixedIds, symmetricPairs);
+  }
+  if (hasPosU && Math.abs(deltaPosU) > 1e-4) {
+    shiftSeamChainAlongAxis(canvas, seams, objId, 'u', 1, deltaPosU, frameDeg, fixedIds, symmetricPairs);
+  }
+  if (hasNegV && Math.abs(deltaNegV) > 1e-4) {
+    shiftSeamChainAlongAxis(canvas, seams, objId, 'v', -1, deltaNegV, frameDeg, fixedIds, symmetricPairs);
+  }
+  if (hasPosV && Math.abs(deltaPosV) > 1e-4) {
+    shiftSeamChainAlongAxis(canvas, seams, objId, 'v', 1, deltaPosV, frameDeg, fixedIds, symmetricPairs);
+  }
+}
+
 function runParametricSolverCore(
   canvas: fabric.Canvas,
   nextState: ParametricState,
@@ -723,11 +1279,35 @@ function runParametricSolverCore(
   let mutated = false;
 
   const fixedIds = new Set<string>();
+  const symmetricPairs = new Set<string>();
+  const symByObj = new Map<
+    string,
+    { id: string; axisMode?: 'vertical' | 'horizontal' | 'object'; axisPos?: number; otherId: string }[]
+  >();
   for (const gc of nextState.geomConstraints) {
-    if (gc.enabled && gc.type === 'fix') {
+    if (!gc.enabled) continue;
+    if (gc.type === 'fix') {
       for (const id of gc.objectIds) fixedIds.add(id);
+    } else if (gc.type === 'symmetric' && gc.objectIds.length >= 2) {
+      const a = gc.objectIds[0];
+      const b = gc.objectIds[1];
+      symmetricPairs.add(a < b ? `${a}|${b}` : `${b}|${a}`);
+      if (!symByObj.has(a)) symByObj.set(a, []);
+      if (!symByObj.has(b)) symByObj.set(b, []);
+      symByObj.get(a)!.push({ id: gc.id, axisMode: gc.axisMode, axisPos: gc.axisPos, otherId: b });
+      symByObj.get(b)!.push({ id: gc.id, axisMode: gc.axisMode, axisPos: gc.axisPos, otherId: a });
     }
   }
+
+  const singleDconObjIds = new Set<string>();
+  for (const dim of nextState.dimConstraints) {
+    if (!dim.error && Number.isFinite(dim.value) && dim.objectIds.length === 1) {
+      singleDconObjIds.add(dim.objectIds[0]);
+    }
+  }
+
+  // Snapshot pre-solve touching/parallel seams so expanding shapes push adjacent panels cleanly
+  const seams = detectFlushSeams(canvas, nextState);
 
   for (let iter = 0; iter < iterations; iter++) {
     let iterChanged = false;
@@ -736,10 +1316,264 @@ function runParametricSolverCore(
     for (const dim of nextState.dimConstraints) {
       if (dim.error || !Number.isFinite(dim.value)) continue;
 
+      if (dim.anchors && dim.anchors.length === 2) {
+        const [a1, a2] = dim.anchors;
+        const rawTargetPx = unitToPx(Math.abs(dim.value), unit);
+
+        // Case 1: Both anchors belong to the same object (resize span between picked points)
+        if (a1.objectId && a1.objectId === a2.objectId) {
+          const obj = findObjectById(canvas, a1.objectId);
+          if (!obj) continue;
+          const m = getObjectMetrics(obj);
+          const symPartners = symByObj.get(m.id) || [];
+
+          if (obj.type === 'line') {
+            const dn = Math.abs((a2.nx ?? 0) - (a1.nx ?? 0));
+            if (dn < 1e-4) continue;
+            if (dim.kind === 'aligned') {
+              const targetLen = Math.max(2, rawTargetPx / dn);
+              if (Math.abs(m.length - targetLen) > 0.25) {
+                setObjectDimensionsPx(obj, targetLen, targetLen, true);
+                iterChanged = true;
+              }
+            } else if (dim.kind === 'horizontal') {
+              const targetW = Math.max(0, rawTargetPx / dn);
+              if (Math.abs(m.width - targetW) > 0.25) {
+                setObjectDimensionsPx(obj, targetW, null, true);
+                iterChanged = true;
+              }
+            } else if (dim.kind === 'vertical') {
+              const targetH = Math.max(0, rawTargetPx / dn);
+              if (Math.abs(m.height - targetH) > 0.25) {
+                setObjectDimensionsPx(obj, null, targetH, true);
+                iterChanged = true;
+              }
+            }
+            continue;
+          }
+
+          const rad = (m.angle * Math.PI) / 180;
+          const cos = Math.cos(rad);
+          const sin = Math.sin(rad);
+          const dnxRaw = (a2.nx ?? 0) - (a1.nx ?? 0);
+          const dnyRaw = (a2.ny ?? 0) - (a1.ny ?? 0);
+          const dnx = Math.abs(dnxRaw);
+          const dny = Math.abs(dnyRaw);
+          const p1 = resolveDimAnchorScene(canvas, a1);
+          const p2 = resolveDimAnchorScene(canvas, a2);
+          const dxScene = p2.x - p1.x;
+          const dyScene = p2.y - p1.y;
+          const distScene = Math.hypot(dxScene, dyScene);
+
+          if (obj.type === 'circle') {
+            const curDist =
+              dim.kind === 'horizontal'
+                ? Math.abs(dxScene)
+                : dim.kind === 'vertical'
+                ? Math.abs(dyScene)
+                : distScene;
+            if (curDist > 1e-4) {
+              const nextD = Math.max(2, m.width * (rawTargetPx / curDist));
+              if (Math.abs(nextD - m.width) > 0.25) {
+                resizeObjectPreservingSeams(canvas, obj, nextD, nextD, seams, fixedIds, symmetricPairs, symPartners);
+                iterChanged = true;
+              }
+            }
+            continue;
+          }
+
+          if (dim.kind === 'horizontal') {
+            const cW = Math.abs(dnxRaw * cos);
+            const cH = Math.abs(dnyRaw * sin);
+            if (cW > 1e-4 && cH <= 1e-3) {
+              const targetW = Math.max(2, rawTargetPx / cW);
+              if (Math.abs(m.width - targetW) > 0.25) {
+                resizeObjectPreservingSeams(canvas, obj, targetW, null, seams, fixedIds, symmetricPairs, symPartners);
+                iterChanged = true;
+              }
+            } else if (cH > 1e-4 && cW <= 1e-3) {
+              const targetH = Math.max(2, rawTargetPx / cH);
+              if (Math.abs(m.height - targetH) > 0.25) {
+                resizeObjectPreservingSeams(canvas, obj, null, targetH, seams, fixedIds, symmetricPairs, symPartners);
+                iterChanged = true;
+              }
+            } else if (Math.abs(dxScene) > 1e-4 && Math.abs(Math.abs(dxScene) - rawTargetPx) > 0.25) {
+              const scale = rawTargetPx / Math.abs(dxScene);
+              resizeObjectPreservingSeams(
+                canvas,
+                obj,
+                Math.max(2, m.width * scale),
+                Math.max(2, m.height * scale),
+                seams,
+                fixedIds,
+                symmetricPairs,
+                symPartners
+              );
+              iterChanged = true;
+            }
+          } else if (dim.kind === 'vertical') {
+            const cH = Math.abs(dnyRaw * cos);
+            const cW = Math.abs(dnxRaw * sin);
+            if (cH > 1e-4 && cW <= 1e-3) {
+              const targetH = Math.max(2, rawTargetPx / cH);
+              if (Math.abs(m.height - targetH) > 0.25) {
+                resizeObjectPreservingSeams(canvas, obj, null, targetH, seams, fixedIds, symmetricPairs, symPartners);
+                iterChanged = true;
+              }
+            } else if (cW > 1e-4 && cH <= 1e-3) {
+              const targetW = Math.max(2, rawTargetPx / cW);
+              if (Math.abs(m.width - targetW) > 0.25) {
+                resizeObjectPreservingSeams(canvas, obj, targetW, null, seams, fixedIds, symmetricPairs, symPartners);
+                iterChanged = true;
+              }
+            } else if (Math.abs(dyScene) > 1e-4 && Math.abs(Math.abs(dyScene) - rawTargetPx) > 0.25) {
+              const scale = rawTargetPx / Math.abs(dyScene);
+              resizeObjectPreservingSeams(
+                canvas,
+                obj,
+                Math.max(2, m.width * scale),
+                Math.max(2, m.height * scale),
+                seams,
+                fixedIds,
+                symmetricPairs,
+                symPartners
+              );
+              iterChanged = true;
+            }
+          } else if (dim.kind === 'aligned') {
+            if (dnx > 1e-4 && dny <= 1e-3) {
+              const targetW = Math.max(2, rawTargetPx / dnx);
+              if (Math.abs(m.width - targetW) > 0.25) {
+                resizeObjectPreservingSeams(canvas, obj, targetW, null, seams, fixedIds, symmetricPairs, symPartners);
+                iterChanged = true;
+              }
+            } else if (dny > 1e-4 && dnx <= 1e-3) {
+              const targetH = Math.max(2, rawTargetPx / dny);
+              if (Math.abs(m.height - targetH) > 0.25) {
+                resizeObjectPreservingSeams(canvas, obj, null, targetH, seams, fixedIds, symmetricPairs, symPartners);
+                iterChanged = true;
+              }
+            } else if (distScene > 1e-4 && Math.abs(distScene - rawTargetPx) > 0.25) {
+              const scale = rawTargetPx / distScene;
+              resizeObjectPreservingSeams(
+                canvas,
+                obj,
+                Math.max(2, m.width * scale),
+                Math.max(2, m.height * scale),
+                seams,
+                fixedIds,
+                symmetricPairs,
+                symPartners
+              );
+              iterChanged = true;
+            }
+          }
+          continue;
+        }
+
+        // Case 2: Anchors between 2 different objects, or 1 object and a fixed world/page point
+        let refAnchor: DimAnchorRef = a1;
+        let movAnchor: DimAnchorRef = a2;
+        if (a1.objectId && a2.objectId && a1.objectId !== a2.objectId) {
+          if (fixedIds.has(a2.objectId) && !fixedIds.has(a1.objectId)) {
+            [refAnchor, movAnchor] = [a2, a1];
+          } else if (movedSet.has(a2.objectId) && !movedSet.has(a1.objectId) && !fixedIds.has(a1.objectId)) {
+            [refAnchor, movAnchor] = [a2, a1];
+          }
+        } else if (a1.objectId && !a2.objectId) {
+          [refAnchor, movAnchor] = [a2, a1];
+        }
+
+        if (!movAnchor.objectId) continue;
+        const movObj = findObjectById(canvas, movAnchor.objectId);
+        if (!movObj) continue;
+        const refObj = refAnchor.objectId ? findObjectById(canvas, refAnchor.objectId) : null;
+        if (refAnchor.objectId && !refObj) continue;
+
+        const pRef = resolveDimAnchorScene(canvas, refAnchor);
+        const pMov = resolveDimAnchorScene(canvas, movAnchor);
+        const mMov = getObjectMetrics(movObj);
+        const mRef = refObj ? getObjectMetrics(refObj) : null;
+
+        let shiftX = 0;
+        let shiftY = 0;
+
+        if (dim.kind === 'horizontal') {
+          const fallbackSign = mRef && mMov.center.x < mRef.center.x ? -1 : 1;
+          const sign = Math.abs(pMov.x - pRef.x) > 0.5 ? (pMov.x >= pRef.x ? 1 : -1) : fallbackSign;
+          const desiredX = pRef.x + sign * rawTargetPx;
+          shiftX = desiredX - pMov.x;
+        } else if (dim.kind === 'vertical') {
+          const fallbackSign = mRef && mMov.center.y < mRef.center.y ? -1 : 1;
+          const sign = Math.abs(pMov.y - pRef.y) > 0.5 ? (pMov.y >= pRef.y ? 1 : -1) : fallbackSign;
+          const desiredY = pRef.y + sign * rawTargetPx;
+          shiftY = desiredY - pMov.y;
+        } else if (dim.kind === 'aligned') {
+          const curDx = pMov.x - pRef.x;
+          const curDy = pMov.y - pRef.y;
+          const curDist = Math.hypot(curDx, curDy);
+          let ux = 1;
+          let uy = 0;
+          if (curDist > 1e-4) {
+            ux = curDx / curDist;
+            uy = curDy / curDist;
+          } else if (mRef) {
+            const cdx = mMov.center.x - mRef.center.x;
+            const cdy = mMov.center.y - mRef.center.y;
+            const cLen = Math.hypot(cdx, cdy);
+            if (cLen > 1e-4) {
+              ux = cdx / cLen;
+              uy = cdy / cLen;
+            }
+          }
+          shiftX = pRef.x + ux * rawTargetPx - pMov.x;
+          shiftY = pRef.y + uy * rawTargetPx - pMov.y;
+        }
+
+        if (Math.hypot(shiftX, shiftY) > 0.25) {
+          setObjectCenter(movObj, mMov.center.x + shiftX, mMov.center.y + shiftY);
+          const frameDeg = getCanonicalFrameDeg(mMov.angle);
+          if (Math.abs(frameDeg) <= 2) {
+            const excl = refAnchor.objectId ? new Set<string>([refAnchor.objectId]) : undefined;
+            if (Math.abs(shiftX) > 0.25) {
+              shiftSeamChainAlongAxis(
+                canvas,
+                seams,
+                movAnchor.objectId,
+                'u',
+                shiftX > 0 ? 1 : -1,
+                shiftX,
+                frameDeg,
+                fixedIds,
+                symmetricPairs,
+                excl
+              );
+            }
+            if (Math.abs(shiftY) > 0.25) {
+              shiftSeamChainAlongAxis(
+                canvas,
+                seams,
+                movAnchor.objectId,
+                'v',
+                shiftY > 0 ? 1 : -1,
+                shiftY,
+                frameDeg,
+                fixedIds,
+                symmetricPairs,
+                excl
+              );
+            }
+          }
+          iterChanged = true;
+        }
+        continue;
+      }
+
       if (dim.objectIds.length === 1) {
         const obj = findObjectById(canvas, dim.objectIds[0]);
         if (!obj) continue;
         const m = getObjectMetrics(obj);
+        const symPartners = symByObj.get(m.id) || [];
 
         if (dim.kind === 'angular') {
           if (Math.abs(normalizeAngleDiff(dim.value, m.angle)) > 0.05) {
@@ -753,12 +1587,12 @@ function runParametricSolverCore(
         const targetPx = obj.type === 'line' ? Math.max(0, rawTargetPx) : Math.max(2, rawTargetPx);
         if (dim.kind === 'horizontal') {
           if (Math.abs(m.width - targetPx) > 0.25) {
-            setObjectDimensionsPx(obj, targetPx, null, true);
+            resizeObjectPreservingSeams(canvas, obj, targetPx, null, seams, fixedIds, symmetricPairs, symPartners);
             iterChanged = true;
           }
         } else if (dim.kind === 'vertical') {
           if (Math.abs(m.height - targetPx) > 0.25) {
-            setObjectDimensionsPx(obj, null, targetPx, true);
+            resizeObjectPreservingSeams(canvas, obj, null, targetPx, seams, fixedIds, symmetricPairs, symPartners);
             iterChanged = true;
           }
         } else if (dim.kind === 'aligned') {
@@ -769,19 +1603,19 @@ function runParametricSolverCore(
               iterChanged = true;
             }
           } else if (Math.abs(m.width - targetPx) > 0.25) {
-            setObjectDimensionsPx(obj, targetPx, null, true);
+            resizeObjectPreservingSeams(canvas, obj, targetPx, null, seams, fixedIds, symmetricPairs, symPartners);
             iterChanged = true;
           }
         } else if (dim.kind === 'radius') {
           const diamPx = Math.max(2, rawTargetPx * 2);
           if (Math.abs(m.width - diamPx) > 0.25 || Math.abs(m.height - diamPx) > 0.25) {
-            setObjectDimensionsPx(obj, diamPx, diamPx, true);
+            resizeObjectPreservingSeams(canvas, obj, diamPx, diamPx, seams, fixedIds, symmetricPairs, symPartners);
             iterChanged = true;
           }
         } else if (dim.kind === 'diameter') {
           const diamPx = Math.max(2, rawTargetPx);
           if (Math.abs(m.width - diamPx) > 0.25 || Math.abs(m.height - diamPx) > 0.25) {
-            setObjectDimensionsPx(obj, diamPx, diamPx, true);
+            resizeObjectPreservingSeams(canvas, obj, diamPx, diamPx, seams, fixedIds, symmetricPairs, symPartners);
             iterChanged = true;
           }
         }
@@ -903,6 +1737,8 @@ function runParametricSolverCore(
           [objA, objB] = [objB, objA];
         } else if (movedSet.has(bId) && !movedSet.has(aId) && !fixedIds.has(aId)) {
           [objA, objB] = [objB, objA];
+        } else if (singleDconObjIds.has(bId) && !singleDconObjIds.has(aId) && !fixedIds.has(aId)) {
+          [objA, objB] = [objB, objA];
         }
         const mA = getObjectMetrics(objA);
         const mB = getObjectMetrics(objB);
@@ -970,14 +1806,20 @@ function runParametricSolverCore(
         continue;
       }
 
-      // Multi-object constraints: prioritize fixed object or moved object as reference
+      // Multi-object constraints: prioritize fixed object, then moved/edited object, then DCON-driven object
       let refId = gc.objectIds[0];
       const fixedInGroup = gc.objectIds.find((id) => fixedIds.has(id));
       const movedInGroup = gc.objectIds.find((id) => movedSet.has(id));
+      const dconInGroup =
+        gc.type === 'equal' || gc.type === 'parallel' || gc.type === 'perpendicular'
+          ? gc.objectIds.find((id) => singleDconObjIds.has(id))
+          : undefined;
       if (fixedInGroup) {
         refId = fixedInGroup;
       } else if (movedInGroup) {
         refId = movedInGroup;
+      } else if (dconInGroup) {
+        refId = dconInGroup;
       }
       const refObj = findObjectById(canvas, refId);
       if (!refObj) continue;
@@ -989,6 +1831,7 @@ function runParametricSolverCore(
         const otherObj = findObjectById(canvas, otherId);
         if (!otherObj) continue;
         const mOther = getObjectMetrics(otherObj);
+        const otherSymPartners = symByObj.get(otherId) || [];
 
         if (gc.type === 'concentric') {
           if (Math.hypot(mOther.center.x - mRef.center.x, mOther.center.y - mRef.center.y) > 0.2) {
@@ -1016,12 +1859,30 @@ function runParametricSolverCore(
           } else if (refObj.type === 'circle' || otherObj.type === 'circle') {
             const targetD = mRef.radius * 2;
             if (Math.abs(mOther.width - targetD) > 0.25 || Math.abs(mOther.height - targetD) > 0.25) {
-              setObjectDimensionsPx(otherObj, targetD, targetD, true);
+              resizeObjectPreservingSeams(
+                canvas,
+                otherObj,
+                targetD,
+                targetD,
+                seams,
+                fixedIds,
+                symmetricPairs,
+                otherSymPartners
+              );
               iterChanged = true;
             }
           } else {
             if (Math.abs(mOther.width - mRef.width) > 0.25 || Math.abs(mOther.height - mRef.height) > 0.25) {
-              setObjectDimensionsPx(otherObj, mRef.width, mRef.height, true);
+              resizeObjectPreservingSeams(
+                canvas,
+                otherObj,
+                mRef.width,
+                mRef.height,
+                seams,
+                fixedIds,
+                symmetricPairs,
+                otherSymPartners
+              );
               iterChanged = true;
             }
           }
@@ -1078,22 +1939,109 @@ function runParametricSolverCore(
             }
           }
         } else if (gc.type === 'coincident') {
-          const ptsA = getAnchorPoints(refObj);
-          const ptsB = getAnchorPoints(otherObj);
-          let bestDist = Infinity;
-          let bestShift = { dx: 0, dy: 0 };
-          for (const pa of ptsA) {
-            for (const pb of ptsB) {
-              const d = Math.hypot(pa.x - pb.x, pa.y - pb.y);
-              if (d < bestDist) {
-                bestDist = d;
-                bestShift = { dx: pa.x - pb.x, dy: pa.y - pb.y };
+          const cs = gc.coincidentSeam;
+          const ca = gc.coincidentAnchors;
+          if (
+            cs &&
+            ((cs.idA === refId && cs.idB === otherId) || (cs.idB === refId && cs.idA === otherId))
+          ) {
+            const effDir: 1 | -1 = cs.idA === refId ? cs.dir : ((-cs.dir) as 1 | -1);
+            const frameDeg = getCanonicalFrameDeg(mRef.angle);
+            const frame = getFrameFromDeg(frameDeg);
+            const bRef = projectObjectBounds(refObj, frame);
+            const bOther = projectObjectBounds(otherObj, frame);
+            let shiftU = 0;
+            let shiftV = 0;
+            if (cs.axis === 'x') {
+              const targetEdge = effDir === 1 ? bRef.uMax : bRef.uMin;
+              const curEdge = effDir === 1 ? bOther.uMin : bOther.uMax;
+              shiftU = targetEdge - curEdge;
+              if (cs.alignOrth === 'min') shiftV = bRef.vMin - bOther.vMin;
+              else if (cs.alignOrth === 'max') shiftV = bRef.vMax - bOther.vMax;
+              else if (cs.alignOrth === 'center') {
+                shiftV = (bRef.vMin + bRef.vMax) / 2 - (bOther.vMin + bOther.vMax) / 2;
+              }
+            } else {
+              const targetEdge = effDir === 1 ? bRef.vMax : bRef.vMin;
+              const curEdge = effDir === 1 ? bOther.vMin : bOther.vMax;
+              shiftV = targetEdge - curEdge;
+              if (cs.alignOrth === 'min') shiftU = bRef.uMin - bOther.uMin;
+              else if (cs.alignOrth === 'max') shiftU = bRef.uMax - bOther.uMax;
+              else if (cs.alignOrth === 'center') {
+                shiftU = (bRef.uMin + bRef.uMax) / 2 - (bOther.uMin + bOther.uMax) / 2;
               }
             }
-          }
-          if (bestDist > 0.25) {
-            setObjectCenter(otherObj, mOther.center.x + bestShift.dx, mOther.center.y + bestShift.dy);
-            iterChanged = true;
+            const dx = shiftU * frame.ux + shiftV * frame.vx;
+            const dy = shiftU * frame.uy + shiftV * frame.vy;
+            if (Math.hypot(dx, dy) > 0.25) {
+              setObjectCenter(otherObj, mOther.center.x + dx, mOther.center.y + dy);
+              const excl = new Set<string>([refId]);
+              if (Math.abs(shiftU) > 0.25) {
+                shiftSeamChainAlongAxis(
+                  canvas,
+                  seams,
+                  otherId,
+                  'u',
+                  shiftU > 0 ? 1 : -1,
+                  shiftU,
+                  frameDeg,
+                  fixedIds,
+                  symmetricPairs,
+                  excl
+                );
+              }
+              if (Math.abs(shiftV) > 0.25) {
+                shiftSeamChainAlongAxis(
+                  canvas,
+                  seams,
+                  otherId,
+                  'v',
+                  shiftV > 0 ? 1 : -1,
+                  shiftV,
+                  frameDeg,
+                  fixedIds,
+                  symmetricPairs,
+                  excl
+                );
+              }
+              iterChanged = true;
+            }
+          } else if (
+            ca &&
+            ((ca.idA === refId && ca.idB === otherId) || (ca.idB === refId && ca.idA === otherId))
+          ) {
+            const ptsA = getAnchorPoints(refObj);
+            const ptsB = getAnchorPoints(otherObj);
+            const idxRef = ca.idA === refId ? ca.idxA : ca.idxB;
+            const idxOther = ca.idA === refId ? ca.idxB : ca.idxA;
+            const pa = ptsA[idxRef] ?? ptsA[0];
+            const pb = ptsB[idxOther] ?? ptsB[0];
+            if (pa && pb) {
+              const dx = pa.x - pb.x;
+              const dy = pa.y - pb.y;
+              if (Math.hypot(dx, dy) > 0.25) {
+                setObjectCenter(otherObj, mOther.center.x + dx, mOther.center.y + dy);
+                iterChanged = true;
+              }
+            }
+          } else {
+            const ptsA = getAnchorPoints(refObj);
+            const ptsB = getAnchorPoints(otherObj);
+            let bestDist = Infinity;
+            let bestShift = { dx: 0, dy: 0 };
+            for (const pa of ptsA) {
+              for (const pb of ptsB) {
+                const d = Math.hypot(pa.x - pb.x, pa.y - pb.y);
+                if (d < bestDist) {
+                  bestDist = d;
+                  bestShift = { dx: pa.x - pb.x, dy: pa.y - pb.y };
+                }
+              }
+            }
+            if (bestDist > 0.25) {
+              setObjectCenter(otherObj, mOther.center.x + bestShift.dx, mOther.center.y + bestShift.dy);
+              iterChanged = true;
+            }
           }
         }
       }
@@ -1172,6 +2120,7 @@ export function createDimConstraint(
     // Prevent duplicate conflicting DCON of same kind on exact same object(s)
     const duplicate = state.dimConstraints.find(
       (d) =>
+        !d.anchors &&
         d.kind === kind &&
         d.objectIds.length === objectIds.length &&
         d.objectIds.every((id) => objectIds.includes(id))
@@ -1235,8 +2184,107 @@ export function createDimConstraint(
       dimConstraints: [...state.dimConstraints, created],
     };
 
-    const solved = solveParametricSystem(canvas, nextState, unit);
+    const solved = solveParametricSystem(canvas, nextState, unit, { movedObjectIds: objectIds });
     return { state: solved.nextState, created };
+  });
+}
+
+function sameDimAnchor(a: DimAnchorRef, b: DimAnchorRef): boolean {
+  if ((a.objectId || '') !== (b.objectId || '')) return false;
+  if (a.objectId) {
+    return Math.abs((a.nx ?? 0) - (b.nx ?? 0)) < 1e-3 && Math.abs((a.ny ?? 0) - (b.ny ?? 0)) < 1e-3;
+  }
+  return Math.hypot(a.worldX - b.worldX, a.worldY - b.worldY) < 1;
+}
+
+export function createDimConstraintFromPoints(
+  canvas: fabric.Canvas,
+  state: ParametricState,
+  kind: 'horizontal' | 'vertical' | 'aligned',
+  a1: DimAnchorRef,
+  a2: DimAnchorRef,
+  placePt: { x: number; y: number },
+  unit: UnitType,
+  customExpression?: string
+): { state: ParametricState; created?: DimensionalConstraint; error?: string } {
+  return withUnwrappedActiveSelection(canvas, () => {
+    const objectIds = Array.from(
+      new Set([a1.objectId, a2.objectId].filter((id): id is string => Boolean(id)))
+    );
+    if (objectIds.length === 0) {
+      return {
+        state,
+        error: 'Pick at least one point attached to an object (endpoint, midpoint, corner, or center).',
+      };
+    }
+
+    const p1 = resolveDimAnchorScene(canvas, a1);
+    const p2 = resolveDimAnchorScene(canvas, a2);
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const distPx = kind === 'horizontal' ? Math.abs(dx) : kind === 'vertical' ? Math.abs(dy) : Math.hypot(dx, dy);
+
+    const sameObj = Boolean(a1.objectId && a1.objectId === a2.objectId);
+    if (sameDimAnchor(a1, a2) || (sameObj && distPx < 0.5)) {
+      return {
+        state,
+        error: 'Picked points have zero distance along this direction. Pick two distinct points or switch mode.',
+      };
+    }
+
+    const duplicate = state.dimConstraints.find(
+      (d) =>
+        d.anchors &&
+        d.kind === kind &&
+        ((sameDimAnchor(d.anchors[0], a1) && sameDimAnchor(d.anchors[1], a2)) ||
+          (sameDimAnchor(d.anchors[0], a2) && sameDimAnchor(d.anchors[1], a1)))
+    );
+    if (duplicate) {
+      return {
+        state,
+        created: duplicate,
+        error: `${duplicate.name} (${kind}) already constrains these points — click its badge to edit.`,
+      };
+    }
+
+    let signedOffset = 0;
+    if (kind === 'horizontal') {
+      signedOffset = placePt.y - (p1.y + p2.y) / 2;
+    } else if (kind === 'vertical') {
+      signedOffset = placePt.x - (p1.x + p2.x) / 2;
+    } else {
+      const angle = Math.atan2(dy, dx);
+      const nx = Math.sin(angle);
+      const ny = -Math.cos(angle);
+      signedOffset = (placePt.x - p1.x) * nx + (placePt.y - p1.y) * ny;
+    }
+
+    const decimals = UNITS_DATA[unit]?.decimals ?? 2;
+    const measuredVal = pxToUnit(distPx, unit, decimals);
+    const name = generateNextDimName(state, kind);
+    const expression = customExpression?.trim() || String(measuredVal);
+
+    const created: DimensionalConstraint = {
+      id: `dcon-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      kind,
+      objectIds,
+      expression,
+      value: measuredVal,
+      offset: Math.max(12, Math.abs(signedOffset)),
+      signedOffset,
+      anchors: [a1, a2],
+    };
+
+    const nextState: ParametricState = {
+      ...state,
+      showConstraints: true,
+      dimConstraints: [...state.dimConstraints, created],
+    };
+
+    const solved = solveParametricSystem(canvas, nextState, unit, { movedObjectIds: objectIds });
+    const finalCreated = solved.nextState.dimConstraints.find((d) => d.id === created.id) || created;
+    return { state: solved.nextState, created: finalCreated };
   });
 }
 
@@ -1280,6 +2328,8 @@ export function createGeomConstraint(
     let fixedTop: number | undefined;
     let fixedCenterX: number | undefined;
     let fixedCenterY: number | undefined;
+    let coincidentSeam: GeometricConstraint['coincidentSeam'];
+    let coincidentAnchors: GeometricConstraint['coincidentAnchors'];
 
     if (type === 'fix') {
       const targetFix = selected[0];
@@ -1304,6 +2354,10 @@ export function createGeomConstraint(
           axisPos = (mA.center.y + mB.center.y) / 2;
         }
       }
+    } else if (type === 'coincident' && selected.length >= 2) {
+      const spec = detectCoincidentSpec(selected[0], selected[1], objectIds[0], objectIds[1], 1e6, 0.45);
+      coincidentSeam = spec.coincidentSeam;
+      coincidentAnchors = spec.coincidentAnchors;
     }
 
     const created: GeometricConstraint = {
@@ -1316,6 +2370,8 @@ export function createGeomConstraint(
       fixedTop,
       fixedCenterX,
       fixedCenterY,
+      coincidentSeam,
+      coincidentAnchors,
       enabled: true,
     };
 
@@ -1416,25 +2472,30 @@ export function autoConstrainObjects(
           }
         }
 
-        // Coincident endpoints/corners within 10px (when not concentric)
+        // Coincident edges/endpoints/corners within 10px (when not concentric)
         if (centerDist > 12 && !hasConstraint('coincident', pairIds)) {
-          const ptsA = getAnchorPoints(A.obj);
-          const ptsB = getAnchorPoints(B.obj);
-          let touches = false;
-          for (const pa of ptsA) {
-            for (const pb of ptsB) {
-              if (Math.hypot(pa.x - pb.x, pa.y - pb.y) <= 10) {
-                touches = true;
-                break;
+          const spec = detectCoincidentSpec(A.obj, B.obj, A.m.id, B.m.id, 10, 0.2);
+          let touches = Boolean(spec.coincidentSeam);
+          if (!touches) {
+            const ptsA = getAnchorPoints(A.obj);
+            const ptsB = getAnchorPoints(B.obj);
+            for (const pa of ptsA) {
+              for (const pb of ptsB) {
+                if (Math.hypot(pa.x - pb.x, pa.y - pb.y) <= 10) {
+                  touches = true;
+                  break;
+                }
               }
+              if (touches) break;
             }
-            if (touches) break;
           }
           if (touches) {
             pushConstraint({
               id: `gcon-auto-${Date.now()}-${addedCount}`,
               type: 'coincident',
               objectIds: pairIds,
+              coincidentSeam: spec.coincidentSeam,
+              coincidentAnchors: spec.coincidentSeam ? undefined : spec.coincidentAnchors,
               enabled: true,
             });
           }
@@ -1572,7 +2633,83 @@ export function computeParametricOverlays(
     const prefix = d.kind === 'diameter' ? 'Ø ' : d.kind === 'radius' ? 'R ' : d.kind === 'angular' ? '∠ ' : '';
     const label = hasFormula ? `${d.name} = ${d.expression} (${prefix}${valStr}${unitTag})` : `${d.name} = ${prefix}${valStr}${unitTag}`;
 
-    if (d.objectIds.length === 1) {
+    if (d.anchors && d.anchors.length === 2) {
+      const p1 = resolveDimAnchorScene(canvas, d.anchors[0]);
+      const p2 = resolveDimAnchorScene(canvas, d.anchors[1]);
+      if (d.kind === 'horizontal') {
+        const y = (p1.y + p2.y) / 2 + (d.signedOffset ?? -offset);
+        dimCallouts.push({
+          id: d.id,
+          name: d.name,
+          expression: d.expression,
+          value: d.value,
+          kind: d.kind,
+          label,
+          error: d.error,
+          x1: p1.x,
+          y1: y,
+          x2: p2.x,
+          y2: y,
+          extX1: p1.x,
+          extY1: p1.y,
+          extX2: p2.x,
+          extY2: p2.y,
+          midX: (p1.x + p2.x) / 2,
+          midY: y,
+        });
+      } else if (d.kind === 'vertical') {
+        const x = (p1.x + p2.x) / 2 + (d.signedOffset ?? offset);
+        dimCallouts.push({
+          id: d.id,
+          name: d.name,
+          expression: d.expression,
+          value: d.value,
+          kind: d.kind,
+          label,
+          error: d.error,
+          x1: x,
+          y1: p1.y,
+          x2: x,
+          y2: p2.y,
+          extX1: p1.x,
+          extY1: p1.y,
+          extX2: p2.x,
+          extY2: p2.y,
+          midX: x,
+          midY: (p1.y + p2.y) / 2,
+        });
+      } else {
+        const dx = p2.x - p1.x;
+        const dy = p2.y - p1.y;
+        const len = Math.hypot(dx, dy) || 1;
+        const nx = dy / len;
+        const ny = -dx / len;
+        const sOff = d.signedOffset ?? offset;
+        const sx1 = p1.x + nx * sOff;
+        const sy1 = p1.y + ny * sOff;
+        const sx2 = p2.x + nx * sOff;
+        const sy2 = p2.y + ny * sOff;
+        dimCallouts.push({
+          id: d.id,
+          name: d.name,
+          expression: d.expression,
+          value: d.value,
+          kind: d.kind,
+          label,
+          error: d.error,
+          x1: sx1,
+          y1: sy1,
+          x2: sx2,
+          y2: sy2,
+          extX1: p1.x,
+          extY1: p1.y,
+          extX2: p2.x,
+          extY2: p2.y,
+          midX: (sx1 + sx2) / 2,
+          midY: (sy1 + sy2) / 2,
+        });
+      }
+    } else if (d.objectIds.length === 1) {
       const obj = findObjectById(canvas, d.objectIds[0]);
       if (!obj) continue;
       const m = getObjectMetrics(obj);

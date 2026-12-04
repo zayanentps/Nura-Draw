@@ -12,10 +12,12 @@ import {
   Eye,
   EyeOff,
   Check,
+  Crosshair,
 } from 'lucide-react';
 import {
   DimConstraintKind,
   GeometricConstraintType,
+  ParamPickMode,
   ParametricState,
   ParametricVariable,
   ThemeMode,
@@ -111,6 +113,7 @@ interface ParametersManagerModalProps {
   onAutoConstrain: () => void;
   onAddDimConstraint?: (kind: DimConstraintKind) => void;
   onAddGeomConstraint?: (type: GeometricConstraintType) => void;
+  onStartParamPick?: (mode?: ParamPickMode) => void;
   unit: UnitType;
   theme?: ThemeMode;
 }
@@ -124,6 +127,7 @@ export const ParametersManagerModal: React.FC<ParametersManagerModalProps> = ({
   onAutoConstrain,
   onAddDimConstraint,
   onAddGeomConstraint,
+  onStartParamPick,
   unit,
   theme = 'light',
 }) => {
@@ -373,6 +377,20 @@ export const ParametersManagerModal: React.FC<ParametersManagerModalProps> = ({
           />
 
           <div className="flex flex-wrap items-center gap-1 text-[10.5px]">
+            {onStartParamPick && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onStartParamPick('auto');
+                }}
+                title="Pick endpoints, midpoints, corners, or centers directly on canvas to place a parameter"
+                className="px-2 py-0.5 rounded-xs bg-sky-600 hover:bg-sky-500 text-white font-medium flex items-center gap-1 mr-1 cursor-pointer"
+              >
+                <Crosshair className="w-3 h-3" />
+                <span>Pick Points on Canvas...</span>
+              </button>
+            )}
             <span className="opacity-70 mr-1">
               Selection ({selectedCount}):
             </span>

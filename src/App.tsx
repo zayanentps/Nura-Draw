@@ -20,6 +20,9 @@ import {
   ParametricState,
   GeometricConstraintType,
   DimConstraintKind,
+  DimAnchorRef,
+  DimensionalConstraint,
+  ParamPickMode,
   SmartFillConfig,
   PendingImportItem,
   ImportPlacementSpec,
@@ -92,6 +95,7 @@ import {
 } from './utils/bitmapEngine';
 import { QrCodeModal } from './components/QrCodeModal';
 import { RandomFillerModal } from './components/RandomFillerModal';
+import { NotchToolModal } from './components/NotchToolModal';
 import { FountainFillModal } from './components/FountainFillModal';
 import { OutlineColorModal } from './components/OutlineColorModal';
 import { MetallicTextModal } from './components/MetallicTextModal';
@@ -107,9 +111,11 @@ import {
   EMPTY_PARAMETRIC_STATE,
   solveParametricSystem,
   createDimConstraint,
+  createDimConstraintFromPoints,
   createGeomConstraint,
   autoConstrainObjects,
   pruneOrphanedConstraints,
+  evaluateParametricExpressions,
 } from './utils/parametricEngine';
 import {
   ProjectTimerWindow,
@@ -433,6 +439,7 @@ export default function App() {
   parametricStateRef.current = parametricState;
   const isSolvingParametricRef = useRef<boolean>(false);
   const [showParametersManager, setShowParametersManager] = useState<boolean>(false);
+  const [paramPickMode, setParamPickMode] = useState<ParamPickMode>('auto');
 
   // Text Menu State & Dialogs
   const [activeTextDialog, setActiveTextDialog] = useState<TextDialogKind>(null);
@@ -456,6 +463,9 @@ export default function App() {
   const [printPreviewImages, setPrintPreviewImages] = useState<string[]>([]);
   const [printPreviewImpositionDefault, setPrintPreviewImpositionDefault] = useState<boolean>(false);
   const handleOpenPrintPreviewRef = useRef<() => void>(() => {});
+  const handleSaveDocumentRef = useRef<() => void>(() => {});
+  const handleSaveAsRef = useRef<() => void>(() => {});
+  const handleCloseDocumentRef = useRef<() => void>(() => {});
   const [printMergeDataset, setPrintMergeDataset] = useState<PrintMergeDataset | null>(null);
   const [showPrintMergeWizard, setShowPrintMergeWizard] = useState<boolean>(false);
   const [showPrintMergeToolbar, setShowPrintMergeToolbar] = useState<boolean>(false);
@@ -465,7 +475,8 @@ export default function App() {
   const [recentFiles, setRecentFiles] = useState<{ name: string; savedAt: string; data?: string }[]>(() => {
     try {
       const raw = localStorage.getItem('nuradraw_recent_files');
-      return raw ? JSON.parse(raw) : [];
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.slice(0, 10) : [];
     } catch {
       return [];
     }
@@ -840,6 +851,7 @@ export default function App() {
   const [fitTextPathTarget, setFitTextPathTarget] = useState<fabric.FabricObject | null>(null);
   const [fitTextGroupTarget, setFitTextGroupTarget] = useState<fabric.Group | null>(null);
   const [showQrCodeModal, setShowQrCodeModal] = useState<boolean>(false);
+  const [showNotchModal, setShowNotchModal] = useState<boolean>(false);
   const [showFountainFillModal, setShowFountainFillModal] = useState<boolean>(false);
   const [showOutlineColorModal, setShowOutlineColorModal] = useState<boolean>(false);
 
@@ -1157,6 +1169,10 @@ export default function App() {
     'preEmbossObjectJson',
     'printMergeField',
     'printMergeType',
+    'isNotchedObject',
+    'isNotchedGroup',
+    'notchConfig',
+    'notchSource',
   ];
 
   // Push history state helper
@@ -2779,16 +2795,33 @@ export default function App() {
   }, [canvas, recordRepeatable]);
 
   const handleUpdateParametricState = useCallback(
-    (next: ParametricState, solve = false) => {
+    (next: ParametricState, solve = false, explicitDrivenIds?: string[]) => {
       if (!canvas || !solve) {
         parametricStateRef.current = next;
         setParametricState(next);
         if (canvas) (canvas as any).fire('parametric:updated');
         return;
       }
+      const prev = parametricStateRef.current;
+      const evalNext = evaluateParametricExpressions(next);
+      const drivenIds = new Set<string>(explicitDrivenIds || []);
+      const prevDimMap = new Map(prev.dimConstraints.map((d) => [d.id, d]));
+      for (const d of evalNext.dimConstraints) {
+        const old = prevDimMap.get(d.id);
+        if (
+          !old ||
+          old.expression !== d.expression ||
+          Math.abs((old.value ?? NaN) - (d.value ?? NaN)) > 1e-6
+        ) {
+          for (const id of d.objectIds) drivenIds.add(id);
+        }
+      }
       isSolvingParametricRef.current = true;
       try {
-        const res = solveParametricSystem(canvas, next, pageConfig.units, { iterations: 12 });
+        const res = solveParametricSystem(canvas, next, pageConfig.units, {
+          movedObjectIds: drivenIds.size > 0 ? Array.from(drivenIds) : undefined,
+          iterations: 12,
+        });
         parametricStateRef.current = res.nextState;
         setParametricState(res.nextState);
         const activeAfter = canvas.getActiveObject() || null;
@@ -2850,15 +2883,68 @@ export default function App() {
     [canvas, getSelectedTargetObjects, pageConfig.units, pushHistory, showToast, syncSelectedObjectProperties]
   );
 
+  const handleStartParamPick = useCallback(
+    (mode: ParamPickMode = 'auto') => {
+      setParamPickMode(mode);
+      setActiveTool('param_pick');
+      showToast('Pick Parameter Points: Click 1st endpoint / midpoint / center → Click 2nd point → Click to place');
+    },
+    [showToast]
+  );
+
+  const handleCreateDimConstraintFromPoints = useCallback(
+    (
+      kind: 'horizontal' | 'vertical' | 'aligned',
+      a1: DimAnchorRef,
+      a2: DimAnchorRef,
+      placePt: { x: number; y: number }
+    ): DimensionalConstraint | null => {
+      if (!canvas) return null;
+      isSolvingParametricRef.current = true;
+      try {
+        const res = createDimConstraintFromPoints(
+          canvas,
+          parametricStateRef.current,
+          kind,
+          a1,
+          a2,
+          placePt,
+          pageConfig.units
+        );
+        if (res.error) {
+          showToast(res.error);
+          return null;
+        }
+        parametricStateRef.current = res.state;
+        setParametricState(res.state);
+        const activeAfter = canvas.getActiveObject() || null;
+        setSelectedObject(activeAfter);
+        syncSelectedObjectProperties(activeAfter);
+        canvas.requestRenderAll();
+        (canvas as any).fire('parametric:updated');
+        pushHistory(`DCON ${kind} (Pick)`);
+        socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+        if (res.created) {
+          showToast(`Placed ${res.created.name} = ${res.created.expression}`);
+        }
+        return res.created || null;
+      } finally {
+        isSolvingParametricRef.current = false;
+      }
+    },
+    [canvas, pageConfig.units, pushHistory, showToast, syncSelectedObjectProperties]
+  );
+
   const handleEditDimConstraint = useCallback(
     (dimId: string, newExpression: string) => {
+      const targetDim = parametricStateRef.current.dimConstraints.find((d) => d.id === dimId);
       const next: ParametricState = {
         ...parametricStateRef.current,
         dimConstraints: parametricStateRef.current.dimConstraints.map((d) =>
           d.id === dimId ? { ...d, expression: newExpression } : d
         ),
       };
-      handleUpdateParametricState(next, true);
+      handleUpdateParametricState(next, true, targetDim?.objectIds);
     },
     [handleUpdateParametricState]
   );
@@ -4118,9 +4204,9 @@ export default function App() {
       if (isCtrlOrCmd && !e.altKey && keyUpper === 'S') {
         e.preventDefault();
         if (e.shiftKey) {
-          handleSaveAs();
+          handleSaveAsRef.current();
         } else {
-          handleSaveDocument();
+          handleSaveDocumentRef.current();
         }
         return;
       }
@@ -4129,7 +4215,7 @@ export default function App() {
       if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'W') {
         e.preventDefault();
         e.stopPropagation();
-        handleCloseDocument();
+        handleCloseDocumentRef.current();
         return;
       }
 
@@ -4767,7 +4853,7 @@ export default function App() {
         if (canvas?.getActiveObject()) {
           setShowOutlineColorModal((prev) => !prev);
         } else {
-          handleSaveAs();
+          handleSaveAsRef.current();
         }
         return;
       }
@@ -4849,9 +4935,6 @@ export default function App() {
     handleSwitchFillOutline,
     handleAlign,
     handleDistribute,
-    handleCloseDocument,
-    handleSaveDocument,
-    handleSaveAs,
     handleZoomMode,
     handleExitFocusMode,
     handleDelete,
@@ -7279,13 +7362,28 @@ export default function App() {
       data: serializedCanvas,
     };
     setRecentFiles((prev) => {
-      const next = [entry, ...prev.filter((r) => r.name !== name)].slice(0, 8);
-      try {
-        localStorage.setItem('nuradraw_recent_files', JSON.stringify(next));
-      } catch {}
+      const next = [entry, ...prev.filter((r) => r.name !== name)].slice(0, 10);
+      // Persist cleanly up to 10 entries; if quota exceeded, strip heavy canvas JSON from oldest entries first
+      let toStore = next;
+      for (let trimFrom = next.length - 1; trimFrom >= 0; trimFrom--) {
+        try {
+          localStorage.setItem('nuradraw_recent_files', JSON.stringify(toStore));
+          break;
+        } catch {
+          toStore = toStore.map((item, i) => (i >= trimFrom ? { name: item.name, savedAt: item.savedAt } : item));
+        }
+      }
       return next;
     });
   }, []);
+
+  const handleClearRecentFiles = useCallback(() => {
+    setRecentFiles([]);
+    try {
+      localStorage.removeItem('nuradraw_recent_files');
+    } catch {}
+    showToast('Cleared recent saved files list');
+  }, [showToast]);
 
   // Open project file (.ndr / .nuradraw / .json / .svg)
   const handleOpenJSONFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -7310,7 +7408,6 @@ export default function App() {
       const json = JSON.stringify(canvas.toObject(SERIALIZE_PROPERTIES as any));
       lastSavedSnapshotRef.current = json;
       setIsDirty(false);
-      recordRecentFile(file.name, json);
       pushHistory();
       socketService.sendCanvasUpdate(canvas.toJSON(), 'sync');
       showToast(`Opened "${file.name}"`);
@@ -7450,7 +7547,6 @@ export default function App() {
             });
             if (ok) {
               setDocumentName(file.name);
-              recordRecentFile(file.name, JSON.stringify(canvas.toObject(SERIALIZE_PROPERTIES as any)));
               pushHistory();
               showToast(`Imported project "${file.name}"`);
             } else {
@@ -7503,6 +7599,9 @@ export default function App() {
     setExportDefaultFormat('ndr');
     setShowExportModal(true);
   }, [canvas, handleExitGroupEdit]);
+
+  handleSaveDocumentRef.current = handleSaveDocument;
+  handleSaveAsRef.current = handleSaveAs;
 
   const handleSaveToCloud = useCallback(() => {
     if (!canvas) return;
@@ -8175,6 +8274,8 @@ export default function App() {
     }
   }, [docTabs, activeDocTab, canvas, restoreTabSnapshot]);
 
+  handleCloseDocumentRef.current = handleCloseDocument;
+
   const handleCloseAllDocuments = useCallback(() => {
     groupEditStackRef.current = [];
     setGroupEditStack([]);
@@ -8831,8 +8932,8 @@ export default function App() {
           const group = await traceObjectAndPlaceOnCanvas(canvas, active, {
             mode: 'quick',
             preset: 'Quick Trace',
-            detail: 65,
-            smoothing: 25,
+            detail: 78,
+            smoothing: 35,
             colorCount: 16,
             removeBg: true,
             deleteOriginal: false,
@@ -9004,6 +9105,7 @@ export default function App() {
         onOpenFromCloud={() => setShowCloudModal(true)}
         recentFiles={recentFiles}
         onOpenRecent={handleOpenRecent}
+        onClearRecentFiles={handleClearRecentFiles}
         onCloseDocument={handleCloseDocument}
         onCloseAllDocuments={handleCloseAllDocuments}
         onSave={handleSaveDocument}
@@ -9094,6 +9196,8 @@ export default function App() {
         onEffectAction={handleEffectAction}
         onOpenQrCode={() => setShowQrCodeModal(true)}
         onOpenRandomFiller={() => setShowRandomFillerModal(true)}
+        showNotchTool={showNotchModal}
+        onOpenNotchTool={() => setShowNotchModal(true)}
         showProjectTimer={showProjectTimer}
         onToggleProjectTimer={() => setShowProjectTimer((prev) => !prev)}
         projectTimerSeconds={currentTimerState.totalSeconds}
@@ -9112,6 +9216,9 @@ export default function App() {
         onOpenParametersManager={() => setShowParametersManager(true)}
         onAddDimConstraint={handleAddDimConstraint}
         onAddGeomConstraint={handleAddGeomConstraint}
+        paramPickMode={paramPickMode}
+        onChangeParamPickMode={setParamPickMode}
+        onStartParamPick={handleStartParamPick}
         onAutoConstrain={handleAutoConstrain}
         onToggleShowConstraints={() =>
           setParametricState((prev) => ({ ...prev, showConstraints: !prev.showConstraints }))
@@ -9297,6 +9404,9 @@ export default function App() {
           showScrollbars={showScrollbars}
           onObjectsCountChange={(cnt) => setHasCanvasObjects(cnt > 0)}
           parametricState={parametricState}
+          paramPickMode={paramPickMode}
+          onChangeParamPickMode={setParamPickMode}
+          onCreateDimConstraintFromPoints={handleCreateDimConstraintFromPoints}
           onEditDimConstraint={handleEditDimConstraint}
           onDeleteDimConstraint={handleDeleteDimConstraint}
           onDeleteGeomConstraint={handleDeleteGeomConstraint}
@@ -9533,10 +9643,10 @@ export default function App() {
                 {recentFiles.length > 0 && (
                   <div>
                     <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-2">
-                      Recent Nura Draw (.ndr) Files
+                      Recent Saved Files (Max 10)
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      {recentFiles.map((rf) => (
+                      {recentFiles.slice(0, 10).map((rf) => (
                         <button
                           key={rf.name}
                           onClick={() => {
@@ -9735,6 +9845,7 @@ export default function App() {
         onAutoConstrain={handleAutoConstrain}
         onAddDimConstraint={handleAddDimConstraint}
         onAddGeomConstraint={handleAddGeomConstraint}
+        onStartParamPick={handleStartParamPick}
         unit={pageConfig.units}
         theme={theme}
       />
@@ -9876,6 +9987,26 @@ export default function App() {
         onCanvasUpdated={(label) => {
           pushHistory(label);
           setSelectedObject(canvas?.getActiveObject() || null);
+          if (canvas) {
+            socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+          }
+        }}
+        onToast={showToast}
+      />
+
+      {/* Dieline Notch Tool Window */}
+      <NotchToolModal
+        isOpen={showNotchModal}
+        onClose={() => setShowNotchModal(false)}
+        canvas={canvas}
+        selectedObject={selectedObject}
+        documentUnit={pageConfig.units}
+        theme={theme}
+        onSelectionSync={(nextObj) => {
+          setSelectedObject(nextObj);
+        }}
+        onCommitHistory={(label) => {
+          pushHistory(label);
           if (canvas) {
             socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
           }

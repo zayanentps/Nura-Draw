@@ -20,12 +20,20 @@ import {
   ZoomPresetMode,
   SymmetryConfig,
   ParametricState,
+  DimAnchorRef,
+  DimensionalConstraint,
+  ParamPickMode,
   SmartFillConfig,
   PendingImportItem,
   ImportPlacementSpec,
 } from '../types';
 import { getSymmetryAxisLines } from '../utils/symmetryEngine';
-import { computeParametricOverlays } from '../utils/parametricEngine';
+import {
+  computeParametricOverlays,
+  encodeDimAnchorRef,
+  findObjectById,
+  getObjectMetrics,
+} from '../utils/parametricEngine';
 import { smartFillAtPoint } from '../utils/smartFillEngine';
 import {
   ensureObjectId,
@@ -405,6 +413,56 @@ function resolveEventTarget(
       ) {
         return obj;
       }
+    }
+  }
+  return null;
+}
+
+function findTopmostParametricObjectAtPoint(
+  canvas: fabric.Canvas,
+  pt: { x: number; y: number },
+  tolScene: number
+): fabric.FabricObject | null {
+  const objs = canvas.getObjects();
+  const fPt = new fabric.Point(pt.x, pt.y);
+  for (let i = objs.length - 1; i >= 0; i--) {
+    const obj = objs[i];
+    if (
+      obj.visible === false ||
+      (obj as any).isGuideline ||
+      (obj as any).isDimension ||
+      (obj as any).excludeFromExport
+    ) {
+      continue;
+    }
+    if (obj.type === 'line') {
+      const m = getObjectMetrics(obj);
+      if (m.p1 && m.p2) {
+        const vx = m.p2.x - m.p1.x;
+        const vy = m.p2.y - m.p1.y;
+        const lenSq = vx * vx + vy * vy;
+        const t =
+          lenSq > 1e-6
+            ? Math.max(0, Math.min(1, ((pt.x - m.p1.x) * vx + (pt.y - m.p1.y) * vy) / lenSq))
+            : 0;
+        const projX = m.p1.x + t * vx;
+        const projY = m.p1.y + t * vy;
+        if (Math.hypot(pt.x - projX, pt.y - projY) <= tolScene) return obj;
+      }
+      continue;
+    }
+    if (typeof obj.containsPoint === 'function' && obj.containsPoint(fPt)) {
+      return obj;
+    }
+    const br = typeof obj.getBoundingRect === 'function' ? obj.getBoundingRect() : null;
+    if (
+      br &&
+      pt.x >= br.left - tolScene &&
+      pt.x <= br.left + br.width + tolScene &&
+      pt.y >= br.top - tolScene &&
+      pt.y <= br.top + br.height + tolScene
+    ) {
+      return obj;
     }
   }
   return null;
@@ -1141,6 +1199,14 @@ interface NuraCanvasProps {
   onObjectsCountChange?: (count: number) => void;
   dimensionConfig?: DimensionConfig;
   parametricState?: ParametricState;
+  paramPickMode?: ParamPickMode;
+  onChangeParamPickMode?: (mode: ParamPickMode) => void;
+  onCreateDimConstraintFromPoints?: (
+    kind: 'horizontal' | 'vertical' | 'aligned',
+    a1: DimAnchorRef,
+    a2: DimAnchorRef,
+    placePt: { x: number; y: number }
+  ) => DimensionalConstraint | null;
   onEditDimConstraint?: (dimId: string, newExpression: string) => void;
   onDeleteDimConstraint?: (dimId: string) => void;
   onDeleteGeomConstraint?: (geomId: string) => void;
@@ -1252,6 +1318,9 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   onObjectsCountChange,
   dimensionConfig,
   parametricState,
+  paramPickMode = 'auto',
+  onChangeParamPickMode,
+  onCreateDimConstraintFromPoints,
   onEditDimConstraint,
   onDeleteDimConstraint,
   onDeleteGeomConstraint,
@@ -1264,6 +1333,10 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   onCancelPendingImport,
   onImportDroppedFile,
 }) => {
+  const paramPickModeRef = useRef<ParamPickMode>(paramPickMode);
+  paramPickModeRef.current = paramPickMode;
+  const onCreateDimConstraintFromPointsRef = useRef(onCreateDimConstraintFromPoints);
+  onCreateDimConstraintFromPointsRef.current = onCreateDimConstraintFromPoints;
   const objectOriginRef = useRef<number>(objectOrigin);
   objectOriginRef.current = objectOrigin;
   const pendingImportRef = useRef<PendingImportItem | null>(pendingImport);
@@ -1351,10 +1424,18 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   const lastDrawnPointRef = useRef<{ x: number; y: number } | null>(null);
   const activeTempShapeRef = useRef<fabric.FabricObject | null>(null);
 
-  // Multi-step Dimension tools (Parallel, H/V, Segment, Angular Dimension & 3-Point Callout) + Live SVG Preview
+  // Multi-step Dimension tools (Parallel, H/V, Segment, Angular Dimension & 3-Point Callout) + Point-Picked Parameter + Live SVG Preview
   const dimStepRef = useRef<{
     tool: 'dimension' | 'hv_dimension' | 'segment_dimension';
     p1: { x: number; y: number };
+    p2?: { x: number; y: number };
+    phase: 'p2' | 'place';
+    isDraggingP1P2?: boolean;
+  } | null>(null);
+  const paramPickStepRef = useRef<{
+    a1: DimAnchorRef;
+    p1: { x: number; y: number };
+    a2?: DimAnchorRef;
     p2?: { x: number; y: number };
     phase: 'p2' | 'place';
     isDraggingP1P2?: boolean;
@@ -1364,11 +1445,12 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   const [dimOverlay, setDimOverlay] = useState<
     | {
         kind: 'linear_preview';
-        tool: 'dimension' | 'hv_dimension' | 'segment_dimension';
+        tool: 'dimension' | 'hv_dimension' | 'segment_dimension' | 'param_pick';
         phase: 'p2' | 'place';
         p1: { x: number; y: number };
         p2: { x: number; y: number };
         cursor: { x: number; y: number };
+        pickMode?: ParamPickMode;
       }
     | { kind: 'angular'; vx: number; vy: number; p1?: { x: number; y: number }; cursor: { x: number; y: number } }
     | { kind: 'segment'; x1: number; y1: number; x2: number; y2: number; label: string }
@@ -2812,13 +2894,16 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     if (!['dimension', 'hv_dimension', 'segment_dimension'].includes(activeTool)) {
       dimStepRef.current = null;
     }
+    if (activeTool !== 'param_pick') {
+      paramPickStepRef.current = null;
+    }
     if (activeTool !== 'angular_dimension') {
       angularStepRef.current = null;
     }
     if (activeTool !== 'callout') {
       calloutStepRef.current = null;
     }
-    if (!['dimension', 'hv_dimension', 'angular_dimension', 'segment_dimension', 'callout', 'virtual_segment_delete'].includes(activeTool)) {
+    if (!['dimension', 'hv_dimension', 'angular_dimension', 'segment_dimension', 'callout', 'virtual_segment_delete', 'param_pick'].includes(activeTool)) {
       setDimOverlay(null);
     }
     if (activeTool !== 'crop') {
@@ -4483,6 +4568,182 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           onCanvasModified?.();
         }
         return;
+      }
+
+      // Interactive Parametric Point Picker (Pick Point 1 -> Pick Point 2 -> Click to Place & Edit)
+      if (activeTool === 'param_pick') {
+        const curStep = paramPickStepRef.current;
+        const forcedSnapCfg: SnapConfig = {
+          ...(currentSnap || {}),
+          enabled: true,
+          snapToGrid: Boolean(currentSnap?.snapToGrid),
+          snapToObjects: true,
+          snapToPage: true,
+          snapToGuidelines: currentSnap?.snapToGuidelines ?? true,
+          gridSize: currentSnap?.gridSize || 20,
+          snapThreshold: Math.max(16, currentSnap?.snapThreshold || 14),
+        };
+
+        const pickAnchorAt = (
+          rawPt: { x: number; y: number },
+          perpOrigin?: { x: number; y: number } | null,
+          allowOrtho = false
+        ): { pt: { x: number; y: number }; anchor: DimAnchorRef; label: string } => {
+          const osnap = findNearestOsnapPoint(
+            rawPt.x,
+            rawPt.y,
+            canvas.getObjects(),
+            null,
+            pageConfigRef.current,
+            forcedSnapCfg,
+            curZoom,
+            perpOrigin
+          );
+          const orthoActive = allowOrtho && isOrthoActive(currentSnap, evt.shiftKey);
+          const pt =
+            perpOrigin && orthoActive
+              ? projectPointWithOrthoAndOsnap(
+                  perpOrigin,
+                  rawPt,
+                  osnap ? { x: osnap.x, y: osnap.y } : null,
+                  orthoActive,
+                  true,
+                  curZoom
+                ).point
+              : osnap
+              ? { x: osnap.x, y: osnap.y }
+              : { x: rawPt.x, y: rawPt.y };
+
+          let ownerObj: fabric.FabricObject | null = null;
+          if (!osnap || (osnap.source !== 'page' && osnap.source !== 'grid')) {
+            if (osnap?.objectId) {
+              ownerObj = findObjectById(canvas, osnap.objectId);
+            }
+            if (!ownerObj) {
+              ownerObj = findTopmostParametricObjectAtPoint(canvas, pt, 6 / curZoom);
+            }
+          }
+          const label = osnap?.label || (ownerObj ? 'Point' : 'Canvas Point');
+          const anchor = encodeDimAnchorRef(ownerObj, pt, label);
+          return { pt, anchor, label };
+        };
+
+        if (!curStep) {
+          const picked = pickAnchorAt(pointer);
+          paramPickStepRef.current = {
+            a1: picked.anchor,
+            p1: picked.pt,
+            p2: picked.pt,
+            phase: 'p2',
+            isDraggingP1P2: true,
+          };
+          setDimOverlay({
+            kind: 'linear_preview',
+            tool: 'param_pick',
+            phase: 'p2',
+            p1: picked.pt,
+            p2: picked.pt,
+            cursor: picked.pt,
+            pickMode: paramPickModeRef.current,
+          });
+          setCadHud({
+            x: picked.pt.x,
+            y: picked.pt.y,
+            text: `P1 (${picked.label}) — Click 2nd point (Esc to cancel)`,
+          });
+          return;
+        }
+
+        if (curStep.phase === 'p2') {
+          const picked = pickAnchorAt(pointer, curStep.p1, true);
+          if (Math.hypot(picked.pt.x - curStep.p1.x, picked.pt.y - curStep.p1.y) < 3) {
+            return;
+          }
+          paramPickStepRef.current = {
+            a1: curStep.a1,
+            p1: curStep.p1,
+            a2: picked.anchor,
+            p2: picked.pt,
+            phase: 'place',
+            isDraggingP1P2: false,
+          };
+          setActivePolarGuide(null);
+          setDimOverlay({
+            kind: 'linear_preview',
+            tool: 'param_pick',
+            phase: 'place',
+            p1: curStep.p1,
+            p2: picked.pt,
+            cursor: picked.pt,
+            pickMode: paramPickModeRef.current,
+          });
+          setCadHud({
+            x: picked.pt.x,
+            y: picked.pt.y,
+            text: `P2 (${picked.label}) — Move & click where to place parameter`,
+          });
+          return;
+        }
+
+        if (curStep.phase === 'place' && curStep.p2 && curStep.a2) {
+          const osnapPlace = findNearestOsnapPoint(
+            pointer.x,
+            pointer.y,
+            canvas.getObjects(),
+            null,
+            pageConfigRef.current,
+            forcedSnapCfg,
+            curZoom
+          );
+          const placePt = osnapPlace ? { x: osnapPlace.x, y: osnapPlace.y } : { x: pointer.x, y: pointer.y };
+          const mode = paramPickModeRef.current;
+          const resolvedKind: 'horizontal' | 'vertical' | 'aligned' =
+            mode === 'horizontal' || mode === 'vertical' || mode === 'aligned'
+              ? mode
+              : computeHVDimensionGeometry(curStep.p1.x, curStep.p1.y, curStep.p2.x, curStep.p2.y, placePt).orientation;
+
+          const created = onCreateDimConstraintFromPointsRef.current?.(
+            resolvedKind,
+            curStep.a1,
+            curStep.a2,
+            placePt
+          );
+
+          paramPickStepRef.current = null;
+          setDimOverlay(null);
+          setActivePolarGuide(null);
+          setActiveSnapMarkers([]);
+          setHoverSnapMarker(null);
+          setCadHud(null);
+
+          if (created) {
+            let midX = (curStep.p1.x + curStep.p2.x) / 2;
+            let midY = (curStep.p1.y + curStep.p2.y) / 2;
+            if (resolvedKind === 'horizontal') {
+              midY = placePt.y;
+            } else if (resolvedKind === 'vertical') {
+              midX = placePt.x;
+            } else {
+              const ang = Math.atan2(curStep.p2.y - curStep.p1.y, curStep.p2.x - curStep.p1.x);
+              const nx = Math.sin(ang);
+              const ny = -Math.cos(ang);
+              const sOff = created.signedOffset ?? 0;
+              midX += nx * sOff;
+              midY += ny * sOff;
+            }
+            const sx = panRef.current.x + midX * curZoom;
+            const sy = panRef.current.y + midY * curZoom;
+            setEditingDim({
+              id: created.id,
+              name: created.name,
+              expr: created.expression,
+              x: sx,
+              y: sy,
+            });
+            onSelectTool('pick');
+          }
+          return;
+        }
       }
 
       // 3-Step Dimension Placement (Click P1 -> Click P2 (or Drag P1->P2) -> Move anywhere & Click P3 to place)
@@ -7008,18 +7269,34 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         setBezierPenPreview((prev) => (prev ? null : prev));
       }
 
-      // Multi-step Linear / HV / Segment Dimension Live Preview (P1 -> P2 -> Place anywhere P3)
-      if (['dimension', 'hv_dimension', 'segment_dimension'].includes(activeTool) && dimStepRef.current) {
-        const st = dimStepRef.current;
+      // Multi-step Linear / HV / Segment Dimension & Point-Picked Parameter Live Preview (P1 -> P2 -> Place anywhere P3)
+      if (
+        (['dimension', 'hv_dimension', 'segment_dimension'].includes(activeTool) && dimStepRef.current) ||
+        (activeTool === 'param_pick' && paramPickStepRef.current)
+      ) {
+        const isParamPick = activeTool === 'param_pick';
+        const st = isParamPick ? paramPickStepRef.current! : dimStepRef.current!;
+        const snapForPick: SnapConfig | undefined = isParamPick
+          ? {
+              ...(currentSnap || {}),
+              enabled: true,
+              snapToGrid: Boolean(currentSnap?.snapToGrid),
+              snapToObjects: true,
+              snapToPage: true,
+              snapToGuidelines: currentSnap?.snapToGuidelines ?? true,
+              gridSize: currentSnap?.gridSize || 20,
+              snapThreshold: Math.max(16, currentSnap?.snapThreshold || 14),
+            }
+          : currentSnap;
         const orthoActive = isOrthoActive(currentSnap, evt.shiftKey);
-        const osnap = currentSnap?.enabled
+        const osnap = snapForPick?.enabled
           ? findNearestOsnapPoint(
               pointer.x,
               pointer.y,
               canvas.getObjects(),
               null,
               pageConfigRef.current,
-              currentSnap,
+              snapForPick,
               curZoom,
               st.phase === 'p2' ? st.p1 : null
             )
@@ -7045,7 +7322,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             pointer,
             osnap ? { x: osnap.x, y: osnap.y } : null,
             orthoActive,
-            !!currentSnap?.enabled,
+            !!snapForPick?.enabled,
             curZoom
           );
           const curPt = polar.point;
@@ -7053,11 +7330,12 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           setActivePolarGuide(polar.polarGuide);
           setDimOverlay({
             kind: 'linear_preview',
-            tool: st.tool,
+            tool: isParamPick ? 'param_pick' : (st as any).tool,
             phase: 'p2',
             p1: st.p1,
             p2: curPt,
             cursor: curPt,
+            ...(isParamPick ? { pickMode: paramPickModeRef.current } : {}),
           });
           const len = Math.hypot(curPt.x - st.p1.x, curPt.y - st.p1.y);
           const formatted = formatDimensionValue(
@@ -7070,7 +7348,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           setCadHud({
             x: curPt.x,
             y: curPt.y,
-            text: `${formatted}  ∠ ${deg}°${polar.polarGuide?.isOrtho ? '  ORTHO' : ''} — Click P2`,
+            text: `${formatted}${osnap ? ` · ${osnap.label}` : ''}  ∠ ${deg}°${polar.polarGuide?.isOrtho ? '  ORTHO' : ''} — Click P2`,
           });
           return;
         }
@@ -7080,16 +7358,24 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           setActivePolarGuide(null);
           setDimOverlay({
             kind: 'linear_preview',
-            tool: st.tool,
+            tool: isParamPick ? 'param_pick' : (st as any).tool,
             phase: 'place',
             p1: st.p1,
             p2: st.p2,
             cursor: curPt,
+            ...(isParamPick ? { pickMode: paramPickModeRef.current } : {}),
           });
-          const measuredPx =
-            st.tool === 'hv_dimension'
-              ? computeHVDimensionGeometry(st.p1.x, st.p1.y, st.p2.x, st.p2.y, curPt).pxLen
-              : Math.hypot(st.p2.x - st.p1.x, st.p2.y - st.p1.y);
+          let measuredPx = Math.hypot(st.p2.x - st.p1.x, st.p2.y - st.p1.y);
+          if (isParamPick) {
+            const pm = paramPickModeRef.current;
+            if (pm === 'horizontal') measuredPx = Math.abs(st.p2.x - st.p1.x);
+            else if (pm === 'vertical') measuredPx = Math.abs(st.p2.y - st.p1.y);
+            else if (pm === 'auto') {
+              measuredPx = computeHVDimensionGeometry(st.p1.x, st.p1.y, st.p2.x, st.p2.y, curPt).pxLen;
+            }
+          } else if ((st as any).tool === 'hv_dimension') {
+            measuredPx = computeHVDimensionGeometry(st.p1.x, st.p1.y, st.p2.x, st.p2.y, curPt).pxLen;
+          }
           const formatted = formatDimensionValue(
             measuredPx,
             pageConfigRef.current.units,
@@ -7098,7 +7384,9 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           setCadHud({
             x: curPt.x,
             y: curPt.y,
-            text: `${formatted} — Click anywhere to place`,
+            text: isParamPick
+              ? `Parameter: ${formatted} — Click to place`
+              : `${formatted} — Click anywhere to place`,
           });
           return;
         }
@@ -7319,6 +7607,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         'connector',
         'text',
         'spiral',
+        'param_pick',
       ];
 
       if (
@@ -7331,15 +7620,27 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           activeTool === 'freehand'
             ? findNearestFreehandEndpoint(pointer.x, pointer.y, canvas.getObjects(), endpointTol)
             : null;
+        const hoverSnapCfg: SnapConfig | undefined =
+          activeTool === 'param_pick'
+            ? {
+                enabled: true,
+                snapToGrid: Boolean(currentSnap?.snapToGrid),
+                snapToObjects: true,
+                snapToPage: true,
+                snapToGuidelines: currentSnap?.snapToGuidelines ?? true,
+                gridSize: currentSnap?.gridSize || 20,
+                snapThreshold: Math.max(16, currentSnap?.snapThreshold || 14),
+              }
+            : currentSnap;
         const osnap =
-          !fhEndpoint && currentSnap?.enabled
+          !fhEndpoint && hoverSnapCfg?.enabled
             ? findNearestOsnapPoint(
                 pointer.x,
                 pointer.y,
                 canvas.getObjects(),
                 null,
                 pageConfigRef.current,
-                currentSnap,
+                hoverSnapCfg,
                 curZoom
               )
             : null;
@@ -8039,6 +8340,72 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         return;
       }
 
+      // Parametric Point Picker P1 -> P2 Drag release support
+      if (
+        activeTool === 'param_pick' &&
+        paramPickStepRef.current &&
+        paramPickStepRef.current.phase === 'p2' &&
+        paramPickStepRef.current.isDraggingP1P2
+      ) {
+        const st = paramPickStepRef.current;
+        st.isDraggingP1P2 = false;
+        const p2 = st.p2 || st.p1;
+        if (Math.hypot(p2.x - st.p1.x, p2.y - st.p1.y) >= 6) {
+          const curZoom = zoomLevelRef.current || 1;
+          const forcedSnapCfg: SnapConfig = {
+            enabled: true,
+            snapToGrid: Boolean(snapConfigRef.current?.snapToGrid),
+            snapToObjects: true,
+            snapToPage: true,
+            snapToGuidelines: snapConfigRef.current?.snapToGuidelines ?? true,
+            gridSize: snapConfigRef.current?.gridSize || 20,
+            snapThreshold: Math.max(16, snapConfigRef.current?.snapThreshold || 14),
+          };
+          const osnap = findNearestOsnapPoint(
+            p2.x,
+            p2.y,
+            canvas.getObjects(),
+            null,
+            pageConfigRef.current,
+            forcedSnapCfg,
+            curZoom,
+            st.p1
+          );
+          const finalP2 = osnap ? { x: osnap.x, y: osnap.y } : p2;
+          let ownerObj: fabric.FabricObject | null = null;
+          if (!osnap || (osnap.source !== 'page' && osnap.source !== 'grid')) {
+            if (osnap?.objectId) ownerObj = findObjectById(canvas, osnap.objectId);
+            if (!ownerObj) ownerObj = findTopmostParametricObjectAtPoint(canvas, finalP2, 6 / curZoom);
+          }
+          const label = osnap?.label || (ownerObj ? 'Point' : 'Canvas Point');
+          const a2 = encodeDimAnchorRef(ownerObj, finalP2, label);
+          paramPickStepRef.current = {
+            a1: st.a1,
+            p1: st.p1,
+            a2,
+            p2: finalP2,
+            phase: 'place',
+            isDraggingP1P2: false,
+          };
+          setActivePolarGuide(null);
+          setDimOverlay({
+            kind: 'linear_preview',
+            tool: 'param_pick',
+            phase: 'place',
+            p1: st.p1,
+            p2: finalP2,
+            cursor: finalP2,
+            pickMode: paramPickModeRef.current,
+          });
+          setCadHud({
+            x: finalP2.x,
+            y: finalP2.y,
+            text: `P2 (${label}) — Move & click where to place parameter`,
+          });
+        }
+        return;
+      }
+
       // Dimension P1 -> P2 Drag release support (if dragged >= 6px, automatically advance to P3 placement!)
       if (
         ['dimension', 'hv_dimension', 'segment_dimension'].includes(activeTool) &&
@@ -8450,6 +8817,14 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           setDimOverlay(null);
           setActivePolarGuide(null);
           setActiveSnapMarkers([]);
+          setCadHud(null);
+          onSelectTool('pick');
+        } else if (activeTool === 'param_pick') {
+          paramPickStepRef.current = null;
+          setDimOverlay(null);
+          setActivePolarGuide(null);
+          setActiveSnapMarkers([]);
+          setHoverSnapMarker(null);
           setCadHud(null);
           onSelectTool('pick');
         } else if (activeTool === 'angular_dimension' && angularStepRef.current) {
@@ -9810,8 +10185,50 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                   );
                 }
 
-                if (tool === 'hv_dimension') {
-                  const geom = computeHVDimensionGeometry(p1.x, p1.y, p2.x, p2.y, cursor, textPosition, dimCfg?.fontSize || 13);
+                const effectiveLinearKind: 'horizontal' | 'vertical' | 'parallel' =
+                  tool === 'hv_dimension'
+                    ? computeHVDimensionGeometry(p1.x, p1.y, p2.x, p2.y, cursor, textPosition, dimCfg?.fontSize || 13).orientation
+                    : tool === 'param_pick'
+                    ? dimOverlay.pickMode === 'horizontal'
+                      ? 'horizontal'
+                      : dimOverlay.pickMode === 'vertical'
+                      ? 'vertical'
+                      : dimOverlay.pickMode === 'aligned'
+                      ? 'parallel'
+                      : computeHVDimensionGeometry(p1.x, p1.y, p2.x, p2.y, cursor, textPosition, dimCfg?.fontSize || 13).orientation
+                    : 'parallel';
+
+                if (effectiveLinearKind === 'horizontal' || effectiveLinearKind === 'vertical') {
+                  const forcedCursor =
+                    tool === 'param_pick' && (dimOverlay.pickMode === 'horizontal' || dimOverlay.pickMode === 'vertical')
+                      ? dimOverlay.pickMode === 'horizontal'
+                        ? { x: (p1.x + p2.x) / 2, y: cursor.y }
+                        : { x: cursor.x, y: (p1.y + p2.y) / 2 }
+                      : cursor;
+                  const geom =
+                    tool === 'param_pick' && (dimOverlay.pickMode === 'horizontal' || dimOverlay.pickMode === 'vertical')
+                      ? effectiveLinearKind === 'horizontal'
+                        ? {
+                            pxLen: Math.abs(p2.x - p1.x),
+                            ext1: [p1.x, p1.y, p1.x, cursor.y] as [number, number, number, number],
+                            ext2: [p2.x, p2.y, p2.x, cursor.y] as [number, number, number, number],
+                            dimLine: [p1.x, cursor.y, p2.x, cursor.y] as [number, number, number, number],
+                            dirAngle: p2.x >= p1.x ? 0 : Math.PI,
+                            textX: (p1.x + p2.x) / 2,
+                            textY: cursor.y - 12,
+                            textDeg: 0,
+                          }
+                        : {
+                            pxLen: Math.abs(p2.y - p1.y),
+                            ext1: [p1.x, p1.y, cursor.x, p1.y] as [number, number, number, number],
+                            ext2: [p2.x, p2.y, cursor.x, p2.y] as [number, number, number, number],
+                            dimLine: [cursor.x, p1.y, cursor.x, p2.y] as [number, number, number, number],
+                            dirAngle: p2.y >= p1.y ? Math.PI / 2 : -Math.PI / 2,
+                            textX: cursor.x,
+                            textY: (p1.y + p2.y) / 2 - 10,
+                            textDeg: 0,
+                          }
+                      : computeHVDimensionGeometry(p1.x, p1.y, p2.x, p2.y, forcedCursor, textPosition, dimCfg?.fontSize || 13);
                   const e1a = toScreen(geom.ext1[0], geom.ext1[1]);
                   const e1b = toScreen(geom.ext1[2], geom.ext1[3]);
                   const e2a = toScreen(geom.ext2[0], geom.ext2[1]);
@@ -9824,8 +10241,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                     <g>
                       <circle cx={sp1.x} cy={sp1.y} r={3.2} fill={strokeColor} />
                       <circle cx={sp2.x} cy={sp2.y} r={3.2} fill={strokeColor} />
-                      <line x1={e1a.x} y1={e1a.y} x2={e1b.x} y2={e1b.y} stroke={strokeColor} strokeWidth="1.2" />
-                      <line x1={e2a.x} y1={e2a.y} x2={e2b.x} y2={e2b.y} stroke={strokeColor} strokeWidth="1.2" />
+                      <line x1={e1a.x} y1={e1a.y} x2={e1b.x} y2={e1b.y} stroke={strokeColor} strokeWidth="1.2" strokeDasharray={tool === 'param_pick' ? '2 2' : undefined} />
+                      <line x1={e2a.x} y1={e2a.y} x2={e2b.x} y2={e2b.y} stroke={strokeColor} strokeWidth="1.2" strokeDasharray={tool === 'param_pick' ? '2 2' : undefined} />
                       <line x1={d1.x} y1={d1.y} x2={d2.x} y2={d2.y} stroke={strokeColor} strokeWidth="1.8" />
                       {geom.pxLen > 6 && (
                         style === 'ticks' ? (
@@ -9841,16 +10258,16 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                         )
                       )}
                       <g transform={`translate(${txtPt.x}, ${txtPt.y}) rotate(${geom.textDeg})`}>
-                        <rect x={-42} y={-10} width={84} height={18} rx={3} fill="rgba(255,255,255,0.94)" stroke="#bae6fd" strokeWidth="1" />
-                        <text x={0} y={3} textAnchor="middle" fontSize="11" fontWeight="700" fill="#0f172a">
-                          {label}
+                        <rect x={-42} y={-10} width={84} height={18} rx={3} fill={tool === 'param_pick' ? '#082f49' : 'rgba(255,255,255,0.94)'} stroke={tool === 'param_pick' ? '#38bdf8' : '#bae6fd'} strokeWidth="1" />
+                        <text x={0} y={3} textAnchor="middle" fontSize="11" fontWeight="700" fill={tool === 'param_pick' ? '#e0f2fe' : '#0f172a'}>
+                          {tool === 'param_pick' ? `🔒 ${label}` : label}
                         </text>
                       </g>
                     </g>
                   );
                 }
 
-                // Parallel or Segment live placement preview
+                // Parallel, Aligned Param Pick, or Segment live placement preview
                 const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
                 const nx = Math.sin(angle);
                 const ny = -Math.cos(angle);
@@ -11394,6 +11811,62 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
               </svg>
             );
           })()}
+
+          {/* Floating Point-Pick Parameter Banner */}
+          {activeTool === 'param_pick' && (
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              className="absolute top-3 left-1/2 -translate-x-1/2 z-[32] bg-slate-900 text-white px-3 py-1.5 rounded-xs shadow-xl border border-sky-500/80 flex items-center gap-2 text-[11px] pointer-events-auto"
+            >
+              <span className="font-semibold text-sky-300 whitespace-nowrap">
+                {paramPickStepRef.current?.phase === 'place'
+                  ? 'Step 3/3: Click to place parameter line'
+                  : paramPickStepRef.current?.phase === 'p2'
+                  ? 'Step 2/3: Pick 2nd Endpoint / Midpoint / Center'
+                  : 'Step 1/3: Pick 1st Endpoint / Midpoint / Center'}
+              </span>
+              <div className="h-4 w-px bg-slate-700" />
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { mode: 'auto', label: 'Auto' },
+                    { mode: 'horizontal', label: 'Horiz' },
+                    { mode: 'vertical', label: 'Vert' },
+                    { mode: 'aligned', label: 'Aligned' },
+                  ] as { mode: ParamPickMode; label: string }[]
+                ).map((pm) => (
+                  <button
+                    key={pm.mode}
+                    type="button"
+                    onClick={() => onChangeParamPickMode?.(pm.mode)}
+                    className={`px-1.5 py-0.5 rounded-xs border text-[10.5px] cursor-pointer ${
+                      paramPickMode === pm.mode
+                        ? 'bg-sky-600 border-sky-400 text-white font-semibold'
+                        : 'bg-slate-800 border-slate-600 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {pm.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  paramPickStepRef.current = null;
+                  setDimOverlay(null);
+                  setActivePolarGuide(null);
+                  setActiveSnapMarkers([]);
+                  setHoverSnapMarker(null);
+                  setCadHud(null);
+                  onSelectTool('pick');
+                }}
+                className="ml-1 px-2 py-0.5 rounded-xs bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[10.5px] text-slate-200 cursor-pointer"
+              >
+                Cancel (Esc)
+              </button>
+            </div>
+          )}
 
           {/* Parametric & Constraints Overlay (DCON Dynamic Dimensions + GCON Constraint Badges) */}
           {parametricState?.showConstraints &&
