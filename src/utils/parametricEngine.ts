@@ -10,7 +10,7 @@ import {
   UnitType,
 } from '../types';
 import { ensureObjectId, getObjectLabel } from './canvasHelpers';
-import { pxToUnit, unitToPx, UNITS_DATA } from './units';
+import { pxToUnit, unitToPx, UNITS_DATA, parseUnitToken } from './units';
 
 export const EMPTY_PARAMETRIC_STATE: ParametricState = {
   variables: [],
@@ -30,10 +30,14 @@ type Token =
   | { type: 'paren'; value: '(' | ')' }
   | { type: 'comma' };
 
-function tokenizeFormula(expr: string): Token[] {
+function tokenizeFormula(expr: string, targetUnit?: UnitType): Token[] {
   const tokens: Token[] = [];
   let i = 0;
-  const s = expr.trim();
+  const s = expr
+    .replace(/[“”″]/g, '"')
+    .replace(/[‘’′]/g, "'")
+    .replace(/−/g, '-')
+    .trim();
   while (i < s.length) {
     const ch = s[i];
     if (/\s/.test(ch)) {
@@ -56,10 +60,43 @@ function tokenizeFormula(expr: string): Token[] {
           end = expEnd;
         }
       }
-      const num = parseFloat(s.slice(i, end));
+      let num = parseFloat(s.slice(i, end));
       if (!Number.isFinite(num)) throw new Error(`Invalid number near "${s.slice(i, end)}"`);
-      tokens.push({ type: 'num', value: num });
       i = end;
+
+      if (targetUnit) {
+        let j = i;
+        while (j < s.length && (s[j] === ' ' || s[j] === '\t')) j++;
+        let litUnit: UnitType | null = null;
+        if (j < s.length && (s[j] === '"' || s[j] === "'")) {
+          litUnit = s[j] === '"' ? 'in' : 'ft';
+          i = j + 1;
+        } else if (j < s.length && ((s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z'))) {
+          let wordEnd = j;
+          while (
+            wordEnd < s.length &&
+            ((s[wordEnd] >= 'a' && s[wordEnd] <= 'z') ||
+              (s[wordEnd] >= 'A' && s[wordEnd] <= 'Z') ||
+              (s[wordEnd] >= '0' && s[wordEnd] <= '9') ||
+              s[wordEnd] === '_')
+          ) {
+            wordEnd++;
+          }
+          const candidate = s.slice(j, wordEnd);
+          const nextNonSpace = s[wordEnd];
+          const parsedUnit = nextNonSpace !== '(' ? parseUnitToken(candidate) : null;
+          if (parsedUnit) {
+            litUnit = parsedUnit;
+            i = wordEnd;
+          }
+        }
+        if (litUnit) {
+          const targetPxPerUnit = (UNITS_DATA[targetUnit] || UNITS_DATA.px).pxPerUnit;
+          num = unitToPx(num, litUnit) / targetPxPerUnit;
+        }
+      }
+
+      tokens.push({ type: 'num', value: num });
       continue;
     }
     if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_') {
@@ -125,13 +162,14 @@ const MATH_FUNCS: Record<string, (...args: number[]) => number> = {
 
 export function evaluateFormula(
   expression: string,
-  env: Record<string, number>
+  env: Record<string, number>,
+  targetUnit?: UnitType
 ): { value: number; error?: string; deps: string[] } {
   const trimmed = (expression || '').trim();
   if (!trimmed) return { value: NaN, error: 'Empty expression', deps: [] };
 
   try {
-    const tokens = tokenizeFormula(trimmed);
+    const tokens = tokenizeFormula(trimmed, targetUnit);
     if (tokens.length === 0) return { value: NaN, error: 'Empty expression', deps: [] };
 
     let pos = 0;
@@ -268,7 +306,10 @@ export function evaluateFormula(
   }
 }
 
-export function evaluateParametricExpressions(state: ParametricState): ParametricState {
+export function evaluateParametricExpressions(
+  state: ParametricState,
+  docUnit?: UnitType
+): ParametricState {
   const vars = state.variables.map((v) => ({ ...v }));
   const dims = state.dimConstraints.map((d) => ({ ...d }));
 
@@ -282,7 +323,9 @@ export function evaluateParametricExpressions(state: ParametricState): Parametri
   for (let pass = 0; pass < maxPasses; pass++) {
     let changed = false;
     for (const v of vars) {
-      const res = evaluateFormula(v.expression, env);
+      const varTargetUnit: UnitType | undefined =
+        v.unit && v.unit in UNITS_DATA ? (v.unit as UnitType) : v.unit === 'deg' || v.unit === 'scalar' ? undefined : docUnit;
+      const res = evaluateFormula(v.expression, env, varTargetUnit);
       varLastRes.set(v.id, res);
       if (!res.error && Number.isFinite(res.value)) {
         if (env[v.name] !== res.value) changed = true;
@@ -295,7 +338,8 @@ export function evaluateParametricExpressions(state: ParametricState): Parametri
       }
     }
     for (const d of dims) {
-      const res = evaluateFormula(d.expression, env);
+      const dimTargetUnit: UnitType | undefined = d.kind === 'angular' ? undefined : docUnit;
+      const res = evaluateFormula(d.expression, env, dimTargetUnit);
       dimLastRes.set(d.id, res);
       if (!res.error && Number.isFinite(res.value)) {
         if (env[d.name] !== res.value) changed = true;
@@ -2066,7 +2110,7 @@ export function solveParametricSystem(
   }
 ): { nextState: ParametricState; mutated: boolean } {
   const pruned = pruneOrphanedConstraints(canvas, rawState);
-  const nextState = evaluateParametricExpressions(pruned);
+  const nextState = evaluateParametricExpressions(pruned, unit);
 
   const run = () => runParametricSolverCore(canvas, nextState, unit, options);
   const mutated = options?.preserveActiveSelectionDuringDrag

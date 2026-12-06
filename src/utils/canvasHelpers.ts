@@ -32,6 +32,7 @@ export function getObjectLabel(obj: fabric.FabricObject): string {
 
 export function disableObjectCaching(obj: fabric.FabricObject | null | undefined): void {
   if (!obj) return;
+  if ((obj as any).preserveObjectCaching) return;
   (obj as any).objectCaching = false;
   (obj as any).noScaleCache = false;
   if (typeof (obj as any)._removeCacheCanvas === 'function') {

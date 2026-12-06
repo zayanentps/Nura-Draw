@@ -9,13 +9,92 @@
     <meta property="og:description" content="NuraDraw - Professional web-based vector graphics suite with Bezier pen, shape tools, layering docker, property inspector, CMYK color palette, SVG/PDF/.ndr export, and real-time multiplayer collaboration." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="icon" type="image/svg+xml" href="/assets/aistudio/favicon_23650500.svg" />
-    <link rel="shortcut icon" type="image/svg+xml" href="/assets/aistudio/favicon_23650500.svg" />
+    <link rel="icon" type="image/png" href="/assets/aistudio/favicon_39c2b125.png" />
+    <link rel="shortcut icon" type="image/png" href="/assets/aistudio/favicon_39c2b125.png" />
+    <link rel="apple-touch-icon" href="/assets/aistudio/favicon_39c2b125.png" />
+    <link rel="preload" as="image" href="/assets/aistudio/opening_7a2f9181.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;600;700&family=Lobster&family=Montserrat:ital,wght@0,400;0,600;0,700;0,800;1,400;1,700&family=Open+Sans:wght@400;600;700&family=Oswald:wght@500;700&family=Pacifico&family=Playfair+Display:ital,wght@0,600;0,700;1,400&family=Poppins:wght@400;600;700&family=Roboto:ital,wght@0,400;0,500;0,700;1,400&display=swap" rel="stylesheet" />
+    <style>
+      #app-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 99999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: radial-gradient(circle at center, #ffffff 0%, #eef0f3 100%);
+        transition: opacity 0.35s ease, visibility 0.35s ease;
+      }
+      #app-splash.splash-hidden {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+      .nura-splash-card {
+        background: #ffffff;
+        border-radius: 12px;
+        padding: 28px 34px 22px;
+        box-shadow: 0 24px 64px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.06);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        max-width: 90vw;
+      }
+      .nura-splash-img {
+        width: min(340px, 72vw);
+        height: auto;
+        display: block;
+        object-fit: contain;
+        user-select: none;
+        -webkit-user-drag: none;
+      }
+      .nura-splash-track {
+        width: 100%;
+        height: 3px;
+        margin-top: 18px;
+        background: #e5e7eb;
+        border-radius: 9999px;
+        overflow: hidden;
+      }
+      .nura-splash-bar {
+        width: 45%;
+        height: 100%;
+        border-radius: 9999px;
+        background: linear-gradient(90deg, #dc2626 0%, #991b1b 55%, #27272a 100%);
+        animation: nuraSplashSlide 1.15s ease-in-out infinite;
+      }
+      @keyframes nuraSplashSlide {
+        0% { transform: translateX(-110%); }
+        100% { transform: translateX(250%); }
+      }
+    </style>
   </head>
   <body>
+    <div id="app-splash" role="status" aria-label="Loading NuraDraw">
+      <div class="nura-splash-card">
+        <img
+          src="/assets/aistudio/opening_7a2f9181.png"
+          alt="NuraDraw"
+          class="nura-splash-img"
+          draggable="false"
+        />
+        <div class="nura-splash-track">
+          <div class="nura-splash-bar"></div>
+        </div>
+      </div>
+    </div>
+    <script>
+      window.__nuraSplashStart = Date.now();
+      setTimeout(function () {
+        var el = document.getElementById('app-splash');
+        if (el && !el.classList.contains('splash-hidden')) {
+          el.classList.add('splash-hidden');
+          setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 400);
+        }
+      }, 6500);
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

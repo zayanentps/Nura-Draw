@@ -146,6 +146,8 @@ export const StatusBar: React.FC<StatusBarProps> = ({
               const next = Math.exp(Math.log(0.01) + t * (Math.log(4096) - Math.log(0.01)));
               onZoomChange(Math.min(4096, Math.max(0.01, Number(next.toFixed(4)))));
             }}
+            onMouseUp={(e) => e.currentTarget.blur()}
+            onPointerUp={(e) => e.currentTarget.blur()}
             className="w-20 accent-blue-600 cursor-pointer h-1"
           />
           <button

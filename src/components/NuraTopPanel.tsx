@@ -169,6 +169,7 @@ import {
   Clock,
   Trash2,
   Crosshair,
+  Home,
 } from 'lucide-react';
 import { formatDurationHMS, TimerStatus } from './ProjectTimerWindow';
 import {
@@ -219,7 +220,7 @@ import {
   IconEraser,
   IconEyedropper,
 } from './NuraToolIcons';
-import { ALL_UNITS, PAGE_PRESETS, UNITS_DATA, pxToUnit, unitToPx } from '../utils/units';
+import { ALL_UNITS, PAGE_PRESETS, UNITS_DATA, pxToUnit, unitToPx, parseMeasurementToPx } from '../utils/units';
 import { POPULAR_FONTS, FONT_SIZES } from '../utils/fonts';
 import {
   DEFAULT_METALLIC_CONFIG,
@@ -931,6 +932,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
     'Origin: Bottom-Right',
   ];
   const [numDraft, setNumDraft] = useState<{ field: string; value: string } | null>(null);
+  const skipNextBlurCommitRef = useRef<boolean>(false);
   const [caseMenuOpen, setCaseMenuOpen] = useState<boolean>(false);
   const [cornerStyle, setCornerStyle] = useState<'round' | 'scallop' | 'chamfer'>('round');
   const [lockRatio, setLockRatio] = useState<boolean>(false);
@@ -990,9 +992,9 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   const currentAutofitMarginPx = pageConfig.autofitMargin ?? 0;
 
   const commitNudgeValue = (rawInput: string) => {
-    const parsed = parseFloat(rawInput);
-    if (!isNaN(parsed) && parsed > 0) {
-      onUpdatePageConfig({ nudgeDistance: Math.max(0.01, fromDisplay(parsed)) });
+    const parsedPx = parseMeasurementToPx(rawInput, pageConfig.units);
+    if (parsedPx !== null && parsedPx > 0) {
+      onUpdatePageConfig({ nudgeDistance: Math.max(0.01, parsedPx) });
     }
     setNudgeDraft(null);
   };
@@ -1007,9 +1009,9 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   };
 
   const commitAutofitMarginValue = (rawInput: string) => {
-    const parsed = parseFloat(rawInput);
-    if (!isNaN(parsed) && parsed >= 0) {
-      onUpdatePageConfig({ autofitMargin: Math.max(0, fromDisplay(parsed)) });
+    const parsedPx = parseMeasurementToPx(rawInput, pageConfig.units);
+    if (parsedPx !== null && parsedPx >= 0) {
+      onUpdatePageConfig({ autofitMargin: Math.max(0, parsedPx) });
     }
     setAutofitMarginDraft(null);
   };
@@ -1095,16 +1097,16 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
       >
         <div className="flex items-center gap-2 min-w-0">
           <img
-            src="/assets/aistudio/favicon_23650500.svg"
+            src="/assets/aistudio/favicon_39c2b125.png"
             alt="Nuradraw"
             className="w-4 h-4 object-contain shrink-0"
             draggable={false}
           />
           <span
-            title={`Nuradraw - ${documentName || activeDocTab || 'Untitled-1'}${isDirty ? '*' : ''}`}
+            title={`Nuradraw - ${documentName || activeDocTab || 'Home'}${isDirty ? '*' : ''}`}
             className="text-[12px] font-normal tracking-normal truncate"
           >
-            Nuradraw - {documentName || activeDocTab || 'Untitled-1'}
+            Nuradraw - {documentName || activeDocTab || 'Home'}
             {isDirty ? '*' : ''}
           </span>
         </div>
@@ -1256,7 +1258,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   <span className="flex items-center gap-1.5 min-w-0">
                                     <span className="text-[10px] font-mono opacity-60 w-4 text-right shrink-0">{idx + 1}.</span>
                                     <img
-                                      src="/assets/aistudio/favicon_23650500.svg"
+                                      src="/assets/aistudio/favicon_39c2b125.png"
                                       alt=""
                                       className="w-3.5 h-3.5 object-contain shrink-0"
                                       draggable={false}
@@ -8291,11 +8293,67 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                   </button>
                 </div>
 
+                <div className="h-6 w-px bg-[#c2c5cb] shrink-0" />
+
+                {/* Nudge Distance control available directly while nudging curve points */}
+                <div className="flex items-center gap-1 text-zinc-700 shrink-0" title="Nudge distance for keyboard arrow keys on selected curve nodes">
+                  <IconNudgeDistance className="w-3.5 h-3.5 shrink-0" />
+                  <div className="flex items-stretch h-6 bg-white border border-[#abadb3] focus-within:border-[#0078d7]">
+                    <input
+                      type="text"
+                      aria-label="Curve nudge distance"
+                      value={nudgeDraft !== null ? nudgeDraft : formatFineUnit(currentNudgePx, pageConfig.units, 1)}
+                      onFocus={(e) => {
+                        setNudgeDraft(formatFineUnit(currentNudgePx, pageConfig.units, 1));
+                        setTimeout(() => e.target.select(), 0);
+                      }}
+                      onChange={(e) => setNudgeDraft(e.target.value)}
+                      onBlur={(e) => commitNudgeValue(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          commitNudgeValue((e.target as HTMLInputElement).value);
+                          (e.target as HTMLInputElement).blur();
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          stepNudgeDistance(1);
+                        } else if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          stepNudgeDistance(-1);
+                        } else if (e.key === 'Escape') {
+                          setNudgeDraft(null);
+                          (e.target as HTMLInputElement).blur();
+                        }
+                      }}
+                      className="w-16 px-1.5 text-left text-xs font-sans text-zinc-900 outline-none bg-transparent"
+                    />
+                    <div className="flex flex-col w-4 border-l border-[#c2c5cb] bg-[#ececef]">
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => stepNudgeDistance(1)}
+                        className="flex-1 flex items-center justify-center hover:bg-[#cce8ff] active:bg-[#99d1ff] border-b border-[#d0d3d8]"
+                        title="Increase Nudge Distance"
+                      >
+                        <svg viewBox="0 0 8 5" className="w-2 h-1.5" fill="#444"><path d="M4 0.5 L7.5 4.5 L0.5 4.5 Z" /></svg>
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => stepNudgeDistance(-1)}
+                        className="flex-1 flex items-center justify-center hover:bg-[#cce8ff] active:bg-[#99d1ff]"
+                        title="Decrease Nudge Distance"
+                      >
+                        <svg viewBox="0 0 8 5" className="w-2 h-1.5" fill="#444"><path d="M4 4.5 L7.5 0.5 L0.5 0.5 Z" /></svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
                 <span
                   className="ml-auto text-[10px] font-mono text-zinc-600 bg-white border border-[#c2c5cb] px-1.5 py-0.5 rounded-xs shrink-0"
                   title="Drag box anywhere to Window-Select nodes • Alt+Click or Double-Click to add node"
                 >
-                  {curveEditState.selectedNodeCount}/{curveEditState.nodeCount} nodes · Drag: Window Select
+                  {curveEditState.selectedNodeCount}/{curveEditState.nodeCount} nodes · Arrow Keys: Nudge
                 </span>
               </>
             ) : isSelected ? (
@@ -8791,21 +8849,35 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         ))}
                       </select>
 
-                      {/* Distance (px) */}
+                      {/* Distance (px, supports multi-unit) */}
                       <label className="flex items-center gap-1 text-[11px]">
                         <span className="opacity-80">Dist:</span>
                         <input
-                          type="number"
-                          min={0}
-                          max={400}
-                          step={1}
-                          value={Math.round(sm.distance)}
-                          onChange={(e) => {
-                            const val = Number(e.target.value);
-                            if (!Number.isNaN(val)) onUpdateShadow?.({ distance: Math.max(0, val) }, true);
+                          type="text"
+                          value={numDraft?.field === 'shadow_dist' ? numDraft.value : Math.round(sm.distance)}
+                          onFocus={(e) => {
+                            setNumDraft({ field: 'shadow_dist', value: String(Math.round(sm.distance)) });
+                            setTimeout(() => e.target.select(), 0);
+                          }}
+                          onChange={(e) => setNumDraft({ field: 'shadow_dist', value: e.target.value })}
+                          onBlur={(e) => {
+                            if (skipNextBlurCommitRef.current) {
+                              skipNextBlurCommitRef.current = false;
+                            } else {
+                              const px = parseMeasurementToPx(e.currentTarget.value, 'px');
+                              if (px !== null) onUpdateShadow?.({ distance: Math.max(0, px) }, true);
+                            }
+                            setNumDraft(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                            else if (e.key === 'Escape') {
+                              skipNextBlurCommitRef.current = true;
+                              (e.currentTarget as HTMLInputElement).blur();
+                            }
                           }}
                           className="w-13 h-6 px-1 text-right font-mono tabular-nums text-[11px] bg-white text-zinc-900 border border-[#abadb3] focus:border-[#0078d7] rounded-xs outline-none"
-                          title="Drop Shadow Distance (px)"
+                          title="Drop Shadow Distance (px, or enter e.g. 5mm / 0.2in)"
                         />
                         <span className="text-[10px] opacity-70">px</span>
                       </label>
@@ -9014,23 +9086,37 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         />
                       </label>
 
-                      {/* Contour Offset (px) */}
+                      {/* Contour Offset (px, supports multi-unit) */}
                       <label className="flex items-center gap-1 text-[11px]">
                         <span className="opacity-80">Offset:</span>
                         <input
-                          type="number"
-                          min={1}
-                          max={250}
-                          step={1}
-                          value={offsetPx}
-                          onChange={(e) => {
-                            const val = Number(e.target.value);
-                            if (!Number.isNaN(val)) {
-                              onUpdateContour?.({ offsetPx: Math.max(1, Math.min(250, val)) }, true);
+                          type="text"
+                          value={numDraft?.field === 'contour_offset' ? numDraft.value : offsetPx}
+                          onFocus={(e) => {
+                            setNumDraft({ field: 'contour_offset', value: String(offsetPx) });
+                            setTimeout(() => e.target.select(), 0);
+                          }}
+                          onChange={(e) => setNumDraft({ field: 'contour_offset', value: e.target.value })}
+                          onBlur={(e) => {
+                            if (skipNextBlurCommitRef.current) {
+                              skipNextBlurCommitRef.current = false;
+                            } else {
+                              const px = parseMeasurementToPx(e.currentTarget.value, 'px');
+                              if (px !== null) {
+                                onUpdateContour?.({ offsetPx: Math.max(1, Math.min(250, px)) }, true);
+                              }
+                            }
+                            setNumDraft(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                            else if (e.key === 'Escape') {
+                              skipNextBlurCommitRef.current = true;
+                              (e.currentTarget as HTMLInputElement).blur();
                             }
                           }}
                           className="w-13 h-6 px-1 text-right font-mono tabular-nums text-[11px] bg-white text-zinc-900 border border-[#abadb3] focus:border-[#0078d7] rounded-xs outline-none"
-                          title="Contour Offset per step (px)"
+                          title="Contour Offset per step (px, or enter e.g. 5mm / 0.25in)"
                         />
                         <span className="text-[10px] opacity-70">px</span>
                       </label>
@@ -9296,32 +9382,60 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       </label>
 
                       {/* Vanishing Point X / Y */}
-                      <label className="flex items-center gap-1 text-[11px]" title="Vanishing Point Offset X (px)">
+                      <label className="flex items-center gap-1 text-[11px]" title="Vanishing Point Offset X (px, or enter e.g. 10mm / 0.5&quot;)">
                         <span className="opacity-80">VP X:</span>
                         <input
-                          type="number"
-                          min={-800}
-                          max={800}
-                          step={5}
-                          value={offsetX}
-                          onChange={(e) => {
-                            const v = Number(e.target.value);
-                            if (!Number.isNaN(v)) onUpdateExtrude?.({ offsetX: v }, true);
+                          type="text"
+                          value={numDraft?.field === 'extrude_x' ? numDraft.value : offsetX}
+                          onFocus={(e) => {
+                            setNumDraft({ field: 'extrude_x', value: String(offsetX) });
+                            setTimeout(() => e.target.select(), 0);
+                          }}
+                          onChange={(e) => setNumDraft({ field: 'extrude_x', value: e.target.value })}
+                          onBlur={(e) => {
+                            if (skipNextBlurCommitRef.current) {
+                              skipNextBlurCommitRef.current = false;
+                            } else {
+                              const px = parseMeasurementToPx(e.currentTarget.value, 'px');
+                              if (px !== null) onUpdateExtrude?.({ offsetX: Math.round(px) }, true);
+                            }
+                            setNumDraft(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                            else if (e.key === 'Escape') {
+                              skipNextBlurCommitRef.current = true;
+                              (e.currentTarget as HTMLInputElement).blur();
+                            }
                           }}
                           className="w-14 h-6 px-1 text-right font-mono tabular-nums text-[11px] bg-white text-zinc-900 border border-[#abadb3] focus:border-[#0078d7] rounded-xs outline-none"
                         />
                       </label>
-                      <label className="flex items-center gap-1 text-[11px]" title="Vanishing Point Offset Y (px)">
+                      <label className="flex items-center gap-1 text-[11px]" title="Vanishing Point Offset Y (px, or enter e.g. 10mm / 0.5&quot;)">
                         <span className="opacity-80">Y:</span>
                         <input
-                          type="number"
-                          min={-800}
-                          max={800}
-                          step={5}
-                          value={offsetY}
-                          onChange={(e) => {
-                            const v = Number(e.target.value);
-                            if (!Number.isNaN(v)) onUpdateExtrude?.({ offsetY: v }, true);
+                          type="text"
+                          value={numDraft?.field === 'extrude_y' ? numDraft.value : offsetY}
+                          onFocus={(e) => {
+                            setNumDraft({ field: 'extrude_y', value: String(offsetY) });
+                            setTimeout(() => e.target.select(), 0);
+                          }}
+                          onChange={(e) => setNumDraft({ field: 'extrude_y', value: e.target.value })}
+                          onBlur={(e) => {
+                            if (skipNextBlurCommitRef.current) {
+                              skipNextBlurCommitRef.current = false;
+                            } else {
+                              const px = parseMeasurementToPx(e.currentTarget.value, 'px');
+                              if (px !== null) onUpdateExtrude?.({ offsetY: Math.round(px) }, true);
+                            }
+                            setNumDraft(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                            else if (e.key === 'Escape') {
+                              skipNextBlurCommitRef.current = true;
+                              (e.currentTarget as HTMLInputElement).blur();
+                            }
                           }}
                           className="w-14 h-6 px-1 text-right font-mono tabular-nums text-[11px] bg-white text-zinc-900 border border-[#abadb3] focus:border-[#0078d7] rounded-xs outline-none"
                         />
@@ -9642,19 +9756,33 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         </button>
                         <div className="flex items-center h-6 bg-white border border-[#abadb3] rounded-xs overflow-hidden">
                           <input
-                            type="number"
-                            step={expandStep}
-                            min={0}
-                            value={Number(expandDisp.toFixed(pageConfig.units === 'px' ? 0 : 1))}
-                            onChange={(e) => {
-                              const v = parseFloat(e.target.value);
-                              if (!Number.isNaN(v) && v >= 0) {
-                                const pxVal = fromDisplay(v);
-                                onUpdateBlockShadow?.({ expandEnabled: pxVal > 0, expandPx: pxVal }, true);
+                            type="text"
+                            value={numDraft?.field === 'bs_expand' ? numDraft.value : Number(expandDisp.toFixed(pageConfig.units === 'px' ? 0 : 1))}
+                            onFocus={(e) => {
+                              setNumDraft({ field: 'bs_expand', value: String(Number(expandDisp.toFixed(pageConfig.units === 'px' ? 0 : 2))) });
+                              setTimeout(() => e.target.select(), 0);
+                            }}
+                            onChange={(e) => setNumDraft({ field: 'bs_expand', value: e.target.value })}
+                            onBlur={(e) => {
+                              if (skipNextBlurCommitRef.current) {
+                                skipNextBlurCommitRef.current = false;
+                              } else {
+                                const pxVal = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                                if (pxVal !== null && pxVal >= 0) {
+                                  onUpdateBlockShadow?.({ expandEnabled: pxVal > 0, expandPx: pxVal }, true);
+                                }
+                              }
+                              setNumDraft(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                              else if (e.key === 'Escape') {
+                                skipNextBlurCommitRef.current = true;
+                                (e.currentTarget as HTMLInputElement).blur();
                               }
                             }}
-                            className="w-12 h-full px-1 text-[11px] text-zinc-900 outline-none font-mono tabular-nums text-right"
-                            title="Block Shadow Expand Width"
+                            className="w-14 h-full px-1 text-[11px] text-zinc-900 outline-none font-mono tabular-nums text-right"
+                            title={`Block Shadow Expand Width (${unitSym}, supports e.g. 1" or 25.4mm)`}
                           />
                           <span className="px-1 text-[10px] text-zinc-500 border-l border-[#e2e4e8]">
                             {unitSym}
@@ -9936,68 +10064,164 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     <div className="flex items-center gap-1 text-[11px]">
                       <span className="opacity-75 font-mono">X:</span>
                       <input
-                        type="number"
+                        type="text"
                         disabled={!cropToolsConfig.cropRegion}
-                        value={cropToolsConfig.cropRegion ? toDisplay(cropToolsConfig.cropRegion.x) : ''}
+                        value={
+                          numDraft?.field === 'crop_x'
+                            ? numDraft.value
+                            : cropToolsConfig.cropRegion
+                            ? `${toDisplay(cropToolsConfig.cropRegion.x)}${unitSuffix}`
+                            : ''
+                        }
                         placeholder="—"
-                        onChange={(e) => {
+                        onFocus={(e) => {
                           if (!cropToolsConfig.cropRegion) return;
-                          onUpdateCropToolsConfig?.({
-                            cropRegion: { ...cropToolsConfig.cropRegion, x: fromDisplay(Number(e.target.value) || 0) },
-                          });
+                          setNumDraft({ field: 'crop_x', value: String(toDisplay(cropToolsConfig.cropRegion.x)) });
+                          setTimeout(() => e.target.select(), 0);
+                        }}
+                        onChange={(e) => setNumDraft({ field: 'crop_x', value: e.target.value })}
+                        onBlur={(e) => {
+                          if (skipNextBlurCommitRef.current) {
+                            skipNextBlurCommitRef.current = false;
+                          } else if (cropToolsConfig.cropRegion) {
+                            const px = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                            if (px !== null) {
+                              onUpdateCropToolsConfig?.({
+                                cropRegion: { ...cropToolsConfig.cropRegion, x: px },
+                              });
+                            }
+                          }
+                          setNumDraft(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                          else if (e.key === 'Escape') {
+                            skipNextBlurCommitRef.current = true;
+                            (e.currentTarget as HTMLInputElement).blur();
+                          }
                         }}
                         className="w-16 bg-white border border-[#abadb3] px-1 py-0.5 h-6 text-[11px] text-zinc-900 font-mono disabled:opacity-50"
                         title={`Crop Left (${unitSuffix.trim()})`}
                       />
                       <span className="opacity-75 font-mono ml-1">Y:</span>
                       <input
-                        type="number"
+                        type="text"
                         disabled={!cropToolsConfig.cropRegion}
-                        value={cropToolsConfig.cropRegion ? toDisplay(cropToolsConfig.cropRegion.y) : ''}
+                        value={
+                          numDraft?.field === 'crop_y'
+                            ? numDraft.value
+                            : cropToolsConfig.cropRegion
+                            ? `${toDisplay(cropToolsConfig.cropRegion.y)}${unitSuffix}`
+                            : ''
+                        }
                         placeholder="—"
-                        onChange={(e) => {
+                        onFocus={(e) => {
                           if (!cropToolsConfig.cropRegion) return;
-                          onUpdateCropToolsConfig?.({
-                            cropRegion: { ...cropToolsConfig.cropRegion, y: fromDisplay(Number(e.target.value) || 0) },
-                          });
+                          setNumDraft({ field: 'crop_y', value: String(toDisplay(cropToolsConfig.cropRegion.y)) });
+                          setTimeout(() => e.target.select(), 0);
+                        }}
+                        onChange={(e) => setNumDraft({ field: 'crop_y', value: e.target.value })}
+                        onBlur={(e) => {
+                          if (skipNextBlurCommitRef.current) {
+                            skipNextBlurCommitRef.current = false;
+                          } else if (cropToolsConfig.cropRegion) {
+                            const px = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                            if (px !== null) {
+                              onUpdateCropToolsConfig?.({
+                                cropRegion: { ...cropToolsConfig.cropRegion, y: px },
+                              });
+                            }
+                          }
+                          setNumDraft(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                          else if (e.key === 'Escape') {
+                            skipNextBlurCommitRef.current = true;
+                            (e.currentTarget as HTMLInputElement).blur();
+                          }
                         }}
                         className="w-16 bg-white border border-[#abadb3] px-1 py-0.5 h-6 text-[11px] text-zinc-900 font-mono disabled:opacity-50"
                         title={`Crop Top (${unitSuffix.trim()})`}
                       />
                       <span className="opacity-75 font-mono ml-1">W:</span>
                       <input
-                        type="number"
-                        min={1}
+                        type="text"
                         disabled={!cropToolsConfig.cropRegion}
-                        value={cropToolsConfig.cropRegion ? toDisplay(cropToolsConfig.cropRegion.width) : ''}
+                        value={
+                          numDraft?.field === 'crop_w'
+                            ? numDraft.value
+                            : cropToolsConfig.cropRegion
+                            ? `${toDisplay(cropToolsConfig.cropRegion.width)}${unitSuffix}`
+                            : ''
+                        }
                         placeholder="—"
-                        onChange={(e) => {
+                        onFocus={(e) => {
                           if (!cropToolsConfig.cropRegion) return;
-                          onUpdateCropToolsConfig?.({
-                            cropRegion: {
-                              ...cropToolsConfig.cropRegion,
-                              width: Math.max(10, fromDisplay(Number(e.target.value) || 10)),
-                            },
-                          });
+                          setNumDraft({ field: 'crop_w', value: String(toDisplay(cropToolsConfig.cropRegion.width)) });
+                          setTimeout(() => e.target.select(), 0);
+                        }}
+                        onChange={(e) => setNumDraft({ field: 'crop_w', value: e.target.value })}
+                        onBlur={(e) => {
+                          if (skipNextBlurCommitRef.current) {
+                            skipNextBlurCommitRef.current = false;
+                          } else if (cropToolsConfig.cropRegion) {
+                            const px = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                            if (px !== null && px > 0) {
+                              onUpdateCropToolsConfig?.({
+                                cropRegion: { ...cropToolsConfig.cropRegion, width: Math.max(10, px) },
+                              });
+                            }
+                          }
+                          setNumDraft(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                          else if (e.key === 'Escape') {
+                            skipNextBlurCommitRef.current = true;
+                            (e.currentTarget as HTMLInputElement).blur();
+                          }
                         }}
                         className="w-16 bg-white border border-[#abadb3] px-1 py-0.5 h-6 text-[11px] text-zinc-900 font-mono disabled:opacity-50"
                         title={`Crop Width (${unitSuffix.trim()})`}
                       />
                       <span className="opacity-75 font-mono ml-1">H:</span>
                       <input
-                        type="number"
-                        min={1}
+                        type="text"
                         disabled={!cropToolsConfig.cropRegion}
-                        value={cropToolsConfig.cropRegion ? toDisplay(cropToolsConfig.cropRegion.height) : ''}
+                        value={
+                          numDraft?.field === 'crop_h'
+                            ? numDraft.value
+                            : cropToolsConfig.cropRegion
+                            ? `${toDisplay(cropToolsConfig.cropRegion.height)}${unitSuffix}`
+                            : ''
+                        }
                         placeholder="—"
-                        onChange={(e) => {
+                        onFocus={(e) => {
                           if (!cropToolsConfig.cropRegion) return;
-                          onUpdateCropToolsConfig?.({
-                            cropRegion: {
-                              ...cropToolsConfig.cropRegion,
-                              height: Math.max(10, fromDisplay(Number(e.target.value) || 10)),
-                            },
-                          });
+                          setNumDraft({ field: 'crop_h', value: String(toDisplay(cropToolsConfig.cropRegion.height)) });
+                          setTimeout(() => e.target.select(), 0);
+                        }}
+                        onChange={(e) => setNumDraft({ field: 'crop_h', value: e.target.value })}
+                        onBlur={(e) => {
+                          if (skipNextBlurCommitRef.current) {
+                            skipNextBlurCommitRef.current = false;
+                          } else if (cropToolsConfig.cropRegion) {
+                            const px = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                            if (px !== null && px > 0) {
+                              onUpdateCropToolsConfig?.({
+                                cropRegion: { ...cropToolsConfig.cropRegion, height: Math.max(10, px) },
+                              });
+                            }
+                          }
+                          setNumDraft(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                          else if (e.key === 'Escape') {
+                            skipNextBlurCommitRef.current = true;
+                            (e.currentTarget as HTMLInputElement).blur();
+                          }
                         }}
                         className="w-16 bg-white border border-[#abadb3] px-1 py-0.5 h-6 text-[11px] text-zinc-900 font-mono disabled:opacity-50"
                         title={`Crop Height (${unitSuffix.trim()})`}
@@ -10427,17 +10651,28 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     <input
                       type="text"
                       value={numDraft?.field === 'text_x' ? numDraft.value : `${toDisplay(properties.x)}${unitSuffix}`}
-                      onFocus={() => setNumDraft({ field: 'text_x', value: String(toDisplay(properties.x)) })}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        setNumDraft({ field: 'text_x', value: raw });
-                        const parsed = parseFloat(raw);
-                        if (!isNaN(parsed)) onUpdateProperties({ x: fromDisplay(parsed) });
+                      onFocus={(e) => {
+                        setNumDraft({ field: 'text_x', value: String(toDisplay(properties.x)) });
+                        setTimeout(() => e.target.select(), 0);
                       }}
-                      onBlur={() => setNumDraft(null)}
+                      onChange={(e) => setNumDraft({ field: 'text_x', value: e.target.value })}
+                      onBlur={(e) => {
+                        if (skipNextBlurCommitRef.current) {
+                          skipNextBlurCommitRef.current = false;
+                        } else {
+                          const px = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                          if (px !== null) onUpdateProperties({ x: px });
+                        }
+                        setNumDraft(null);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                        else if (e.key === 'Escape') {
+                          skipNextBlurCommitRef.current = true;
+                          (e.currentTarget as HTMLInputElement).blur();
+                        }
                       }}
+                      title="Origin X (supports e.g. 1&quot;, 25.4mm, 2.54cm)"
                       className="w-16 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
                     />
                   </div>
@@ -10446,17 +10681,28 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     <input
                       type="text"
                       value={numDraft?.field === 'text_y' ? numDraft.value : `${toDisplay(properties.y)}${unitSuffix}`}
-                      onFocus={() => setNumDraft({ field: 'text_y', value: String(toDisplay(properties.y)) })}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        setNumDraft({ field: 'text_y', value: raw });
-                        const parsed = parseFloat(raw);
-                        if (!isNaN(parsed)) onUpdateProperties({ y: fromDisplay(parsed) });
+                      onFocus={(e) => {
+                        setNumDraft({ field: 'text_y', value: String(toDisplay(properties.y)) });
+                        setTimeout(() => e.target.select(), 0);
                       }}
-                      onBlur={() => setNumDraft(null)}
+                      onChange={(e) => setNumDraft({ field: 'text_y', value: e.target.value })}
+                      onBlur={(e) => {
+                        if (skipNextBlurCommitRef.current) {
+                          skipNextBlurCommitRef.current = false;
+                        } else {
+                          const px = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                          if (px !== null) onUpdateProperties({ y: px });
+                        }
+                        setNumDraft(null);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                        else if (e.key === 'Escape') {
+                          skipNextBlurCommitRef.current = true;
+                          (e.currentTarget as HTMLInputElement).blur();
+                        }
                       }}
+                      title="Origin Y (supports e.g. 1&quot;, 25.4mm, 2.54cm)"
                       className="w-16 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
                     />
                   </div>
@@ -10918,17 +11164,28 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                 <input
                   type="text"
                   value={numDraft?.field === 'x' ? numDraft.value : `${toDisplay(properties.x)}${unitSuffix}`}
-                  onFocus={() => setNumDraft({ field: 'x', value: String(toDisplay(properties.x)) })}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    setNumDraft({ field: 'x', value: raw });
-                    const parsed = parseFloat(raw);
-                    if (!isNaN(parsed)) onUpdateProperties({ x: fromDisplay(parsed) });
+                  onFocus={(e) => {
+                    setNumDraft({ field: 'x', value: String(toDisplay(properties.x)) });
+                    setTimeout(() => e.target.select(), 0);
                   }}
-                  onBlur={() => setNumDraft(null)}
+                  onChange={(e) => setNumDraft({ field: 'x', value: e.target.value })}
+                  onBlur={(e) => {
+                    if (skipNextBlurCommitRef.current) {
+                      skipNextBlurCommitRef.current = false;
+                    } else {
+                      const px = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                      if (px !== null) onUpdateProperties({ x: px });
+                    }
+                    setNumDraft(null);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                    else if (e.key === 'Escape') {
+                      skipNextBlurCommitRef.current = true;
+                      (e.currentTarget as HTMLInputElement).blur();
+                    }
                   }}
+                  title="Object Origin X (supports e.g. 1&quot;, 25.4mm, 2.54cm)"
                   className="w-18 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
                 />
               </div>
@@ -10937,17 +11194,28 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                 <input
                   type="text"
                   value={numDraft?.field === 'y' ? numDraft.value : `${toDisplay(properties.y)}${unitSuffix}`}
-                  onFocus={() => setNumDraft({ field: 'y', value: String(toDisplay(properties.y)) })}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    setNumDraft({ field: 'y', value: raw });
-                    const parsed = parseFloat(raw);
-                    if (!isNaN(parsed)) onUpdateProperties({ y: fromDisplay(parsed) });
+                  onFocus={(e) => {
+                    setNumDraft({ field: 'y', value: String(toDisplay(properties.y)) });
+                    setTimeout(() => e.target.select(), 0);
                   }}
-                  onBlur={() => setNumDraft(null)}
+                  onChange={(e) => setNumDraft({ field: 'y', value: e.target.value })}
+                  onBlur={(e) => {
+                    if (skipNextBlurCommitRef.current) {
+                      skipNextBlurCommitRef.current = false;
+                    } else {
+                      const px = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                      if (px !== null) onUpdateProperties({ y: px });
+                    }
+                    setNumDraft(null);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                    else if (e.key === 'Escape') {
+                      skipNextBlurCommitRef.current = true;
+                      (e.currentTarget as HTMLInputElement).blur();
+                    }
                   }}
+                  title="Object Origin Y (supports e.g. 1&quot;, 25.4mm, 2.54cm)"
                   className="w-18 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
                 />
               </div>
@@ -10963,25 +11231,35 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                 <input
                   type="text"
                   value={numDraft?.field === 'width' ? numDraft.value : `${toDisplay(properties.width)}${unitSuffix}`}
-                  onFocus={() => setNumDraft({ field: 'width', value: String(toDisplay(properties.width)) })}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    setNumDraft({ field: 'width', value: raw });
-                    const parsed = parseFloat(raw);
-                    if (!isNaN(parsed) && parsed > 0) {
-                      const newW = fromDisplay(parsed);
-                      if (lockRatio && properties.width > 0) {
-                        const ratio = newW / properties.width;
-                        onUpdateProperties({ width: newW, height: properties.height * ratio });
-                      } else {
-                        onUpdateProperties({ width: newW });
+                  onFocus={(e) => {
+                    setNumDraft({ field: 'width', value: String(toDisplay(properties.width)) });
+                    setTimeout(() => e.target.select(), 0);
+                  }}
+                  onChange={(e) => setNumDraft({ field: 'width', value: e.target.value })}
+                  onBlur={(e) => {
+                    if (skipNextBlurCommitRef.current) {
+                      skipNextBlurCommitRef.current = false;
+                    } else {
+                      const newW = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                      if (newW !== null && newW > 0) {
+                        if (lockRatio && properties.width > 0) {
+                          const ratio = newW / properties.width;
+                          onUpdateProperties({ width: newW, height: properties.height * ratio });
+                        } else {
+                          onUpdateProperties({ width: newW });
+                        }
                       }
                     }
+                    setNumDraft(null);
                   }}
-                  onBlur={() => setNumDraft(null)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                    else if (e.key === 'Escape') {
+                      skipNextBlurCommitRef.current = true;
+                      (e.currentTarget as HTMLInputElement).blur();
+                    }
                   }}
+                  title="Object Width (supports e.g. 1&quot;, 25.4mm, 2.54cm)"
                   className="w-18 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
                 />
               </div>
@@ -10990,25 +11268,35 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                 <input
                   type="text"
                   value={numDraft?.field === 'height' ? numDraft.value : `${toDisplay(properties.height)}${unitSuffix}`}
-                  onFocus={() => setNumDraft({ field: 'height', value: String(toDisplay(properties.height)) })}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    setNumDraft({ field: 'height', value: raw });
-                    const parsed = parseFloat(raw);
-                    if (!isNaN(parsed) && parsed > 0) {
-                      const newH = fromDisplay(parsed);
-                      if (lockRatio && properties.height > 0) {
-                        const ratio = newH / properties.height;
-                        onUpdateProperties({ height: newH, width: properties.width * ratio });
-                      } else {
-                        onUpdateProperties({ height: newH });
+                  onFocus={(e) => {
+                    setNumDraft({ field: 'height', value: String(toDisplay(properties.height)) });
+                    setTimeout(() => e.target.select(), 0);
+                  }}
+                  onChange={(e) => setNumDraft({ field: 'height', value: e.target.value })}
+                  onBlur={(e) => {
+                    if (skipNextBlurCommitRef.current) {
+                      skipNextBlurCommitRef.current = false;
+                    } else {
+                      const newH = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                      if (newH !== null && newH > 0) {
+                        if (lockRatio && properties.height > 0) {
+                          const ratio = newH / properties.height;
+                          onUpdateProperties({ height: newH, width: properties.width * ratio });
+                        } else {
+                          onUpdateProperties({ height: newH });
+                        }
                       }
                     }
+                    setNumDraft(null);
                   }}
-                  onBlur={() => setNumDraft(null)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                    else if (e.key === 'Escape') {
+                      skipNextBlurCommitRef.current = true;
+                      (e.currentTarget as HTMLInputElement).blur();
+                    }
                   }}
+                  title="Object Height (supports e.g. 1&quot;, 25.4mm, 2.54cm)"
                   className="w-18 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
                 />
               </div>
@@ -11229,29 +11517,61 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                   <div className="flex flex-col gap-0.5">
                     <input
                       type="text"
-                      value={`${toDisplay(properties.rx)}${unitSuffix}`}
-                      onChange={(e) => {
-                        const parsed = parseFloat(e.target.value);
-                        if (!isNaN(parsed)) {
-                          const val = fromDisplay(parsed);
-                          onUpdateProperties({ rx: val, ry: val });
+                      value={numDraft?.field === 'rx' ? numDraft.value : `${toDisplay(properties.rx)}${unitSuffix}`}
+                      onFocus={(e) => {
+                        setNumDraft({ field: 'rx', value: String(toDisplay(properties.rx)) });
+                        setTimeout(() => e.target.select(), 0);
+                      }}
+                      onChange={(e) => setNumDraft({ field: 'rx', value: e.target.value })}
+                      onBlur={(e) => {
+                        if (skipNextBlurCommitRef.current) {
+                          skipNextBlurCommitRef.current = false;
+                        } else {
+                          const val = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                          if (val !== null && val >= 0) {
+                            onUpdateProperties(lockCorners ? { rx: val, ry: val } : { rx: val });
+                          }
+                        }
+                        setNumDraft(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                        else if (e.key === 'Escape') {
+                          skipNextBlurCommitRef.current = true;
+                          (e.currentTarget as HTMLInputElement).blur();
                         }
                       }}
-                      className="w-14 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono outline-none"
-                      title="Top-Left Corner Radius"
+                      className="w-14 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono outline-none focus:border-[#0078d7]"
+                      title="Top-Left Corner Radius (supports multi-unit input)"
                     />
                     <input
                       type="text"
-                      value={`${toDisplay(properties.ry)}${unitSuffix}`}
-                      onChange={(e) => {
-                        const parsed = parseFloat(e.target.value);
-                        if (!isNaN(parsed)) {
-                          const val = fromDisplay(parsed);
-                          onUpdateProperties({ rx: val, ry: val });
+                      value={numDraft?.field === 'ry' ? numDraft.value : `${toDisplay(properties.ry)}${unitSuffix}`}
+                      onFocus={(e) => {
+                        setNumDraft({ field: 'ry', value: String(toDisplay(properties.ry)) });
+                        setTimeout(() => e.target.select(), 0);
+                      }}
+                      onChange={(e) => setNumDraft({ field: 'ry', value: e.target.value })}
+                      onBlur={(e) => {
+                        if (skipNextBlurCommitRef.current) {
+                          skipNextBlurCommitRef.current = false;
+                        } else {
+                          const val = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                          if (val !== null && val >= 0) {
+                            onUpdateProperties(lockCorners ? { rx: val, ry: val } : { ry: val });
+                          }
+                        }
+                        setNumDraft(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                        else if (e.key === 'Escape') {
+                          skipNextBlurCommitRef.current = true;
+                          (e.currentTarget as HTMLInputElement).blur();
                         }
                       }}
-                      className="w-14 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono outline-none"
-                      title="Bottom-Left Corner Radius"
+                      className="w-14 h-4 bg-white border border-[#abadb3] px-1 text-right text-[11px] font-mono outline-none focus:border-[#0078d7]"
+                      title="Bottom-Left Corner Radius (supports multi-unit input)"
                     />
                   </div>
 
@@ -11735,13 +12055,31 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               <span className="text-zinc-600 font-bold text-[10px]" title="Page Width">|↔|</span>
               <input
                 type="text"
-                value={`${toDisplay(pageConfig.width)}${unitSuffix}`}
-                onChange={(e) => {
-                  const parsed = parseFloat(e.target.value);
-                  if (!isNaN(parsed) && parsed > 0) {
-                    onUpdatePageConfig({ width: fromDisplay(parsed), preset: 'Custom' });
+                value={numDraft?.field === 'page_w' ? numDraft.value : `${toDisplay(pageConfig.width)}${unitSuffix}`}
+                onFocus={(e) => {
+                  setNumDraft({ field: 'page_w', value: String(toDisplay(pageConfig.width)) });
+                  setTimeout(() => e.target.select(), 0);
+                }}
+                onChange={(e) => setNumDraft({ field: 'page_w', value: e.target.value })}
+                onBlur={(e) => {
+                  if (skipNextBlurCommitRef.current) {
+                    skipNextBlurCommitRef.current = false;
+                  } else {
+                    const px = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                    if (px !== null && px >= 10) {
+                      onUpdatePageConfig({ width: px, preset: 'Custom' });
+                    }
+                  }
+                  setNumDraft(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                  else if (e.key === 'Escape') {
+                    skipNextBlurCommitRef.current = true;
+                    (e.currentTarget as HTMLInputElement).blur();
                   }
                 }}
+                title="Page Width (supports e.g. 8.5&quot;, 210mm, 21cm)"
                 className="w-20 h-5 bg-white border border-[#abadb3] px-1.5 text-right text-xs font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
               />
             </div>
@@ -11750,13 +12088,31 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               <span className="text-zinc-600 font-bold text-[10px]" title="Page Height">|↕|</span>
               <input
                 type="text"
-                value={`${toDisplay(pageConfig.height)}${unitSuffix}`}
-                onChange={(e) => {
-                  const parsed = parseFloat(e.target.value);
-                  if (!isNaN(parsed) && parsed > 0) {
-                    onUpdatePageConfig({ height: fromDisplay(parsed), preset: 'Custom' });
+                value={numDraft?.field === 'page_h' ? numDraft.value : `${toDisplay(pageConfig.height)}${unitSuffix}`}
+                onFocus={(e) => {
+                  setNumDraft({ field: 'page_h', value: String(toDisplay(pageConfig.height)) });
+                  setTimeout(() => e.target.select(), 0);
+                }}
+                onChange={(e) => setNumDraft({ field: 'page_h', value: e.target.value })}
+                onBlur={(e) => {
+                  if (skipNextBlurCommitRef.current) {
+                    skipNextBlurCommitRef.current = false;
+                  } else {
+                    const px = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                    if (px !== null && px >= 10) {
+                      onUpdatePageConfig({ height: px, preset: 'Custom' });
+                    }
+                  }
+                  setNumDraft(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                  else if (e.key === 'Escape') {
+                    skipNextBlurCommitRef.current = true;
+                    (e.currentTarget as HTMLInputElement).blur();
                   }
                 }}
+                title="Page Height (supports e.g. 11&quot;, 297mm, 29.7cm)"
                 className="w-20 h-5 bg-white border border-[#abadb3] px-1.5 text-right text-xs font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
               />
             </div>
@@ -11895,9 +12251,8 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const activeMargin = autofitMarginDraft !== null && !isNaN(parseFloat(autofitMarginDraft))
-                        ? Math.max(0, fromDisplay(parseFloat(autofitMarginDraft)))
-                        : currentAutofitMarginPx;
+                      const parsedDraft = autofitMarginDraft !== null ? parseMeasurementToPx(autofitMarginDraft, pageConfig.units) : null;
+                      const activeMargin = parsedDraft !== null && parsedDraft >= 0 ? parsedDraft : currentAutofitMarginPx;
                       if (autofitMarginDraft !== null) {
                         commitAutofitMarginValue(autofitMarginDraft);
                       }
@@ -12013,22 +12368,78 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
 
             <div className="h-5 w-px bg-[#c2c5cb] shrink-0" />
 
-            {/* Duplicate Distance X & Y (Exact from image_2b0a935b.png: 0.0 mm, 0.0 mm) */}
-            <div className="flex flex-col gap-0.5 shrink-0" title="Duplicate Distance Offset">
+            {/* Duplicate Distance X & Y (Multi-unit aware, synced to PageConfig) */}
+            <div className="flex flex-col gap-0.5 shrink-0" title="Duplicate Distance Offset (supports e.g. 1&quot;, 25.4mm)">
               <div className="flex items-center">
                 <span className="text-[9px] font-mono text-zinc-500 mr-1">X:</span>
                 <input
                   type="text"
-                  defaultValue="0.0 mm"
-                  className="w-16 h-3.5 bg-white border border-[#abadb3] px-1 text-right text-[10px] font-mono text-zinc-900 outline-none"
+                  value={
+                    numDraft?.field === 'dup_x'
+                      ? numDraft.value
+                      : formatFineUnit(pageConfig.duplicateDistanceX ?? 0, pageConfig.units, 1)
+                  }
+                  onFocus={(e) => {
+                    setNumDraft({
+                      field: 'dup_x',
+                      value: formatFineUnit(pageConfig.duplicateDistanceX ?? 0, pageConfig.units, 1),
+                    });
+                    setTimeout(() => e.target.select(), 0);
+                  }}
+                  onChange={(e) => setNumDraft({ field: 'dup_x', value: e.target.value })}
+                  onBlur={(e) => {
+                    if (skipNextBlurCommitRef.current) {
+                      skipNextBlurCommitRef.current = false;
+                    } else {
+                      const px = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                      if (px !== null) onUpdatePageConfig({ duplicateDistanceX: px });
+                    }
+                    setNumDraft(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                    else if (e.key === 'Escape') {
+                      skipNextBlurCommitRef.current = true;
+                      (e.currentTarget as HTMLInputElement).blur();
+                    }
+                  }}
+                  className="w-16 h-3.5 bg-white border border-[#abadb3] px-1 text-right text-[10px] font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
                 />
               </div>
               <div className="flex items-center">
                 <span className="text-[9px] font-mono text-zinc-500 mr-1">Y:</span>
                 <input
                   type="text"
-                  defaultValue="0.0 mm"
-                  className="w-16 h-3.5 bg-white border border-[#abadb3] px-1 text-right text-[10px] font-mono text-zinc-900 outline-none"
+                  value={
+                    numDraft?.field === 'dup_y'
+                      ? numDraft.value
+                      : formatFineUnit(pageConfig.duplicateDistanceY ?? 0, pageConfig.units, 1)
+                  }
+                  onFocus={(e) => {
+                    setNumDraft({
+                      field: 'dup_y',
+                      value: formatFineUnit(pageConfig.duplicateDistanceY ?? 0, pageConfig.units, 1),
+                    });
+                    setTimeout(() => e.target.select(), 0);
+                  }}
+                  onChange={(e) => setNumDraft({ field: 'dup_y', value: e.target.value })}
+                  onBlur={(e) => {
+                    if (skipNextBlurCommitRef.current) {
+                      skipNextBlurCommitRef.current = false;
+                    } else {
+                      const px = parseMeasurementToPx(e.currentTarget.value, pageConfig.units);
+                      if (px !== null) onUpdatePageConfig({ duplicateDistanceY: px });
+                    }
+                    setNumDraft(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+                    else if (e.key === 'Escape') {
+                      skipNextBlurCommitRef.current = true;
+                      (e.currentTarget as HTMLInputElement).blur();
+                    }
+                  }}
+                  className="w-16 h-3.5 bg-white border border-[#abadb3] px-1 text-right text-[10px] font-mono text-zinc-900 outline-none focus:border-[#0078d7]"
                 />
               </div>
             </div>
@@ -12052,10 +12463,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
       <div className={`h-6 px-1 flex items-center border-t text-xs select-none ${
         isDark ? 'bg-[#484b51] border-[#646870]' : 'bg-[#e1e3e7] border-[#cbced4]'
       }`}>
-        {/* Welcome Screen Tab */}
+        {/* Home Page Tab */}
         <button
           onClick={onOpenWelcome}
-          className={`flex items-center gap-1.5 px-2.5 py-1 text-xs border-r transition ${
+          title="Home Page"
+          className={`flex items-center gap-1.5 px-2.5 py-1 text-xs border-r transition cursor-pointer ${
             isDark ? 'border-[#646870]' : 'border-[#cbced4]'
           } ${
             showWelcomeScreen
@@ -12067,8 +12479,8 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               : 'text-zinc-700 hover:bg-zinc-200'
           }`}
         >
-          <span className="text-xs">🏠</span>
-          <span className="text-[11px] font-medium">Welcome Screen</span>
+          <Home className="w-3.5 h-3.5 shrink-0" />
+          <span className="text-[11px] font-medium">Home</span>
         </button>
 
         {/* Document Tabs */}
@@ -12091,24 +12503,26 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               }`}
             >
               <img
-                src="/assets/aistudio/favicon_23650500.svg"
+                src="/assets/aistudio/favicon_39c2b125.png"
                 alt=""
                 className="w-3.5 h-3.5 object-contain shrink-0"
                 draggable={false}
               />
               <span className="text-[11px]">{tab}</span>
-              {docTabs.length > 1 && (
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCloseDocTab?.(tab);
-                  }}
-                  className="hover:text-red-500 rounded p-0.5"
-                  title="Close Document"
-                >
-                  <X className="w-2.5 h-2.5" />
-                </button>
-              )}
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCloseDocTab?.(tab);
+                }}
+                className={`ml-0.5 rounded p-0.5 transition cursor-pointer ${
+                  isDark
+                    ? 'text-zinc-300 hover:text-red-400 hover:bg-red-500/20'
+                    : 'text-zinc-500 hover:text-red-600 hover:bg-red-500/15'
+                }`}
+                title={`Close ${tab}`}
+              >
+                <X className="w-3 h-3" />
+              </button>
             </div>
           );
         })}

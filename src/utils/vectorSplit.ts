@@ -261,7 +261,7 @@ export function extractSceneSubpaths(obj: fabric.FabricObject): Subpath[] | null
       if (curSegs.length > 0) {
         const endPt = curSegs[curSegs.length - 1].p1;
         const startPt = curSegs[0].p0;
-        const isClosedLoop = closed || dist(endPt, startPt) < 0.5;
+        const isClosedLoop = closed || (curSegs.length >= 2 && dist(endPt, startPt) < 0.5);
         if (isClosedLoop && dist(endPt, startPt) >= 1e-3) {
           curSegs.push({ type: 'L', p0: endPt, p1: startPt });
         }
@@ -281,6 +281,11 @@ export function extractSceneSubpaths(obj: fabric.FabricObject): Subpath[] | null
         startY = curY;
         hasSub = true;
       } else if (op === 'L') {
+        if (!hasSub) {
+          startX = curX;
+          startY = curY;
+          hasSub = true;
+        }
         const nx = Number(cmd[1]);
         const ny = Number(cmd[2]);
         const a = p(curX, curY);

@@ -12,7 +12,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { ThemeMode } from '../types';
-import { UnitType, UNITS_DATA, pxToUnit, unitToPx } from '../utils/units';
+import { UnitType, UNITS_DATA, pxToUnit, unitToPx, parseMeasurementToPx } from '../utils/units';
 import {
   DEFAULT_NOTCH_CONFIG,
   NotchCapStyle,
@@ -65,6 +65,11 @@ export const NotchToolModal: React.FC<NotchToolModalProps> = ({
   );
   const [config, setConfig] = useState<NotchConfig>(DEFAULT_NOTCH_CONFIG);
   const [liveAdjust, setLiveAdjust] = useState(true);
+  const [numDraft, setNumDraft] = useState<{
+    key: 'gap' | 'interval' | 'margin';
+    value: string;
+  } | null>(null);
+  const skipNextBlurCommitRef = useRef(false);
 
   const dragRef = useRef<{
     dragging: boolean;
@@ -113,6 +118,7 @@ export const NotchToolModal: React.FC<NotchToolModalProps> = ({
   useEffect(() => {
     if (isOpen && DISPLAY_UNITS.includes(documentUnit)) {
       setDisplayUnit(documentUnit);
+      setNumDraft(null);
     }
   }, [isOpen, documentUnit]);
 
@@ -124,6 +130,7 @@ export const NotchToolModal: React.FC<NotchToolModalProps> = ({
     if (selectedObject && internalReplacedObjRef.current === selectedObject) {
       return;
     }
+    setNumDraft(null);
     const existingCfg = extractExistingNotchConfig(selectedObject);
     if (existingCfg) {
       setConfig(existingCfg);
@@ -190,13 +197,43 @@ export const NotchToolModal: React.FC<NotchToolModalProps> = ({
     });
   };
 
+  const resolveDraftConfig = (draftSnapshot: { key: 'gap' | 'interval' | 'margin'; value: string } | null): NotchConfig => {
+    if (!draftSnapshot) return config;
+    const px = parseMeasurementToPx(draftSnapshot.value, displayUnit);
+    if (px === null) return config;
+    if (draftSnapshot.key === 'gap') {
+      return { ...config, gapWidthPx: Math.max(1, px) };
+    }
+    if (draftSnapshot.key === 'interval') {
+      return { ...config, intervalSpacingPx: Math.max(4, px) };
+    }
+    return { ...config, cornerMarginPx: Math.max(0, px) };
+  };
+
+  const commitNumDraft = (key: 'gap' | 'interval' | 'margin', raw: string) => {
+    const px = parseMeasurementToPx(raw, displayUnit);
+    if (px === null) return;
+    if (key === 'gap') {
+      updateConfig({ gapWidthPx: Math.max(1, px) });
+    } else if (key === 'interval') {
+      updateConfig({ intervalSpacingPx: Math.max(4, px) });
+    } else {
+      updateConfig({ cornerMarginPx: Math.max(0, px) });
+    }
+  };
+
   const handleApplyClick = () => {
+    const effectiveConfig = resolveDraftConfig(numDraft);
+    if (numDraft) {
+      setConfig(effectiveConfig);
+      setNumDraft(null);
+    }
     const target = liveTargetRef.current || selectedObject;
     if (!canvas || !target || !isNotchSupportedObject(target)) {
       onToast?.('Select any line, curve, or vector shape first');
       return;
     }
-    const res = applyNotchToSelection(canvas, target, config);
+    const res = applyNotchToSelection(canvas, target, effectiveConfig);
     if (res.updatedCount > 0) {
       internalReplacedObjRef.current = res.nextSelected;
       liveTargetRef.current = res.nextSelected;
@@ -346,15 +383,40 @@ export const NotchToolModal: React.FC<NotchToolModalProps> = ({
               <span className="font-semibold text-[11px]">Gap Width (Nick Size)</span>
               <div className="flex items-center gap-1">
                 <input
-                  type="number"
-                  min={0.2}
-                  max={500}
-                  step={displayUnit === 'px' ? 1 : 0.5}
-                  value={gapDisplayVal}
-                  onChange={(e) => {
-                    const num = Math.max(0.1, Number(e.target.value) || 0.1);
-                    updateConfig({ gapWidthPx: Math.max(1, unitToPx(num, displayUnit)) });
+                  type="text"
+                  value={numDraft?.key === 'gap' ? numDraft.value : String(gapDisplayVal)}
+                  onFocus={(e) => {
+                    setNumDraft({ key: 'gap', value: String(gapDisplayVal) });
+                    e.currentTarget.select();
                   }}
+                  onChange={(e) => setNumDraft({ key: 'gap', value: e.target.value })}
+                  onBlur={() => {
+                    if (skipNextBlurCommitRef.current) {
+                      skipNextBlurCommitRef.current = false;
+                      setNumDraft(null);
+                      return;
+                    }
+                    if (numDraft?.key === 'gap') {
+                      commitNumDraft('gap', numDraft.value);
+                      setNumDraft(null);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (numDraft?.key === 'gap') {
+                        commitNumDraft('gap', numDraft.value);
+                        setNumDraft(null);
+                      }
+                      e.currentTarget.blur();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      skipNextBlurCommitRef.current = true;
+                      setNumDraft(null);
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  title="Gap Width — supports multi-unit input (e.g. 2mm, 0.125&quot;, 8px)"
                   className={`w-16 px-1.5 py-0.5 rounded border text-right font-mono text-[11px] ${inputCls}`}
                 />
                 <select
@@ -530,15 +592,40 @@ export const NotchToolModal: React.FC<NotchToolModalProps> = ({
               <div className="flex items-center justify-between gap-2 pt-0.5">
                 <span className="text-[11px]">Repeat Every ({unitMeta.symbol})</span>
                 <input
-                  type="number"
-                  min={1}
-                  max={2000}
-                  step={displayUnit === 'px' ? 5 : 2}
-                  value={intervalDisplayVal}
-                  onChange={(e) => {
-                    const num = Math.max(1, Number(e.target.value) || 1);
-                    updateConfig({ intervalSpacingPx: Math.max(4, unitToPx(num, displayUnit)) });
+                  type="text"
+                  value={numDraft?.key === 'interval' ? numDraft.value : String(intervalDisplayVal)}
+                  onFocus={(e) => {
+                    setNumDraft({ key: 'interval', value: String(intervalDisplayVal) });
+                    e.currentTarget.select();
                   }}
+                  onChange={(e) => setNumDraft({ key: 'interval', value: e.target.value })}
+                  onBlur={() => {
+                    if (skipNextBlurCommitRef.current) {
+                      skipNextBlurCommitRef.current = false;
+                      setNumDraft(null);
+                      return;
+                    }
+                    if (numDraft?.key === 'interval') {
+                      commitNumDraft('interval', numDraft.value);
+                      setNumDraft(null);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (numDraft?.key === 'interval') {
+                        commitNumDraft('interval', numDraft.value);
+                        setNumDraft(null);
+                      }
+                      e.currentTarget.blur();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      skipNextBlurCommitRef.current = true;
+                      setNumDraft(null);
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  title="Repeat Interval — supports multi-unit input (e.g. 1&quot;, 25.4mm)"
                   className={`w-20 px-1.5 py-0.5 rounded border text-right font-mono text-[11px] ${inputCls}`}
                 />
               </div>
@@ -576,15 +663,40 @@ export const NotchToolModal: React.FC<NotchToolModalProps> = ({
               <span>Corner Safety Margin</span>
               <div className="flex items-center gap-1">
                 <input
-                  type="number"
-                  min={0}
-                  max={200}
-                  step={displayUnit === 'px' ? 1 : 0.5}
-                  value={marginDisplayVal}
-                  onChange={(e) => {
-                    const num = Math.max(0, Number(e.target.value) || 0);
-                    updateConfig({ cornerMarginPx: unitToPx(num, displayUnit) });
+                  type="text"
+                  value={numDraft?.key === 'margin' ? numDraft.value : String(marginDisplayVal)}
+                  onFocus={(e) => {
+                    setNumDraft({ key: 'margin', value: String(marginDisplayVal) });
+                    e.currentTarget.select();
                   }}
+                  onChange={(e) => setNumDraft({ key: 'margin', value: e.target.value })}
+                  onBlur={() => {
+                    if (skipNextBlurCommitRef.current) {
+                      skipNextBlurCommitRef.current = false;
+                      setNumDraft(null);
+                      return;
+                    }
+                    if (numDraft?.key === 'margin') {
+                      commitNumDraft('margin', numDraft.value);
+                      setNumDraft(null);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (numDraft?.key === 'margin') {
+                        commitNumDraft('margin', numDraft.value);
+                        setNumDraft(null);
+                      }
+                      e.currentTarget.blur();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      skipNextBlurCommitRef.current = true;
+                      setNumDraft(null);
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  title="Corner Margin — supports multi-unit input (e.g. 5mm, 0.25&quot;)"
                   className={`w-16 px-1.5 py-0.5 rounded border text-right font-mono text-[11px] ${inputCls}`}
                 />
                 <span className="opacity-70 w-5">{unitMeta.symbol}</span>

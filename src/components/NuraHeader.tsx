@@ -100,11 +100,12 @@ export const NuraHeader: React.FC<NuraHeaderProps> = ({
         <div className="flex items-center space-x-3">
           {/* NuraDraw Style Icon Brand */}
           <div className="flex items-center space-x-1.5 cursor-pointer" onClick={() => setActiveMenu(null)}>
-            <div className="w-5 h-5 rounded bg-gradient-to-tr from-emerald-600 via-green-500 to-lime-400 flex items-center justify-center shadow-sm">
-              <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 text-black font-black" fill="currentColor">
-                <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 14.5v-9l6 4.5-6 4.5z" />
-              </svg>
-            </div>
+            <img
+              src="/assets/aistudio/favicon_39c2b125.png"
+              alt="Nuradraw"
+              className="w-5 h-5 object-contain shrink-0"
+              draggable={false}
+            />
             <span className="font-bold tracking-tight text-zinc-100 flex items-center gap-1 text-[13px]">
               Nura<span className="text-emerald-400 font-extrabold">Draw</span>
               <span className="text-[10px] text-zinc-400 px-1 py-0.2 bg-zinc-800 rounded border border-zinc-700">Web</span>

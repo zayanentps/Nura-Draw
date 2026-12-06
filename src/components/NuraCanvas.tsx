@@ -57,6 +57,7 @@ import {
 } from '../utils/canvasHelpers';
 import { reflowLinkedTextsForPath } from '../utils/fitTextToPath';
 import { sliceObjectByLineSegment, cropObjectToRectTight } from '../utils/vectorSplit';
+import { collectObjectsInLassoPolygon, LassoPoint } from '../utils/lassoSelection';
 import {
   calculateObjectSnapping,
   extractObjectFeaturePoints,
@@ -1179,6 +1180,7 @@ interface NuraCanvasProps {
   // Curve editing state & action registration
   onCurveStateChange?: (state: CurveEditState) => void;
   onRegisterCurveActionHandler?: (handler: (action: CurveActionType) => void) => void;
+  onRegisterCurveNudgeHandler?: (handler: (dx: number, dy: number) => boolean) => void;
   // Crop / Knife / Virtual Segment Delete / Eraser state & actions
   cropToolsConfig?: CropToolsConfig;
   onUpdateCropToolsConfig?: (cfg: Partial<CropToolsConfig>) => void;
@@ -1300,6 +1302,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   onCreateSymbol,
   onCurveStateChange,
   onRegisterCurveActionHandler,
+  onRegisterCurveNudgeHandler,
   cropToolsConfig = { eraserSize: 18, eraserNib: 'round', knifeAutoGap: false, cropRegion: null },
   onUpdateCropToolsConfig,
   onRegisterCropActionHandler,
@@ -1413,6 +1416,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   currentStrokeRef.current = currentStroke;
   const propertiesRef = useRef<PropertyState>(properties);
   propertiesRef.current = properties;
+  const themeRef = useRef<ThemeMode>(theme);
+  themeRef.current = theme;
   const shiftKeyRef = useRef<boolean>(false);
 
   // Real-time loop prevention flag
@@ -2130,6 +2135,79 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     extendFrom?: { x: number; y: number };
   } | null>(null);
 
+  const lassoSelectionRef = useRef<{
+    points: LassoPoint[];
+    mode: 'poly' | 'freehand';
+    cursor: LassoPoint;
+    startScreen: { x: number; y: number };
+    startScene: LassoPoint;
+    isHolding: boolean;
+    didFreehandDrag: boolean;
+    additive: boolean;
+  } | null>(null);
+  const pickDownMetaRef = useRef<{
+    hadActiveBefore: boolean;
+    downScreen: { x: number; y: number };
+    downScene: LassoPoint;
+    hadTarget: boolean;
+  } | null>(null);
+  const [lassoOverlay, setLassoOverlay] = useState<{
+    points: LassoPoint[];
+    cursor: LassoPoint;
+    closeSnap: boolean;
+    mode: 'poly' | 'freehand';
+  } | null>(null);
+
+  const cancelLassoSelection = useCallback(() => {
+    const canvas = fabricRef.current;
+    lassoSelectionRef.current = null;
+    pickDownMetaRef.current = null;
+    setLassoOverlay(null);
+    if (canvas) {
+      canvas.skipTargetFind = false;
+      (canvas as any)._groupSelector = null;
+      canvas.selection = activeToolRef.current === 'pick';
+      canvas.defaultCursor = 'default';
+      canvas.requestRenderAll();
+    }
+  }, []);
+
+  const finishLassoSelection = useCallback(
+    (polyPoints: LassoPoint[], additive: boolean) => {
+      const canvas = fabricRef.current;
+      lassoSelectionRef.current = null;
+      pickDownMetaRef.current = null;
+      setLassoOverlay(null);
+      if (!canvas) return;
+
+      canvas.skipTargetFind = false;
+      (canvas as any)._groupSelector = null;
+      canvas.selection = activeToolRef.current === 'pick';
+      canvas.defaultCursor = 'default';
+
+      const matched = collectObjectsInLassoPolygon(canvas, polyPoints);
+      const existing = additive ? canvas.getActiveObjects() : [];
+      const mergedSet = new Set<fabric.FabricObject>([...existing, ...matched]);
+      const finalSelected = Array.from(mergedSet).filter(
+        (obj) => obj.selectable && obj.visible !== false && !(obj as any).excludeFromExport
+      );
+
+      canvas.discardActiveObject();
+      if (finalSelected.length === 1) {
+        canvas.setActiveObject(finalSelected[0]);
+        onSelectionChange(finalSelected[0]);
+      } else if (finalSelected.length > 1) {
+        const activeSel = new fabric.ActiveSelection(finalSelected, { canvas });
+        canvas.setActiveObject(activeSel);
+        onSelectionChange(activeSel);
+      } else {
+        onSelectionChange(null);
+      }
+      canvas.requestRenderAll();
+    },
+    [onSelectionChange]
+  );
+
   const onCurveStateChangeRef = useRef(onCurveStateChange);
   onCurveStateChangeRef.current = onCurveStateChange;
   const onCanvasModifiedRef = useRef(onCanvasModified);
@@ -2290,14 +2368,51 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       backgroundColor: 'transparent',
       enableRetinaScaling: true,
       selection: true,
-      selectionColor: 'transparent',
-      selectionBorderColor: theme === 'dark' ? '#9ca3af' : '#52525b',
-      selectionLineWidth: 1,
-      selectionDashArray: [3, 3],
-      selectionFullyContained: false,
+      selectionColor: 'rgba(0, 120, 215, 0.14)',
+      selectionBorderColor: theme === 'dark' ? '#60a5fa' : '#0078d7',
+      selectionLineWidth: 1.25,
+      selectionDashArray: [6, 4],
+      selectionFullyContained: true,
       preserveObjectStacking: true,
       targetFindTolerance: 6,
     });
+
+    // CAD-style directional marquee selection:
+    // - Left-to-right (e.g. top-left -> bottom-right, deltaX >= 0): Transparent blue dashed Window selection (only completely enclosed objects)
+    // - Right-to-left (e.g. top-right -> bottom-left, deltaX < 0): Transparent green dashed Crossing selection (any intersecting/touching object)
+    const originalDrawSelection = (canvas as any)._drawSelection.bind(canvas);
+    (canvas as any)._drawSelection = (ctx: CanvasRenderingContext2D) => {
+      const gs = (canvas as any)._groupSelector;
+      if (gs) {
+        const isDarkTheme = themeRef.current === 'dark';
+        const isCrossing = gs.deltaX < 0;
+        if (isCrossing) {
+          canvas.selectionColor = isDarkTheme ? 'rgba(34, 197, 94, 0.18)' : 'rgba(34, 197, 94, 0.15)';
+          canvas.selectionBorderColor = isDarkTheme ? '#4ade80' : '#16a34a';
+        } else {
+          canvas.selectionColor = isDarkTheme ? 'rgba(59, 130, 246, 0.18)' : 'rgba(0, 120, 215, 0.15)';
+          canvas.selectionBorderColor = isDarkTheme ? '#60a5fa' : '#0078d7';
+        }
+        canvas.selectionLineWidth = 1.25;
+        canvas.selectionDashArray = [6, 4];
+      }
+      return originalDrawSelection(ctx);
+    };
+
+    const originalHandleSelection = (canvas as any).handleSelection.bind(canvas);
+    (canvas as any).handleSelection = (e: any) => {
+      const gs = (canvas as any)._groupSelector;
+      if (gs) {
+        const curZoom = zoomLevelRef.current || 1;
+        if (Math.hypot(gs.deltaX * curZoom, gs.deltaY * curZoom) < 4) {
+          (canvas as any)._groupSelector = null;
+          return;
+        }
+        canvas.selectionFullyContained = gs.deltaX >= 0;
+        canvas.forEachObject((obj) => obj.setCoords());
+      }
+      return originalHandleSelection(e);
+    };
 
     fabricRef.current = canvas;
     onRegisterCanvas(canvas);
@@ -2505,6 +2620,14 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         void refreshBlockShadowIfLinked(canvas, target);
         refreshEnvelopeIfMoved(target);
         handleSelection();
+        if (
+          activeToolRef.current === 'shape' &&
+          target === activeCurvePathRef.current &&
+          target.type === 'path'
+        ) {
+          lockObjForShapeTool(target);
+          syncCurveOverlay(target as fabric.Path);
+        }
         // Broadcast to WebSocket peers
         socketService.sendCanvasUpdate(canvas.toJSON(), 'modify', (target as any).id, target.toJSON());
       }
@@ -2570,7 +2693,10 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       }
     });
     canvas.on('object:added', (e: any) => {
-      onObjectsCountChange?.(canvas.getObjects().length);
+      const isBatch = Boolean((canvas as any).__batchAdding);
+      if (!isBatch) {
+        onObjectsCountChange?.(canvas.getObjects().length);
+      }
       if (e.target) {
         disableObjectCaching(e.target);
         if ((e.target as any).isGuideline) {
@@ -2584,11 +2710,17 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         } else if (activeToolRef.current === 'shape') {
           lockObjForShapeTool(e.target);
         }
-        keepGuidelinesOnTop(canvas);
+        if (!isBatch) {
+          keepGuidelinesOnTop(canvas);
+        }
         if (!isRemoteUpdateRef.current) {
           ensureObjectId(e.target);
         }
       }
+    });
+    (canvas as any).on('canvas:batch-added', () => {
+      onObjectsCountChange?.(canvas.getObjects().length);
+      keepGuidelinesOnTop(canvas);
     });
     canvas.on('object:removed', () => {
       onObjectsCountChange?.(canvas.getObjects().length);
@@ -2768,14 +2900,14 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     canvas.requestRenderAll();
   }, [zoomLevel, pan]);
 
-  // Sync window selection style on theme change (transparent fill, grey dotted outline)
+  // Sync default window selection style on theme change
   useEffect(() => {
     const canvas = fabricRef.current;
     if (!canvas) return;
-    canvas.selectionColor = 'transparent';
-    canvas.selectionBorderColor = theme === 'dark' ? '#9ca3af' : '#52525b';
-    canvas.selectionLineWidth = 1;
-    canvas.selectionDashArray = [3, 3];
+    canvas.selectionColor = theme === 'dark' ? 'rgba(59, 130, 246, 0.18)' : 'rgba(0, 120, 215, 0.15)';
+    canvas.selectionBorderColor = theme === 'dark' ? '#60a5fa' : '#0078d7';
+    canvas.selectionLineWidth = 1.25;
+    canvas.selectionDashArray = [6, 4];
     canvas.requestRenderAll();
   }, [theme]);
 
@@ -2890,6 +3022,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       freehandDrawRef.current = null;
       setFreehandPreview(null);
     }
+    cancelLassoSelection();
 
     if (!['dimension', 'hv_dimension', 'segment_dimension'].includes(activeTool)) {
       dimStepRef.current = null;
@@ -3022,7 +3155,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     if (activeTool === 'pick' || activeTool === 'freehand_pick') {
       syncCurveOverlay(null);
       setCurveMarquee(null);
-      canvas.selection = true;
+      canvas.selection = activeTool === 'pick';
+      canvas.skipTargetFind = false;
       canvas.defaultCursor = 'default';
       canvas.forEachObject((obj) => {
         obj.selectable = true;
@@ -3424,6 +3558,64 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     });
   }, [onRegisterCurveActionHandler, syncCurveOverlay]);
 
+  // Register keyboard arrow-key nudge handler for Shape Tool curve nodes & segments
+  useEffect(() => {
+    if (!onRegisterCurveNudgeHandler) return;
+    onRegisterCurveNudgeHandler((dx: number, dy: number): boolean => {
+      const canvas = fabricRef.current;
+      const curPath = activeCurvePathRef.current;
+      const curData = curveDataRef.current;
+      if (!canvas || activeToolRef.current !== 'shape' || !curPath || !curData) {
+        return false;
+      }
+      if ((curPath as any).isLocked) {
+        return true;
+      }
+
+      let targetNodeIndices: number[] = [];
+      if (selectedNodeIndicesRef.current.length > 0) {
+        targetNodeIndices = [...selectedNodeIndicesRef.current];
+      } else if (activeSegmentRef.current) {
+        const seg = curData.segments.find((s) => s.cmdIndex === activeSegmentRef.current!.cmdIndex);
+        if (seg) {
+          const validIds = new Set(curData.nodes.map((n) => n.cmdIndex));
+          const candidates = new Set<number>();
+          if (validIds.has(seg.prevCmdIndex)) candidates.add(seg.prevCmdIndex);
+          if (validIds.has(seg.cmdIndex)) candidates.add(seg.cmdIndex);
+          for (const n of curData.nodes) {
+            if (
+              n.pairedCmdIndex !== undefined &&
+              (n.pairedCmdIndex === seg.prevCmdIndex || n.pairedCmdIndex === seg.cmdIndex)
+            ) {
+              candidates.add(n.cmdIndex);
+            }
+          }
+          if (seg.isClosingZ) {
+            let startNode: typeof curData.nodes[number] | null = null;
+            for (const n of curData.nodes) {
+              if (n.isSubpathStart && n.cmdIndex <= seg.prevCmdIndex) {
+                startNode = n;
+              }
+            }
+            if (startNode) candidates.add(startNode.cmdIndex);
+          }
+          targetNodeIndices = Array.from(candidates);
+        }
+      }
+
+      if (targetNodeIndices.length === 0) {
+        return false;
+      }
+
+      moveCurveNodes(curPath, targetNodeIndices, dx, dy);
+      lockObjForShapeTool(curPath);
+      syncCurveOverlay(curPath);
+      canvas.requestRenderAll();
+      (canvas as any).fire('object:modified', { target: curPath });
+      return true;
+    });
+  }, [onRegisterCurveNudgeHandler, lockObjForShapeTool, syncCurveOverlay]);
+
   const applyCropRegionToCanvas = useCallback(
     async (region: CropRegion | null) => {
       const canvas = fabricRef.current;
@@ -3815,6 +4007,32 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         };
         setCurveMarquee({ x1: pointer.x, y1: pointer.y, x2: pointer.x, y2: pointer.y });
         return;
+      }
+
+      if (evt.button === 0 && (activeTool === 'pick' || activeTool === 'freehand_pick')) {
+        if (lassoSelectionRef.current && !lassoSelectionRef.current.isHolding) {
+          cancelLassoSelection();
+        }
+        if (activeTool === 'freehand_pick' && !opt.target) {
+          const startPt = { x: pointer.x, y: pointer.y };
+          lassoSelectionRef.current = {
+            points: [startPt],
+            mode: 'freehand',
+            cursor: startPt,
+            startScreen: { x: evt.clientX, y: evt.clientY },
+            startScene: startPt,
+            isHolding: true,
+            didFreehandDrag: false,
+            additive: evt.shiftKey,
+          };
+          canvas.skipTargetFind = true;
+          canvas.selection = false;
+          (canvas as any)._groupSelector = null;
+          return;
+        }
+        if (opt.target && pickDownMetaRef.current) {
+          pickDownMetaRef.current.hadTarget = true;
+        }
       }
 
       // Point-Grab Tracking: Detect if user grabbed a specific node/midpoint/center/quadrant of the target
@@ -5854,7 +6072,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         return;
       }
     },
-    [activeTool, currentFill, currentStroke, properties, zoomLevel, pan, onZoomChange, onSelectTool, onUpdateProperties, onSampleColors, powerClipPicking, onPickPowerClipContainer, fitTextPicking, onPickFitTextPath, isPowerClipEditing, onSelectionChange, onCanvasModified, syncCurveOverlay, commitAndCloseTransparencyPopup, openTransparencyPopupForTarget, lockObjForShapeTool, hitTestCurveTargets]
+    [activeTool, currentFill, currentStroke, properties, zoomLevel, pan, onZoomChange, onSelectTool, onUpdateProperties, onSampleColors, powerClipPicking, onPickPowerClipContainer, fitTextPicking, onPickFitTextPath, isPowerClipEditing, onSelectionChange, onCanvasModified, syncCurveOverlay, commitAndCloseTransparencyPopup, openTransparencyPopupForTarget, lockObjForShapeTool, hitTestCurveTargets, finishLassoSelection]
   );
 
   const handleMouseMove = useCallback(
@@ -5942,6 +6160,34 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             y: pointer.y,
             text: `Drag window to size • Double-click for ${Math.round(item.origWidth)}×${Math.round(item.origHeight)}`,
           });
+        }
+        return;
+      }
+
+      // Freehand Lasso Selection live preview (activates only after dragging while holding left mouse button)
+      if ((activeTool === 'pick' || activeTool === 'freehand_pick') && lassoSelectionRef.current) {
+        const lasso = lassoSelectionRef.current;
+        lasso.cursor = { x: pointer.x, y: pointer.y };
+        if (lasso.isHolding && (evt.buttons & 1) === 1) {
+          const dragScreenDist = Math.hypot(evt.clientX - lasso.startScreen.x, evt.clientY - lasso.startScreen.y);
+          if (!lasso.didFreehandDrag && dragScreenDist >= 4) {
+            lasso.mode = 'freehand';
+            lasso.didFreehandDrag = true;
+          }
+          if (lasso.didFreehandDrag) {
+            const prev = lasso.points[lasso.points.length - 1];
+            const stepThreshold = Math.max(2, 4 / curZoom);
+            if (!prev || Math.hypot(pointer.x - prev.x, pointer.y - prev.y) >= stepThreshold) {
+              lasso.points.push({ x: pointer.x, y: pointer.y });
+            }
+            setHoverSnapMarker(null);
+            setLassoOverlay({
+              points: [...lasso.points],
+              cursor: lasso.cursor,
+              closeSnap: false,
+              mode: 'freehand',
+            });
+          }
         }
         return;
       }
@@ -7744,6 +7990,39 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         return;
       }
 
+      // Finalize Freehand drag lasso; cancel cleanly if user only single-clicked without drawing freehand
+      if ((activeTool === 'pick' || activeTool === 'freehand_pick') && lassoSelectionRef.current) {
+        const lasso = lassoSelectionRef.current;
+        const evt = opt?.e as MouseEvent | undefined;
+        lasso.isHolding = false;
+        if (lasso.didFreehandDrag && lasso.points.length >= 3) {
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          for (const p of lasso.points) {
+            if (p.x < minX) minX = p.x;
+            if (p.y < minY) minY = p.y;
+            if (p.x > maxX) maxX = p.x;
+            if (p.y > maxY) maxY = p.y;
+          }
+          const curZoom = zoomLevelRef.current || 1;
+          if (Math.max(maxX - minX, maxY - minY) * curZoom >= 6) {
+            finishLassoSelection(lasso.points, lasso.additive || Boolean(evt?.shiftKey));
+            return;
+          }
+        }
+        const shouldDeselect = !lasso.additive && !evt?.shiftKey && !!canvas.getActiveObject();
+        cancelLassoSelection();
+        if (shouldDeselect) {
+          canvas.discardActiveObject();
+          onSelectionChange(null);
+          canvas.requestRenderAll();
+        }
+        return;
+      }
+      pickDownMetaRef.current = null;
+
       // Finalize Interactive Drop Shadow drag (or apply default shadow on click if target had none)
       if (activeTool === 'shadow' && shadowDragRef.current) {
         const st = shadowDragRef.current;
@@ -8516,7 +8795,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         onCanvasModified?.();
       }
     },
-    [activeTool, onSelectTool, isPowerClipEditing, onCanvasModified, onSelectionChange, onUpdateProperties, lockObjForShapeTool]
+    [activeTool, onSelectTool, isPowerClipEditing, onCanvasModified, onSelectionChange, onUpdateProperties, lockObjForShapeTool, finishLassoSelection]
   );
 
   // Double-click handler: Import Original Size, PowerClip Edit mode, Bezier finish, or Page Setup
@@ -8538,6 +8817,16 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           y: pointer.y,
         });
         return;
+      }
+
+      // Manual / Freehand Lasso double-click completion (or cancel single-point click so Page Setup still opens)
+      if ((activeTool === 'pick' || activeTool === 'freehand_pick') && lassoSelectionRef.current) {
+        const lasso = lassoSelectionRef.current;
+        if (lasso.points.length >= 2) {
+          finishLassoSelection(lasso.points, lasso.additive || Boolean(opt?.e?.shiftKey));
+          return;
+        }
+        cancelLassoSelection();
       }
 
       // Shape Tool Double-Click:
@@ -8758,6 +9047,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       syncCurveOverlay,
       applyCropRegionToCanvas,
       lockObjForShapeTool,
+      finishLassoSelection,
+      cancelLassoSelection,
     ]
   );
 
@@ -8884,6 +9175,16 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           blockShadowDragRef.current = null;
           setBlockShadowOverlay(null);
           onSelectTool('pick');
+        } else if ((activeTool === 'pick' || activeTool === 'freehand_pick') && lassoSelectionRef.current) {
+          cancelLassoSelection();
+        }
+      } else if (e.key === 'Enter' && (activeTool === 'pick' || activeTool === 'freehand_pick') && lassoSelectionRef.current) {
+        e.preventDefault();
+        const lasso = lassoSelectionRef.current;
+        if (lasso.points.length >= 2) {
+          finishLassoSelection(lasso.points, lasso.additive || e.shiftKey);
+        } else {
+          cancelLassoSelection();
         }
       } else if (e.key === 'Enter' && activeTool === 'transparency' && transparencyPopupRef.current) {
         e.preventDefault();
@@ -8957,7 +9258,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [activeTool, onSelectTool, pageConfig, handleDoubleClick, onSelectionChange, applyCropRegionToCanvas, onUpdateCropToolsConfig, cropDraftRect, cancelTransparencyPopup, commitAndCloseTransparencyPopup]);
+  }, [activeTool, onSelectTool, pageConfig, handleDoubleClick, onSelectionChange, applyCropRegionToCanvas, onUpdateCropToolsConfig, cropDraftRect, cancelTransparencyPopup, commitAndCloseTransparencyPopup, cancelLassoSelection, finishLassoSelection]);
 
   // AutoCAD-Grade Real-time Object Snapping Engine (Move + Polar/Ortho + CAD HUD)
   const handleObjectMoving = useCallback((e: any) => {
@@ -9210,6 +9511,31 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       }
     };
 
+    const handleMouseDownBefore = (opt: any) => {
+      const e = opt?.e as MouseEvent | undefined;
+      if (!e || e.button !== 0) {
+        pickDownMetaRef.current = null;
+        return;
+      }
+      const curTool = activeToolRef.current;
+      if (
+        (curTool !== 'pick' && curTool !== 'freehand_pick') ||
+        lassoSelectionRef.current ||
+        pendingImportRef.current
+      ) {
+        pickDownMetaRef.current = null;
+        return;
+      }
+      const pt = canvas.getScenePoint(e);
+      pickDownMetaRef.current = {
+        hadActiveBefore: !!canvas.getActiveObject(),
+        downScreen: { x: e.clientX, y: e.clientY },
+        downScene: { x: pt.x, y: pt.y },
+        hadTarget: false,
+      };
+    };
+
+    canvas.on('mouse:down:before', handleMouseDownBefore);
     canvas.on('mouse:down', handleMouseDown);
     canvas.on('mouse:move', handleMouseMove);
     canvas.on('mouse:up', handleMouseUp);
@@ -9430,6 +9756,10 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         handleMouseUp({ e } as any);
       }
 
+      if ((activeToolRef.current === 'pick' || activeToolRef.current === 'freehand_pick') && lassoSelectionRef.current?.isHolding) {
+        handleMouseUp({ e } as any);
+      }
+
       if (!isPanningRef.current) return;
       isPanningRef.current = false;
       canvas.defaultCursor = activeToolRef.current === 'pan' ? 'grab' : activeToolRef.current === 'pick' ? 'default' : 'crosshair';
@@ -9452,6 +9782,16 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       e.preventDefault();
       if (pendingImportRef.current) {
         e.stopPropagation();
+        return;
+      }
+      if ((activeToolRef.current === 'pick' || activeToolRef.current === 'freehand_pick') && lassoSelectionRef.current) {
+        e.stopPropagation();
+        const lasso = lassoSelectionRef.current;
+        if (lasso.points.length >= 2) {
+          finishLassoSelection(lasso.points, lasso.additive || e.shiftKey);
+        } else {
+          cancelLassoSelection();
+        }
         return;
       }
       if (activeToolRef.current === 'zoom') {
@@ -9500,13 +9840,23 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       setContextMenuPos({ x: e.clientX, y: e.clientY });
     };
 
+    const handleOutsideDeskMouseDown = (e: MouseEvent) => {
+      if (!lassoSelectionRef.current) return;
+      const desk = deskRef.current;
+      if (desk && !desk.contains(e.target as Node)) {
+        cancelLassoSelection();
+      }
+    };
+
     upperEl?.addEventListener('mousedown', handleCaptureMouseDown, { capture: true });
     upperEl?.addEventListener('dblclick', handleDomDblClick);
     upperEl?.addEventListener('contextmenu', handleContextMenu);
+    window.addEventListener('mousedown', handleOutsideDeskMouseDown);
     window.addEventListener('mousemove', handleWindowMouseMove);
     window.addEventListener('mouseup', handleWindowMouseUp);
 
     return () => {
+      canvas.off('mouse:down:before', handleMouseDownBefore);
       canvas.off('mouse:down', handleMouseDown);
       canvas.off('mouse:move', handleMouseMove);
       canvas.off('mouse:up', handleMouseUp);
@@ -9518,10 +9868,11 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       upperEl?.removeEventListener('mousedown', handleCaptureMouseDown, { capture: true });
       upperEl?.removeEventListener('dblclick', handleDomDblClick);
       upperEl?.removeEventListener('contextmenu', handleContextMenu);
+      window.removeEventListener('mousedown', handleOutsideDeskMouseDown);
       window.removeEventListener('mousemove', handleWindowMouseMove);
       window.removeEventListener('mouseup', handleWindowMouseUp);
     };
-  }, [handleMouseDown, handleMouseMove, handleMouseUp, handleDoubleClick, handleObjectMoving, handleObjectScaling, onPowerClipEdit, onSelectionChange]);
+  }, [handleMouseDown, handleMouseMove, handleMouseUp, handleDoubleClick, handleObjectMoving, handleObjectScaling, onPowerClipEdit, onSelectionChange, finishLassoSelection, cancelLassoSelection]);
 
   // Drag from Top or Left Ruler onto page/object to create a blue dashed guideline
   const handleStartGuideDrag = useCallback(
@@ -12232,6 +12583,72 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             );
           })()}
 
+          {/* Manual / Freehand Lasso Selection Overlay (Transparent Grey with Dashed Outline) */}
+          {lassoOverlay && (() => {
+            const screenPts = lassoOverlay.points.map((p) => ({
+              x: pan.x + p.x * zoomLevel,
+              y: pan.y + p.y * zoomLevel,
+            }));
+            const cursorScreen = {
+              x: pan.x + lassoOverlay.cursor.x * zoomLevel,
+              y: pan.y + lassoOverlay.cursor.y * zoomLevel,
+            };
+            const previewPts =
+              lassoOverlay.mode === 'poly' ? [...screenPts, cursorScreen] : screenPts;
+            const outlineColor = theme === 'dark' ? '#d4d4d8' : '#52525b';
+            const pointsAttr = previewPts.map((pt) => `${pt.x},${pt.y}`).join(' ');
+            const startPt = screenPts[0];
+            return (
+              <svg className="absolute inset-0 w-full h-full pointer-events-none z-30 overflow-visible">
+                {previewPts.length >= 3 && (
+                  <polygon
+                    points={pointsAttr}
+                    fill="rgba(113, 113, 122, 0.18)"
+                    stroke={outlineColor}
+                    strokeWidth="1.5"
+                    strokeDasharray="6 4"
+                    strokeLinejoin="round"
+                  />
+                )}
+                {previewPts.length === 2 && (
+                  <line
+                    x1={previewPts[0].x}
+                    y1={previewPts[0].y}
+                    x2={previewPts[1].x}
+                    y2={previewPts[1].y}
+                    stroke={outlineColor}
+                    strokeWidth="1.5"
+                    strokeDasharray="6 4"
+                  />
+                )}
+                {lassoOverlay.mode === 'poly' &&
+                  screenPts.map((pt, idx) => (
+                    <circle
+                      key={`lasso-v-${idx}`}
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={idx === 0 && lassoOverlay.closeSnap ? 5.5 : 3}
+                      fill={idx === 0 && lassoOverlay.closeSnap ? '#a1a1aa' : '#ffffff'}
+                      stroke={outlineColor}
+                      strokeWidth="1.5"
+                    />
+                  ))}
+                {lassoOverlay.mode === 'poly' && startPt && lassoOverlay.points.length >= 3 && (
+                  <circle
+                    cx={startPt.x}
+                    cy={startPt.y}
+                    r={lassoOverlay.closeSnap ? 8 : 5}
+                    fill="none"
+                    stroke={outlineColor}
+                    strokeWidth="1"
+                    strokeDasharray="2 2"
+                    opacity={lassoOverlay.closeSnap ? 0.95 : 0.45}
+                  />
+                )}
+              </svg>
+            );
+          })()}
+
           {/* Interactive Import Placement Window Preview */}
           {importMarquee && pendingImport && (() => {
             const sx1 = pan.x + importMarquee.dragX1 * zoomLevel;
@@ -12318,6 +12735,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                   max={400}
                   value={pan.y}
                   onChange={(e) => setPan((prev) => ({ ...prev, y: Number(e.target.value) }))}
+                  onMouseUp={(e) => e.currentTarget.blur()}
+                  onPointerUp={(e) => e.currentTarget.blur()}
                   title="Vertical Workspace Scroll"
                   className="w-28 h-2 accent-zinc-500 cursor-pointer -rotate-90 opacity-75 hover:opacity-100"
                 />
@@ -12335,6 +12754,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                   max={600}
                   value={pan.x}
                   onChange={(e) => setPan((prev) => ({ ...prev, x: Number(e.target.value) }))}
+                  onMouseUp={(e) => e.currentTarget.blur()}
+                  onPointerUp={(e) => e.currentTarget.blur()}
                   title="Horizontal Workspace Scroll"
                   className="w-full max-w-md h-1.5 accent-zinc-500 cursor-pointer opacity-75 hover:opacity-100"
                 />

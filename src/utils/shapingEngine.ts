@@ -110,7 +110,7 @@ function pointToLineDist(p: VecPt, a: VecPt, b: VecPt): number {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const len = Math.hypot(dx, dy);
-  if (len < 1e-6) return ptDist(p, a);
+  if (len < 1e-9) return ptDist(p, a);
   return Math.abs((p.x - a.x) * dy - (p.y - a.y) * dx) / len;
 }
 
@@ -128,8 +128,8 @@ function flattenCubicToRingPts(
   const ctrlSpan = ptDist(p0, cp1) + ptDist(cp1, cp2) + ptDist(cp2, p1);
 
   const needsSplit =
-    depth < 6 &&
-    ((depth < 2 && ctrlSpan > 4) || (Math.max(d1, d2) > 0.22 && chord > 1.2));
+    depth < 8 &&
+    ((depth < 2 && ctrlSpan > 2.0) || (Math.max(d1, d2) > 0.035 && chord > 0.4));
 
   if (!needsSplit) {
     out.push(p1);
@@ -227,8 +227,7 @@ function ringSignedArea(ring: Ring): number {
   return area * 0.5;
 }
 
-function ringBBoxArea(ring: Ring): number {
-  if (ring.length === 0) return 0;
+function ringBBox(ring: Ring): { minX: number; minY: number; maxX: number; maxY: number; w: number; h: number } {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -239,30 +238,85 @@ function ringBBoxArea(ring: Ring): number {
     if (x > maxX) maxX = x;
     if (y > maxY) maxY = y;
   }
-  return Math.max(0, maxX - minX) * Math.max(0, maxY - minY);
+  if (!Number.isFinite(minX)) {
+    return { minX: 0, minY: 0, maxX: 0, maxY: 0, w: 0, h: 0 };
+  }
+  return { minX, minY, maxX, maxY, w: Math.max(0, maxX - minX), h: Math.max(0, maxY - minY) };
 }
 
-function sanitizeRing(ring: Ring, decimals: number = 4): Ring | null {
+function ringBBoxArea(ring: Ring): number {
+  const bb = ringBBox(ring);
+  return bb.w * bb.h;
+}
+
+function pointInRing(pt: Pair, ring: Ring): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    const intersect =
+      yi > pt[1] !== yj > pt[1] && pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi + 1e-18) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function findInteriorPointInRing(ring: Ring): Pair | null {
+  if (ring.length < 4) return null;
+  const bb = ringBBox(ring);
+  // 1. Try vertex triangle midpoints / centroid first
+  let sx = 0;
+  let sy = 0;
+  const n = ring.length - 1;
+  for (let i = 0; i < n; i++) {
+    sx += ring[i][0];
+    sy += ring[i][1];
+  }
+  const centroid: Pair = [sx / n, sy / n];
+  if (pointInRing(centroid, ring)) return centroid;
+
+  // 2. Scan a mid-height horizontal scanline
+  const midY = (bb.minY + bb.maxY) * 0.5;
+  const xs: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = ring[i];
+    const b = ring[i + 1];
+    if ((a[1] <= midY && b[1] > midY) || (b[1] <= midY && a[1] > midY)) {
+      const ix = a[0] + ((midY - a[1]) * (b[0] - a[0])) / (b[1] - a[1]);
+      xs.push(ix);
+    }
+  }
+  xs.sort((a, b) => a - b);
+  if (xs.length >= 2) {
+    const cand: Pair = [(xs[0] + xs[1]) * 0.5, midY];
+    if (pointInRing(cand, ring)) return cand;
+  }
+  return ring[0];
+}
+
+function sanitizeRing(ring: Ring, decimals: number = 4, minSegLen: number = 0.002): Ring | null {
   const clean: Pair[] = [];
   for (const pt of ring) {
     if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) continue;
     const x = Number(pt[0].toFixed(decimals));
     const y = Number(pt[1].toFixed(decimals));
     const prev = clean[clean.length - 1];
-    if (!prev || Math.hypot(x - prev[0], y - prev[1]) > 0.01) {
+    if (!prev || Math.hypot(x - prev[0], y - prev[1]) > minSegLen) {
       clean.push([x, y]);
     }
   }
   if (clean.length < 3) return null;
   const first = clean[0];
   const last = clean[clean.length - 1];
-  if (Math.hypot(first[0] - last[0], first[1] - last[1]) > 0.01) {
+  if (Math.hypot(first[0] - last[0], first[1] - last[1]) > minSegLen) {
     clean.push([first[0], first[1]]);
   } else {
     clean[clean.length - 1] = [first[0], first[1]];
   }
   if (clean.length < 4) return null;
-  if (ringBBoxArea(clean) <= 0.1) return null;
+  if (ringBBoxArea(clean) <= 0.02) return null;
   return clean;
 }
 
@@ -279,6 +333,12 @@ function quantizeMultiPolygon(geom: MultiPolygon, decimals: number): MultiPolygo
   return out;
 }
 
+function jitterMultiPolygon(geom: MultiPolygon, dx: number, dy: number): MultiPolygon {
+  return geom.map((poly) =>
+    poly.map((ring) => ring.map(([x, y]): Pair => [x + dx, y + dy]))
+  );
+}
+
 function safePcOp(
   op: 'union' | 'intersection' | 'difference' | 'xor',
   first: MultiPolygon,
@@ -287,7 +347,12 @@ function safePcOp(
   const cleanFirst = quantizeMultiPolygon(first, 4);
   const cleanRest = rest.map((g) => quantizeMultiPolygon(g, 4)).filter((g) => g.length > 0);
   if (cleanFirst.length === 0) {
-    return op === 'union' || op === 'xor' ? (cleanRest[0] || []) : [];
+    if (op === 'union' || op === 'xor') {
+      if (cleanRest.length === 0) return [];
+      if (cleanRest.length === 1) return cleanRest[0];
+      return safePcOp(op, cleanRest[0], cleanRest.slice(1));
+    }
+    return [];
   }
   if (cleanRest.length === 0 && op !== 'union') {
     return op === 'intersection' ? [] : cleanFirst;
@@ -301,16 +366,26 @@ function safePcOp(
   };
 
   try {
-    return runWith(cleanFirst, cleanRest);
+    return quantizeMultiPolygon(runWith(cleanFirst, cleanRest), 4);
   } catch {
-    for (const dec of [2, 1]) {
+    // 1. Try microscopic perturbation on operands to escape exact-degeneracy sweep-line cases
+    for (const eps of [1e-4, -1e-4, 5e-4]) {
+      try {
+        const jOthers = cleanRest.map((g, idx) => jitterMultiPolygon(g, eps * (idx + 1), -eps * (idx + 1)));
+        return quantizeMultiPolygon(runWith(cleanFirst, jOthers), 4);
+      } catch {
+        // continue
+      }
+    }
+    // 2. Fallback to coarser quantization only if exact perturbation fails
+    for (const dec of [3, 2]) {
       try {
         const qa = quantizeMultiPolygon(cleanFirst, dec);
         const qOthers = cleanRest.map((g) => quantizeMultiPolygon(g, dec)).filter((g) => g.length > 0);
         if (qa.length === 0) continue;
-        return runWith(qa, qOthers);
+        return quantizeMultiPolygon(runWith(qa, qOthers), dec);
       } catch {
-        // try coarser snapping
+        // continue
       }
     }
     return [];
@@ -318,41 +393,521 @@ function safePcOp(
 }
 
 /**
- * Expands an open polyline (e.g., fabric.Line or unclosed freehand/bezier stroke)
- * into a closed ribbon polygon of halfWidth so lines/strokes can cut or weld cleanly.
+ * Divide-and-conquer binary-tree union so large collections of touching panels
+ * merge cleanly without hitting multi-operand sweep-line bottlenecks.
+ */
+function unionGeomsTree(geoms: MultiPolygon[]): MultiPolygon {
+  const nonEmpty = geoms.map((g) => quantizeMultiPolygon(g, 4)).filter((g) => g.length > 0);
+  if (nonEmpty.length === 0) return [];
+  if (nonEmpty.length === 1) return safePcOp('union', nonEmpty[0], []);
+
+  let layer = nonEmpty;
+  while (layer.length > 1) {
+    const nextLayer: MultiPolygon[] = [];
+    for (let i = 0; i < layer.length; i += 2) {
+      if (i + 1 >= layer.length) {
+        nextLayer.push(layer[i]);
+      } else {
+        const merged = safePcOp('union', layer[i], [layer[i + 1]]);
+        if (merged.length > 0) {
+          nextLayer.push(merged);
+        } else {
+          // Preserve both if pairwise merge unexpectedly returned empty
+          nextLayer.push([...layer[i], ...layer[i + 1]]);
+        }
+      }
+    }
+    layer = nextLayer;
+  }
+  return quantizeMultiPolygon(layer[0], 4);
+}
+
+/**
+ * Removes microscopic numerical sliver polygons or sliver holes left by near-coincident boolean seams.
+ */
+function removeMicroSliverRings(geom: MultiPolygon, aggressiveHoleCleanup: boolean): MultiPolygon {
+  const out: MultiPolygon = [];
+  for (const poly of geom) {
+    if (!poly || poly.length === 0) continue;
+    const outer = poly[0];
+    const outerArea = Math.abs(ringSignedArea(outer));
+    const outerBB = ringBBox(outer);
+    if (outerArea < 0.05 || (outerArea < 0.25 && Math.min(outerBB.w, outerBB.h) < 0.2)) {
+      continue;
+    }
+
+    const keptRings: Ring[] = [outer];
+    for (let i = 1; i < poly.length; i++) {
+      const hole = poly[i];
+      const holeArea = Math.abs(ringSignedArea(hole));
+      const holeBB = ringBBox(hole);
+      const minDim = Math.min(holeBB.w, holeBB.h);
+      if (aggressiveHoleCleanup) {
+        // Drop hairline seam slits / kissing corner gaps inside welded solids
+        if (holeArea < 0.8 || (minDim < 0.4 && holeArea < 12)) {
+          continue;
+        }
+      } else if (holeArea < 0.05 || (minDim < 0.15 && holeArea < 0.25)) {
+        continue;
+      }
+      keptRings.push(hole);
+    }
+    out.push(keptRings);
+  }
+  return out;
+}
+
+/**
+ * Snaps nearly-coincident seams between DIFFERENT objects so touching panels with
+ * sub-pixel mm-rounding, strokeWidth/2 offsets, or OSNAP float drift weld cleanly
+ * without leaving double internal edges or creating bevels.
+ */
+function canonicalizeSeamCoordinates(geoms: MultiPolygon[], seamTol: number): MultiPolygon[] {
+  if (geoms.length < 2 || seamTol <= 0) return geoms;
+
+  // Clone deeply so we can mutate coordinates safely
+  const cloned: MultiPolygon[] = geoms.map((mp) =>
+    mp.map((poly) => poly.map((ring) => ring.map(([x, y]): Pair => [x, y])))
+  );
+
+  // --- Phase 1: Axis-Aligned Edge Clustering across distinct objects ---
+  interface AxisEdge {
+    geomIdx: number;
+    coord: number; // x for vertical, y for horizontal
+    spanMin: number;
+    spanMax: number;
+    spanLen: number;
+    refs: { polyIdx: number; ringIdx: number; ptIdx: number }[];
+  }
+
+  const vEdges: AxisEdge[] = [];
+  const hEdges: AxisEdge[] = [];
+
+  for (let gi = 0; gi < cloned.length; gi++) {
+    const mp = cloned[gi];
+    for (let pi = 0; pi < mp.length; pi++) {
+      const poly = mp[pi];
+      for (let ri = 0; ri < poly.length; ri++) {
+        const ring = poly[ri];
+        const n = ring.length - 1;
+        for (let k = 0; k < n; k++) {
+          const a = ring[k];
+          const b = ring[k + 1];
+          const dx = Math.abs(b[0] - a[0]);
+          const dy = Math.abs(b[1] - a[1]);
+          if (dx <= 0.025 && dy >= 1.2) {
+            const minY = Math.min(a[1], b[1]);
+            const maxY = Math.max(a[1], b[1]);
+            vEdges.push({
+              geomIdx: gi,
+              coord: (a[0] + b[0]) * 0.5,
+              spanMin: minY,
+              spanMax: maxY,
+              spanLen: maxY - minY,
+              refs: [
+                { polyIdx: pi, ringIdx: ri, ptIdx: k },
+                { polyIdx: pi, ringIdx: ri, ptIdx: (k + 1) % n },
+              ],
+            });
+          } else if (dy <= 0.025 && dx >= 1.2) {
+            const minX = Math.min(a[0], b[0]);
+            const maxX = Math.max(a[0], b[0]);
+            hEdges.push({
+              geomIdx: gi,
+              coord: (a[1] + b[1]) * 0.5,
+              spanMin: minX,
+              spanMax: maxX,
+              spanLen: maxX - minX,
+              refs: [
+                { polyIdx: pi, ringIdx: ri, ptIdx: k },
+                { polyIdx: pi, ringIdx: ri, ptIdx: (k + 1) % n },
+              ],
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const snapAxisEdges = (edges: AxisEdge[], coordIndex: 0 | 1) => {
+    if (edges.length < 2) return;
+    const parent = edges.map((_, i) => i);
+    const find = (i: number): number => {
+      while (parent[i] !== i) {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+      }
+      return i;
+    };
+    const unite = (a: number, b: number) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent[rb] = ra;
+    };
+
+    for (let i = 0; i < edges.length; i++) {
+      for (let j = i + 1; j < edges.length; j++) {
+        const ea = edges[i];
+        const eb = edges[j];
+        if (ea.geomIdx === eb.geomIdx) continue;
+        if (Math.abs(ea.coord - eb.coord) > seamTol) continue;
+        // Require overlapping or touching perpendicular span so unrelated edges never snap
+        if (Math.max(ea.spanMin, eb.spanMin) <= Math.min(ea.spanMax, eb.spanMax) + seamTol) {
+          unite(i, j);
+        }
+      }
+    }
+
+    const clusters = new Map<number, AxisEdge[]>();
+    for (let i = 0; i < edges.length; i++) {
+      const root = find(i);
+      const list = clusters.get(root);
+      if (list) list.push(edges[i]);
+      else clusters.set(root, [edges[i]]);
+    }
+
+    for (const group of clusters.values()) {
+      if (group.length < 2) continue;
+      // Only snap if cluster spans <= 1.25 * seamTol (prevent chain-drifting across multiple steps)
+      let minC = Infinity;
+      let maxC = -Infinity;
+      let bestAnchor = group[0];
+      for (const e of group) {
+        if (e.coord < minC) minC = e.coord;
+        if (e.coord > maxC) maxC = e.coord;
+        if (e.spanLen > bestAnchor.spanLen) bestAnchor = e;
+      }
+      if (maxC - minC > seamTol * 1.25) continue;
+      const targetCoord = Number(bestAnchor.coord.toFixed(4));
+      for (const e of group) {
+        const mp = cloned[e.geomIdx];
+        for (const r of e.refs) {
+          const ring = mp[r.polyIdx][r.ringIdx];
+          const n = ring.length - 1;
+          ring[r.ptIdx][coordIndex] = targetCoord;
+          if (r.ptIdx === 0) ring[n][coordIndex] = targetCoord;
+        }
+      }
+    }
+  };
+
+  snapAxisEdges(vEdges, 0);
+  snapAxisEdges(hEdges, 1);
+
+  // --- Phase 2: Angled / Diagonal Seam Snap (Vertex-to-Vertex & Vertex-to-Straight-Edge) ---
+  interface StraightSeg {
+    geomIdx: number;
+    ax: number;
+    ay: number;
+    bx: number;
+    by: number;
+    len: number;
+  }
+
+  const straightSegs: StraightSeg[] = [];
+  for (let gi = 0; gi < cloned.length; gi++) {
+    for (const poly of cloned[gi]) {
+      for (const ring of poly) {
+        const n = ring.length - 1;
+        for (let k = 0; k < n; k++) {
+          const a = ring[k];
+          const b = ring[k + 1];
+          const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          if (len >= 2.0) {
+            straightSegs.push({
+              geomIdx: gi,
+              ax: a[0],
+              ay: a[1],
+              bx: b[0],
+              by: b[1],
+              len,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  if (straightSegs.length > 0) {
+    for (let gi = 0; gi < cloned.length; gi++) {
+      for (const poly of cloned[gi]) {
+        for (const ring of poly) {
+          const n = ring.length - 1;
+          for (let k = 0; k < n; k++) {
+            const prev = ring[(k - 1 + n) % n];
+            const curr = ring[k];
+            const next = ring[(k + 1) % n];
+            const prevLen = Math.hypot(curr[0] - prev[0], curr[1] - prev[1]);
+            const nextLen = Math.hypot(next[0] - curr[0], next[1] - curr[1]);
+            // Do not jitter dense curve tessellation vertices
+            if (prevLen < 2.0 || nextLen < 2.0) continue;
+
+            let bestDist = seamTol;
+            let bestPt: Pair | null = null;
+            const localTol = Math.min(seamTol, Math.min(prevLen, nextLen) * 0.25);
+            bestDist = localTol;
+
+            for (const seg of straightSegs) {
+              if (seg.geomIdx === gi) continue;
+              // Quick bbox reject
+              if (
+                curr[0] < Math.min(seg.ax, seg.bx) - localTol ||
+                curr[0] > Math.max(seg.ax, seg.bx) + localTol ||
+                curr[1] < Math.min(seg.ay, seg.by) - localTol ||
+                curr[1] > Math.max(seg.ay, seg.by) + localTol
+              ) {
+                continue;
+              }
+              const dA = Math.hypot(curr[0] - seg.ax, curr[1] - seg.ay);
+              if (dA > 1e-4 && dA <= bestDist) {
+                bestDist = dA;
+                bestPt = [seg.ax, seg.ay];
+                continue;
+              }
+              const dB = Math.hypot(curr[0] - seg.bx, curr[1] - seg.by);
+              if (dB > 1e-4 && dB <= bestDist) {
+                bestDist = dB;
+                bestPt = [seg.bx, seg.by];
+                continue;
+              }
+              const dx = seg.bx - seg.ax;
+              const dy = seg.by - seg.ay;
+              const len2 = dx * dx + dy * dy;
+              if (len2 < 1e-6) continue;
+              const t = ((curr[0] - seg.ax) * dx + (curr[1] - seg.ay) * dy) / len2;
+              if (t >= 0 && t <= 1) {
+                const px = seg.ax + t * dx;
+                const py = seg.ay + t * dy;
+                const dp = Math.hypot(curr[0] - px, curr[1] - py);
+                if (dp > 1e-4 && dp <= bestDist) {
+                  bestDist = dp;
+                  bestPt = [Number(px.toFixed(4)), Number(py.toFixed(4))];
+                }
+              }
+            }
+
+            if (bestPt) {
+              curr[0] = bestPt[0];
+              curr[1] = bestPt[1];
+              if (k === 0) {
+                ring[n][0] = bestPt[0];
+                ring[n][1] = bestPt[1];
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return cloned.map((mp) => quantizeMultiPolygon(mp, 4));
+}
+
+/**
+ * Chains open polylines whose endpoints meet within `tol` into closed loops or longer chains.
+ */
+function chainOpenPolylines(
+  items: { pts: VecPt[]; halfWidth: number }[],
+  tol: number = 0.5
+): { closedRings: Ring[]; remainingOpen: { pts: VecPt[]; halfWidth: number }[] } {
+  if (items.length === 0) return { closedRings: [], remainingOpen: [] };
+
+  const chains = items.map((it) => ({
+    pts: it.pts.map((p) => ({ ...p })),
+    halfWidth: it.halfWidth,
+    used: false,
+  }));
+
+  let mergedAny = true;
+  while (mergedAny) {
+    mergedAny = false;
+    for (let i = 0; i < chains.length; i++) {
+      const a = chains[i];
+      if (a.used || a.pts.length < 2) continue;
+      // Already closed on its own?
+      if (a.pts.length >= 3 && ptDist(a.pts[0], a.pts[a.pts.length - 1]) <= tol) continue;
+
+      for (let j = i + 1; j < chains.length; j++) {
+        const b = chains[j];
+        if (b.used || b.pts.length < 2) continue;
+        const a0 = a.pts[0];
+        const a1 = a.pts[a.pts.length - 1];
+        const b0 = b.pts[0];
+        const b1 = b.pts[b.pts.length - 1];
+
+        if (ptDist(a1, b0) <= tol) {
+          a.pts = [...a.pts, ...b.pts.slice(1)];
+          a.halfWidth = Math.max(a.halfWidth, b.halfWidth);
+          b.used = true;
+          mergedAny = true;
+          break;
+        }
+        if (ptDist(a1, b1) <= tol) {
+          a.pts = [...a.pts, ...[...b.pts].reverse().slice(1)];
+          a.halfWidth = Math.max(a.halfWidth, b.halfWidth);
+          b.used = true;
+          mergedAny = true;
+          break;
+        }
+        if (ptDist(a0, b1) <= tol) {
+          a.pts = [...b.pts, ...a.pts.slice(1)];
+          a.halfWidth = Math.max(a.halfWidth, b.halfWidth);
+          b.used = true;
+          mergedAny = true;
+          break;
+        }
+        if (ptDist(a0, b0) <= tol) {
+          a.pts = [...[...b.pts].reverse(), ...a.pts.slice(1)];
+          a.halfWidth = Math.max(a.halfWidth, b.halfWidth);
+          b.used = true;
+          mergedAny = true;
+          break;
+        }
+      }
+      if (mergedAny) break;
+    }
+  }
+
+  const closedRings: Ring[] = [];
+  const remainingOpen: { pts: VecPt[]; halfWidth: number }[] = [];
+
+  for (const ch of chains) {
+    if (ch.used || ch.pts.length < 2) continue;
+    const first = ch.pts[0];
+    const last = ch.pts[ch.pts.length - 1];
+    if (ch.pts.length >= 3 && ptDist(first, last) <= tol) {
+      const ring: Ring = ch.pts.map((p): Pair => [Number(p.x.toFixed(4)), Number(p.y.toFixed(4))]);
+      ring[ring.length - 1] = [ring[0][0], ring[0][1]];
+      if (Math.abs(ringSignedArea(ring)) > 0.05) {
+        closedRings.push(ring);
+        continue;
+      }
+    }
+    remainingOpen.push({ pts: ch.pts, halfWidth: ch.halfWidth });
+  }
+
+  return { closedRings, remainingOpen };
+}
+
+/**
+ * Expands an open polyline into a clean closed stroke ribbon polygon with joined corners.
  */
 function buildOpenStrokeRibbon(pts: VecPt[], halfWidth: number): MultiPolygon {
   if (pts.length < 2) return [];
-  const hw = Math.max(0.75, halfWidth);
-  let acc: MultiPolygon = [];
+  const hw = Math.max(0.25, halfWidth);
+  const segGeoms: MultiPolygon[] = [];
+
   for (let i = 0; i < pts.length - 1; i++) {
     const a = pts[i];
     const b = pts[i + 1];
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const len = Math.hypot(dx, dy);
-    if (len < 0.05) continue;
+    if (len < 0.02) continue;
     const nx = (-dy / len) * hw;
     const ny = (dx / len) * hw;
-    const ex = (dx / len) * (hw * 0.25);
-    const ey = (dy / len) * (hw * 0.25);
     const ring: Ring = [
-      [Number((a.x - ex + nx).toFixed(4)), Number((a.y - ey + ny).toFixed(4))],
-      [Number((b.x + ex + nx).toFixed(4)), Number((b.y + ey + ny).toFixed(4))],
-      [Number((b.x + ex - nx).toFixed(4)), Number((b.y + ey - ny).toFixed(4))],
-      [Number((a.x - ex - nx).toFixed(4)), Number((a.y - ey - ny).toFixed(4))],
-      [Number((a.x - ex + nx).toFixed(4)), Number((a.y - ey + ny).toFixed(4))],
+      [Number((a.x + nx).toFixed(4)), Number((a.y + ny).toFixed(4))],
+      [Number((b.x + nx).toFixed(4)), Number((b.y + ny).toFixed(4))],
+      [Number((b.x - nx).toFixed(4)), Number((b.y - ny).toFixed(4))],
+      [Number((a.x - nx).toFixed(4)), Number((a.y - ny).toFixed(4))],
+      [Number((a.x + nx).toFixed(4)), Number((a.y + ny).toFixed(4))],
     ];
-    const segMp: MultiPolygon = [[ring]];
-    acc = acc.length === 0 ? segMp : safePcOp('union', acc, [segMp]);
+    segGeoms.push([[ring]]);
+
+    // Add octagonal join cap at interior vertices so bends have zero V-gaps
+    if (i > 0) {
+      const capRing: Ring = [];
+      const sides = 8;
+      for (let s = 0; s < sides; s++) {
+        const ang = (s * Math.PI * 2) / sides;
+        capRing.push([
+          Number((a.x + Math.cos(ang) * hw).toFixed(4)),
+          Number((a.y + Math.sin(ang) * hw).toFixed(4)),
+        ]);
+      }
+      capRing.push([capRing[0][0], capRing[0][1]]);
+      segGeoms.push([[capRing]]);
+    }
+  }
+
+  return unionGeomsTree(segGeoms);
+}
+
+interface ExtractedObjectGeom {
+  geom: MultiPolygon;
+  openPolylines: { pts: VecPt[]; halfWidth: number }[];
+  hadClosedShape: boolean;
+}
+
+function combineRingsByFillRule(rings: Ring[], fillRule: string): MultiPolygon {
+  if (rings.length === 0) return [];
+  if (rings.length === 1) {
+    return safePcOp('union', [[rings[0]]], []);
+  }
+  if (fillRule === 'evenodd') {
+    let acc = safePcOp('union', [[rings[0]]], []);
+    for (let i = 1; i < rings.length; i++) {
+      const nextRing = safePcOp('union', [[rings[i]]], []);
+      if (nextRing.length > 0) {
+        acc = acc.length === 0 ? nextRing : safePcOp('xor', acc, [nextRing]);
+      }
+    }
+    return acc;
+  }
+
+  // SVG / Fabric 'nonzero' winding rule:
+  // Separate rings by winding orientation; larger-area winding group is primary fill,
+  // opposite-winding rings subtract if enclosed inside primary fill, else union.
+  const posList: MultiPolygon[] = [];
+  const negList: MultiPolygon[] = [];
+  let posTotalArea = 0;
+  let negTotalArea = 0;
+
+  for (const r of rings) {
+    const area = ringSignedArea(r);
+    const norm = safePcOp('union', [[r]], []);
+    if (norm.length === 0) continue;
+    if (area >= 0) {
+      posTotalArea += Math.abs(area);
+      posList.push(norm);
+    } else {
+      negTotalArea += Math.abs(area);
+      negList.push(norm);
+    }
+  }
+
+  if (posList.length === 0) return unionGeomsTree(negList);
+  if (negList.length === 0) return unionGeomsTree(posList);
+
+  const primary = posTotalArea >= negTotalArea ? unionGeomsTree(posList) : unionGeomsTree(negList);
+  const secondary = posTotalArea >= negTotalArea ? negList : posList;
+
+  let acc = primary;
+  for (const sec of secondary) {
+    const sample = sec[0]?.[0] ? findInteriorPointInRing(sec[0][0]) : null;
+    const isInsidePrimary =
+      sample !== null &&
+      acc.some((poly) => poly[0] && pointInRing(sample, poly[0]));
+    if (isInsidePrimary) {
+      acc = safePcOp('difference', acc, [sec]);
+    } else {
+      acc = safePcOp('union', acc, [sec]);
+    }
   }
   return acc;
 }
 
-function objectToMultiPolygon(obj: fabric.FabricObject): MultiPolygon {
+function extractObjectGeometry(obj: fabric.FabricObject): ExtractedObjectGeom {
   const subs = collectObjectSceneSubpaths(obj);
   const rings: Ring[] = [];
-  const openPolylines: VecPt[][] = [];
+  const rawOpenPolylines: VecPt[][] = [];
+
+  const sw = typeof obj.strokeWidth === 'number' && obj.strokeWidth > 0 ? obj.strokeWidth : 0.5;
+  const avgScale = ((Math.abs(obj.scaleX || 1) + Math.abs(obj.scaleY || 1)) * 0.5) || 1;
+  const halfW = Math.max(0.25, sw * (obj.strokeUniform ? 1 : avgScale) * 0.5);
+
+  const objHasFill = hasVisibleFill(obj.fill);
 
   for (const sp of subs) {
     if (!sp.segs || sp.segs.length === 0) continue;
@@ -369,60 +924,62 @@ function objectToMultiPolygon(obj: fabric.FabricObject): MultiPolygon {
     const dedupOpen: VecPt[] = [];
     for (const p of pts) {
       const prev = dedupOpen[dedupOpen.length - 1];
-      if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 0.02) {
+      if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 0.005) {
         dedupOpen.push({ x: Number(p.x.toFixed(4)), y: Number(p.y.toFixed(4)) });
       }
     }
     if (dedupOpen.length < 2) continue;
 
-    const dedup: Pair[] = dedupOpen.map((p) => [p.x, p.y]);
-    const first = dedup[0];
-    const last = dedup[dedup.length - 1];
-    if (Math.hypot(first[0] - last[0], first[1] - last[1]) > 0.02) {
-      dedup.push([first[0], first[1]]);
+    // A subpath is closed ONLY if explicitly closed OR filled non-line/non-polyline shape
+    const treatAsClosed =
+      sp.closed ||
+      (obj.type !== 'line' && obj.type !== 'polyline' && objHasFill && dedupOpen.length >= 3);
+
+    if (treatAsClosed) {
+      const dedup: Pair[] = dedupOpen.map((p) => [p.x, p.y]);
+      const first = dedup[0];
+      const last = dedup[dedup.length - 1];
+      if (Math.hypot(first[0] - last[0], first[1] - last[1]) > 0.005) {
+        dedup.push([first[0], first[1]]);
+      } else {
+        dedup[dedup.length - 1] = [first[0], first[1]];
+      }
+
+      const signedArea = Math.abs(ringSignedArea(dedup));
+      const bboxArea = ringBBoxArea(dedup);
+      if (dedup.length >= 4 && (signedArea > 0.02 || (sp.closed && bboxArea > 0.25))) {
+        rings.push(dedup);
+      } else if (!sp.closed) {
+        rawOpenPolylines.push(dedupOpen);
+      }
     } else {
-      dedup[dedup.length - 1] = [first[0], first[1]];
-    }
-
-    const signedArea = Math.abs(ringSignedArea(dedup));
-    const bboxArea = ringBBoxArea(dedup);
-
-    // Closed polygon or non-degenerate self-intersecting closed loop (e.g. bowtie)
-    if (dedup.length >= 4 && (signedArea > 0.05 || (sp.closed && bboxArea > 0.5))) {
-      rings.push(dedup);
-    } else if (!sp.closed || obj.type === 'line' || obj.type === 'polyline') {
-      openPolylines.push(dedupOpen);
+      rawOpenPolylines.push(dedupOpen);
     }
   }
 
-  let acc: MultiPolygon = [];
-  if (rings.length > 0) {
-    // Normalize even single rings via pc.union to resolve self-intersections cleanly,
-    // and respect evenodd hole winding across compound subpaths via xor accumulation
-    acc = safePcOp('union', [[rings[0]]], []);
-    for (let i = 1; i < rings.length; i++) {
-      const nextRing = safePcOp('union', [[rings[i]]], []);
-      if (nextRing.length > 0) {
-        acc = acc.length === 0 ? nextRing : safePcOp('xor', acc, [nextRing]);
-      }
-    }
+  // Chain open polylines belonging to the same object if they form closed loops
+  const chained = chainOpenPolylines(
+    rawOpenPolylines.map((pts) => ({ pts, halfWidth: halfW })),
+    0.5
+  );
+  for (const r of chained.closedRings) {
+    rings.push(r);
   }
 
-  if (openPolylines.length > 0) {
-    const sw = typeof obj.strokeWidth === 'number' && obj.strokeWidth > 0 ? obj.strokeWidth : 1.5;
-    const avgScale = ((Math.abs(obj.scaleX || 1) + Math.abs(obj.scaleY || 1)) * 0.5) || 1;
-    const halfW = Math.max(0.75, (sw * (obj.strokeUniform ? 1 : avgScale)) * 0.5);
-    for (const polyPts of openPolylines) {
-      const ribbon = buildOpenStrokeRibbon(polyPts, halfW);
-      if (ribbon.length > 0) {
-        acc = acc.length === 0 ? ribbon : safePcOp('union', acc, [ribbon]);
-      }
-    }
-  }
+  const fillRule = ((obj as any).fillRule as string) || 'nonzero';
+  const geom = combineRingsByFillRule(rings, fillRule);
 
-  return acc;
+  return {
+    geom,
+    openPolylines: chained.remainingOpen,
+    hadClosedShape: rings.length > 0 && geom.length > 0,
+  };
 }
 
+/**
+ * Curve-safe collinear point simplification tracking `lastKept` rather than immediate neighbor,
+ * so straight segments merge cleanly while smooth arcs never collapse into chords.
+ */
 function simplifyCollinearRing(ring: Ring): Pair[] {
   const n =
     ring.length > 1 &&
@@ -433,20 +990,44 @@ function simplifyCollinearRing(ring: Ring): Pair[] {
   if (n < 3) return [];
 
   const openPts: Pair[] = ring.slice(0, n);
-  const cleaned: Pair[] = [];
-  for (let i = 0; i < openPts.length; i++) {
-    const prev = openPts[(i - 1 + openPts.length) % openPts.length];
+  const cleaned: Pair[] = [openPts[0]];
+
+  for (let i = 1; i < openPts.length; i++) {
+    const lastKept = cleaned[cleaned.length - 1];
     const curr = openPts[i];
     const next = openPts[(i + 1) % openPts.length];
+
+    // If curr coincides with lastKept, skip
+    if (Math.hypot(curr[0] - lastKept[0], curr[1] - lastKept[1]) < 0.002) {
+      continue;
+    }
+
     const d = pointToLineDist(
       { x: curr[0], y: curr[1] },
-      { x: prev[0], y: prev[1] },
+      { x: lastKept[0], y: lastKept[1] },
       { x: next[0], y: next[1] }
     );
-    if (d > 0.015) {
+
+    if (d > 0.004) {
       cleaned.push(curr);
     }
   }
+
+  // Check if first point is collinear between cleaned[last] and cleaned[1]
+  if (cleaned.length >= 4) {
+    const prev = cleaned[cleaned.length - 1];
+    const first = cleaned[0];
+    const second = cleaned[1];
+    const d0 = pointToLineDist(
+      { x: first[0], y: first[1] },
+      { x: prev[0], y: prev[1] },
+      { x: second[0], y: second[1] }
+    );
+    if (d0 <= 0.004) {
+      cleaned.shift();
+    }
+  }
+
   return cleaned.length >= 3 ? cleaned : openPts;
 }
 
@@ -521,7 +1102,8 @@ function buildPathFromSubpaths(
   subpaths: SceneSubpath[],
   styleSource: fabric.FabricObject,
   label: string,
-  overrideOutlineOnly: boolean = false
+  overrideOutlineOnly: boolean = false,
+  treatLineRibbonAsSolidFill: boolean = false
 ): fabric.Path | null {
   const parts: string[] = [];
   for (const sp of subpaths) {
@@ -543,20 +1125,30 @@ function buildPathFromSubpaths(
 
   const d = parts.join(' ');
   const allOpenSubpaths = subpaths.every((sp) => !sp.closed);
-  const rawFill = overrideOutlineOnly
+
+  let rawFill: any = overrideOutlineOnly
     ? 'transparent'
-    : allOpenSubpaths || styleSource.type === 'line'
+    : allOpenSubpaths
     ? 'transparent'
+    : styleSource.type === 'line'
+    ? treatLineRibbonAsSolidFill
+      ? styleSource.stroke || '#000000'
+      : 'transparent'
     : styleSource.fill !== undefined
     ? styleSource.fill || 'transparent'
     : '#00a651';
+
   let stroke = overrideOutlineOnly
     ? '#000000'
+    : treatLineRibbonAsSolidFill && styleSource.type === 'line'
+    ? 'transparent'
     : styleSource.stroke !== undefined
     ? styleSource.stroke
     : '#000000';
   let strokeWidth = overrideOutlineOnly
     ? 0.25
+    : treatLineRibbonAsSolidFill && styleSource.type === 'line'
+    ? 0
     : styleSource.strokeWidth !== undefined
     ? styleSource.strokeWidth
     : 0.25;
@@ -602,7 +1194,8 @@ function buildPathFromMultiPolygon(
   geom: MultiPolygon,
   styleSource: fabric.FabricObject,
   label: string,
-  overrideOutlineOnly: boolean = false
+  overrideOutlineOnly: boolean = false,
+  treatLineRibbonAsSolidFill: boolean = false
 ): fabric.Path | null {
   if (!geom || geom.length === 0) return null;
 
@@ -626,7 +1219,13 @@ function buildPathFromMultiPolygon(
   }
 
   if (subpaths.length === 0) return null;
-  return buildPathFromSubpaths(subpaths, styleSource, label, overrideOutlineOnly);
+  return buildPathFromSubpaths(
+    subpaths,
+    styleSource,
+    label,
+    overrideOutlineOnly,
+    treatLineRibbonAsSolidFill
+  );
 }
 
 /**
@@ -667,6 +1266,7 @@ export function executeShapeOperation(
   let selectedSorted: fabric.FabricObject[] = [];
   let minIndex = 0;
   let maxIndex = 0;
+  let needsGroupUnpackOnCommit = false;
 
   if (activeObj!.type === 'activeselection') {
     const sel = activeObj as fabric.ActiveSelection;
@@ -685,26 +1285,10 @@ export function executeShapeOperation(
     const grpIdx = Math.max(0, allCanvasObjs.indexOf(grp));
     minIndex = grpIdx;
     maxIndex = grpIdx;
-
-    if (op === 'intersect' || op === 'create_boundary') {
-      // Non-destructive on original Group: keep Group intact and read children with group transform matrix
-      selectedSorted = [...(grp.getObjects() || [])];
-      wasGroup = grp;
-    } else {
-      // Unpack group into scene-space independent objects so boolean/combine/trim operate seamlessly
-      const children = grp.removeAll();
-      canvas.discardActiveObject();
-      canvas.remove(grp);
-      children.forEach((child) => {
-        child.set({ selectable: true, evented: true });
-        child.setCoords();
-      });
-      if (children.length > 0) {
-        canvas.insertAt(Math.min(grpIdx, canvas.getObjects().length), ...children);
-      }
-      selectedSorted = children;
-      maxIndex = grpIdx + Math.max(0, children.length - 1);
-    }
+    // Inspect Group children non-destructively first; only unpack if operation succeeds & requires it
+    selectedSorted = [...(grp.getObjects() || [])];
+    wasGroup = grp;
+    needsGroupUnpackOnCommit = op === 'trim' || op === 'simplify';
   }
 
   if (selectedSorted.length < 2) {
@@ -715,6 +1299,36 @@ export function executeShapeOperation(
     if (typeof o.setCoords === 'function') o.setCoords();
   });
 
+  const unpackGroupOnCanvas = (): fabric.FabricObject[] => {
+    if (!wasGroup) return selectedSorted;
+    const allCanvasObjs = canvas.getObjects();
+    const grpIdx = Math.max(0, allCanvasObjs.indexOf(wasGroup));
+    const children = wasGroup.removeAll();
+    canvas.discardActiveObject();
+    canvas.remove(wasGroup);
+    children.forEach((child) => {
+      child.set({ selectable: true, evented: true });
+      child.setCoords();
+    });
+    if (children.length > 0) {
+      canvas.insertAt(Math.min(grpIdx, canvas.getObjects().length), ...children);
+    }
+    wasGroup = null;
+    selectedSorted = children;
+    maxIndex = grpIdx + Math.max(0, children.length - 1);
+    return children;
+  };
+
+  const removeOriginalSelectionFromCanvas = () => {
+    if (wasGroup && canvas.getObjects().includes(wasGroup)) {
+      canvas.discardActiveObject();
+      canvas.remove(wasGroup);
+      wasGroup = null;
+      return;
+    }
+    selectedSorted.forEach((o) => canvas.remove(o));
+  };
+
   const restoreSelection = () => {
     if (wasGroup && canvas.getObjects().includes(wasGroup)) {
       canvas.setActiveObject(wasGroup);
@@ -723,7 +1337,9 @@ export function executeShapeOperation(
     }
     const present = selectedSorted.filter((o) => canvas.getObjects().includes(o));
     if (present.length > 1) {
+      present.forEach((o) => o.setCoords());
       const nextSel = new fabric.ActiveSelection(present, { canvas });
+      nextSel.setCoords();
       canvas.setActiveObject(nextSel);
     } else if (present.length === 1) {
       canvas.setActiveObject(present[0]);
@@ -748,7 +1364,7 @@ export function executeShapeOperation(
         restoreSelection();
         return { ok: false, message: 'Failed to Combine selected objects' };
       }
-      selectedSorted.forEach((o) => canvas.remove(o));
+      removeOriginalSelectionFromCanvas();
       canvas.insertAt(Math.min(minIndex, canvas.getObjects().length), combined);
       canvas.setActiveObject(combined);
       canvas.requestRenderAll();
@@ -760,31 +1376,145 @@ export function executeShapeOperation(
       };
     }
 
-    // Extract polygon geometries for all boolean operations
-    const geoms = selectedSorted.map((o) => ({
+    // Extract closed polygon geometries + open polylines for all boolean operations
+    const extracted = selectedSorted.map((o) => ({
       obj: o,
-      geom: objectToMultiPolygon(o),
+      ...extractObjectGeometry(o),
     }));
-    const validGeoms = geoms.filter((g) => g.geom.length > 0);
+
+    // If open polylines exist across multiple objects (e.g. separate lines forming a closed box),
+    // chain them together across objects first!
+    const allOpenItems: { objIdx: number; pts: VecPt[]; halfWidth: number }[] = [];
+    extracted.forEach((ex, objIdx) => {
+      for (const opItem of ex.openPolylines) {
+        allOpenItems.push({ objIdx, pts: opItem.pts, halfWidth: opItem.halfWidth });
+      }
+    });
+
+    let chainedCrossClosed: MultiPolygon = [];
+    if (allOpenItems.length > 0) {
+      const chainedCross = chainOpenPolylines(
+        allOpenItems.map((it) => ({ pts: it.pts, halfWidth: it.halfWidth })),
+        0.5
+      );
+      if (chainedCross.closedRings.length > 0) {
+        chainedCrossClosed = unionGeomsTree(
+          chainedCross.closedRings.map((r) => safePcOp('union', [[r]], []))
+        );
+      }
+      // Convert remaining unclosed polylines on each object to stroke ribbons
+      for (let i = 0; i < extracted.length; i++) {
+        const ex = extracted[i];
+        if (!ex.hadClosedShape && ex.openPolylines.length > 0) {
+          // If cross-chaining closed everything and this object has no closed shape of its own,
+          // check if any unclosed tail remains
+          const ribbons = ex.openPolylines
+            .map((p) => buildOpenStrokeRibbon(p.pts, p.halfWidth))
+            .filter((g) => g.length > 0);
+          if (ribbons.length > 0) {
+            ex.geom = unionGeomsTree(ribbons);
+          }
+        }
+      }
+    }
+
+    let validGeoms = extracted
+      .map((ex) => ({
+        obj: ex.obj,
+        geom: ex.geom,
+        hadClosedShape: ex.hadClosedShape,
+      }))
+      .filter((g) => g.geom.length > 0);
+
+    // For weld / create_boundary, if separate open lines chained across objects into closed loops,
+    // use those clean closed polygons instead of stroke ribbons!
+    if ((op === 'weld' || op === 'create_boundary') && chainedCrossClosed.length > 0) {
+      const closedOnly = extracted
+        .filter((ex) => ex.hadClosedShape)
+        .map((ex) => ({ obj: ex.obj, geom: ex.geom, hadClosedShape: true }));
+      const baseGeoms = [
+        ...closedOnly,
+        { obj: selectedSorted[0], geom: chainedCrossClosed, hadClosedShape: true },
+      ];
+      if (baseGeoms.length >= 1) {
+        const rawGeoms = baseGeoms.map((g) => g.geom);
+        const snapped = canonicalizeSeamCoordinates(rawGeoms, 0.65);
+        const merged = removeMicroSliverRings(unionGeomsTree(snapped), true);
+        if (merged.length > 0) {
+          const styleSrc = pickStyleSource(selectedSorted, true);
+          if (op === 'weld') {
+            const welded = buildPathFromMultiPolygon(merged, styleSrc, 'Welded Curve');
+            if (welded) {
+              removeOriginalSelectionFromCanvas();
+              canvas.insertAt(Math.min(minIndex, canvas.getObjects().length), welded);
+              canvas.setActiveObject(welded);
+              canvas.requestRenderAll();
+              return {
+                ok: true,
+                label: 'Weld',
+                message: `Welded ${selectedSorted.length} objects`,
+                createdCount: 1,
+              };
+            }
+          } else {
+            const outerOnly: MultiPolygon = merged
+              .filter((poly: Polygon) => poly.length > 0)
+              .map((poly: Polygon) => [poly[0]]);
+            const boundary = buildPathFromMultiPolygon(outerOnly, selectedSorted[0], 'Boundary', true);
+            if (boundary) {
+              canvas.insertAt(Math.min(maxIndex + 1, canvas.getObjects().length), boundary);
+              canvas.setActiveObject(boundary);
+              canvas.requestRenderAll();
+              return {
+                ok: true,
+                label: 'Create Boundary',
+                message: 'Created outer boundary path',
+                createdCount: 1,
+              };
+            }
+          }
+        }
+      }
+    }
+
     if (validGeoms.length < 2) {
       restoreSelection();
-      return { ok: false, message: 'Select at least two closed vector shapes' };
+      return { ok: false, message: 'Select at least two vector shapes' };
     }
+
+    // Canonicalize near-coincident seams between objects before boolean clipping
+    const isWeldOrBoundary = op === 'weld' || op === 'create_boundary';
+    const seamTol = isWeldOrBoundary ? 0.65 : 0.05;
+    const snappedGeoms = canonicalizeSeamCoordinates(
+      validGeoms.map((g) => g.geom),
+      seamTol
+    );
+    validGeoms = validGeoms.map((g, idx) => ({
+      ...g,
+      geom: snappedGeoms[idx] && snappedGeoms[idx].length > 0 ? snappedGeoms[idx] : g.geom,
+    }));
+
+    const allRibbonOnly = validGeoms.every((g) => !g.hadClosedShape);
 
     // 2. WELD (Union of all selected objects)
     if (op === 'weld') {
-      const merged = safePcOp(
-        'union',
-        validGeoms[0].geom,
-        validGeoms.slice(1).map((g) => g.geom)
+      const merged = removeMicroSliverRings(
+        unionGeomsTree(validGeoms.map((g) => g.geom)),
+        true
       );
       const styleSrc = pickStyleSource(selectedSorted, true);
-      const welded = buildPathFromMultiPolygon(merged, styleSrc, 'Welded Curve');
+      const welded = buildPathFromMultiPolygon(
+        merged,
+        styleSrc,
+        'Welded Curve',
+        false,
+        allRibbonOnly
+      );
       if (!welded) {
         restoreSelection();
         return { ok: false, message: 'Weld produced an empty result' };
       }
-      selectedSorted.forEach((o) => canvas.remove(o));
+      removeOriginalSelectionFromCanvas();
       canvas.insertAt(Math.min(minIndex, canvas.getObjects().length), welded);
       canvas.setActiveObject(welded);
       canvas.requestRenderAll();
@@ -796,13 +1526,25 @@ export function executeShapeOperation(
       };
     }
 
+    // Unpack Group safely now that we know geometry is valid for Trim / Simplify
+    if (needsGroupUnpackOnCommit && wasGroup) {
+      const unpacked = unpackGroupOnCanvas();
+      // Remap validGeoms objects to the unpacked canvas references (they are the same instances!)
+      validGeoms = validGeoms.filter((g) => unpacked.includes(g.obj));
+      if (validGeoms.length < 2) {
+        restoreSelection();
+        return { ok: false, message: 'Select at least two vector shapes' };
+      }
+    }
+
     // 3. TRIM (Top/front objects cut into bottom/back target object; cutters stay intact)
     if (op === 'trim') {
       const targetEntry = validGeoms[0];
-      const cutters = validGeoms.slice(1).map((g) => g.geom);
-      const cutterUnion =
-        cutters.length === 1 ? cutters[0] : safePcOp('union', cutters[0], cutters.slice(1));
-      const trimmedGeom = safePcOp('difference', targetEntry.geom, [cutterUnion]);
+      const cutterUnion = unionGeomsTree(validGeoms.slice(1).map((g) => g.geom));
+      const trimmedGeom = removeMicroSliverRings(
+        safePcOp('difference', targetEntry.geom, [cutterUnion]),
+        false
+      );
 
       const targetIdx = canvas.getObjects().indexOf(targetEntry.obj);
       canvas.remove(targetEntry.obj);
@@ -810,7 +1552,9 @@ export function executeShapeOperation(
       const trimmedPath = buildPathFromMultiPolygon(
         trimmedGeom,
         targetEntry.obj,
-        `${getObjectLabel(targetEntry.obj)} (Trimmed)`
+        `${getObjectLabel(targetEntry.obj)} (Trimmed)`,
+        false,
+        !targetEntry.hadClosedShape
       );
       if (trimmedPath) {
         canvas.insertAt(Math.max(0, Math.min(targetIdx, canvas.getObjects().length)), trimmedPath);
@@ -829,12 +1573,19 @@ export function executeShapeOperation(
         overlap = safePcOp('intersection', overlap, [validGeoms[i].geom]);
         if (overlap.length === 0) break;
       }
+      overlap = removeMicroSliverRings(overlap, false);
       if (overlap.length === 0) {
         restoreSelection();
         return { ok: false, message: 'Selected objects do not intersect' };
       }
       const styleSrc = pickStyleSource(selectedSorted, false);
-      const intersected = buildPathFromMultiPolygon(overlap, styleSrc, 'Intersection');
+      const intersected = buildPathFromMultiPolygon(
+        overlap,
+        styleSrc,
+        'Intersection',
+        false,
+        allRibbonOnly
+      );
       if (!intersected) {
         restoreSelection();
         return { ok: false, message: 'Selected objects do not intersect' };
@@ -854,24 +1605,36 @@ export function executeShapeOperation(
           resultingObjs.push(entry.obj);
           continue;
         }
-        const upperGeoms = validGeoms.slice(i + 1).map((g) => g.geom);
-        const upperUnion =
-          upperGeoms.length === 1 ? upperGeoms[0] : safePcOp('union', upperGeoms[0], upperGeoms.slice(1));
-        const diff = safePcOp('difference', entry.geom, [upperUnion]);
+        const upperUnion = unionGeomsTree(validGeoms.slice(i + 1).map((g) => g.geom));
+        const hasOverlap =
+          removeMicroSliverRings(safePcOp('intersection', entry.geom, [upperUnion]), false).length > 0;
+        if (!hasOverlap) {
+          // Preserve untouched non-overlapping native objects (Rect, Circle, etc.)
+          resultingObjs.push(entry.obj);
+          continue;
+        }
+        const diff = removeMicroSliverRings(
+          safePcOp('difference', entry.geom, [upperUnion]),
+          false
+        );
         const idx = canvas.getObjects().indexOf(entry.obj);
         canvas.remove(entry.obj);
         const simplifiedPath = buildPathFromMultiPolygon(
           diff,
           entry.obj,
-          `${getObjectLabel(entry.obj)}`
+          `${getObjectLabel(entry.obj)}`,
+          false,
+          !entry.hadClosedShape
         );
         if (simplifiedPath) {
           canvas.insertAt(Math.max(0, Math.min(idx, canvas.getObjects().length)), simplifiedPath);
           resultingObjs.push(simplifiedPath);
         }
       }
+      resultingObjs.forEach((o) => o.setCoords());
       if (resultingObjs.length > 1) {
         const nextSel = new fabric.ActiveSelection(resultingObjs, { canvas });
+        nextSel.setCoords();
         canvas.setActiveObject(nextSel);
       } else if (resultingObjs.length === 1) {
         canvas.setActiveObject(resultingObjs[0]);
@@ -888,13 +1651,20 @@ export function executeShapeOperation(
     // 6. FRONT MINUS BACK (Topmost front object minus all objects behind it; back objects removed)
     if (op === 'front_minus_back') {
       const frontEntry = validGeoms[validGeoms.length - 1];
-      const backGeoms = validGeoms.slice(0, -1).map((g) => g.geom);
-      const backUnion =
-        backGeoms.length === 1 ? backGeoms[0] : safePcOp('union', backGeoms[0], backGeoms.slice(1));
-      const diff = safePcOp('difference', frontEntry.geom, [backUnion]);
+      const backUnion = unionGeomsTree(validGeoms.slice(0, -1).map((g) => g.geom));
+      const diff = removeMicroSliverRings(
+        safePcOp('difference', frontEntry.geom, [backUnion]),
+        false
+      );
 
-      selectedSorted.forEach((o) => canvas.remove(o));
-      const resultPath = buildPathFromMultiPolygon(diff, frontEntry.obj, 'Front Minus Back');
+      removeOriginalSelectionFromCanvas();
+      const resultPath = buildPathFromMultiPolygon(
+        diff,
+        frontEntry.obj,
+        'Front Minus Back',
+        false,
+        !frontEntry.hadClosedShape
+      );
       if (resultPath) {
         canvas.insertAt(Math.min(minIndex, canvas.getObjects().length), resultPath);
         canvas.setActiveObject(resultPath);
@@ -908,13 +1678,20 @@ export function executeShapeOperation(
     // 7. BACK MINUS FRONT (Bottommost back object minus all objects in front; front objects removed)
     if (op === 'back_minus_front') {
       const backEntry = validGeoms[0];
-      const frontGeoms = validGeoms.slice(1).map((g) => g.geom);
-      const frontUnion =
-        frontGeoms.length === 1 ? frontGeoms[0] : safePcOp('union', frontGeoms[0], frontGeoms.slice(1));
-      const diff = safePcOp('difference', backEntry.geom, [frontUnion]);
+      const frontUnion = unionGeomsTree(validGeoms.slice(1).map((g) => g.geom));
+      const diff = removeMicroSliverRings(
+        safePcOp('difference', backEntry.geom, [frontUnion]),
+        false
+      );
 
-      selectedSorted.forEach((o) => canvas.remove(o));
-      const resultPath = buildPathFromMultiPolygon(diff, backEntry.obj, 'Back Minus Front');
+      removeOriginalSelectionFromCanvas();
+      const resultPath = buildPathFromMultiPolygon(
+        diff,
+        backEntry.obj,
+        'Back Minus Front',
+        false,
+        !backEntry.hadClosedShape
+      );
       if (resultPath) {
         canvas.insertAt(Math.min(minIndex, canvas.getObjects().length), resultPath);
         canvas.setActiveObject(resultPath);
@@ -927,14 +1704,27 @@ export function executeShapeOperation(
 
     // 8. CREATE BOUNDARY (Creates outer closed perimeter around selected objects; originals stay intact)
     if (op === 'create_boundary') {
-      const merged = safePcOp(
-        'union',
-        validGeoms[0].geom,
-        validGeoms.slice(1).map((g) => g.geom)
+      const merged = removeMicroSliverRings(
+        unionGeomsTree(validGeoms.map((g) => g.geom)),
+        true
       );
-      const outerOnly: MultiPolygon = merged
+      const outerCandidates = merged
         .filter((poly: Polygon) => poly.length > 0)
-        .map((poly: Polygon) => [poly[0]]);
+        .map((poly: Polygon) => poly[0]);
+      // Filter out any island completely enclosed inside another polygon's outer ring
+      const outerOnly: MultiPolygon = outerCandidates
+        .filter((ring, idx) => {
+          const pt = findInteriorPointInRing(ring);
+          if (!pt) return true;
+          for (let j = 0; j < outerCandidates.length; j++) {
+            if (j !== idx && pointInRing(pt, outerCandidates[j])) {
+              return false;
+            }
+          }
+          return true;
+        })
+        .map((ring) => [ring]);
+
       const boundary = buildPathFromMultiPolygon(
         outerOnly,
         validGeoms[0].obj,

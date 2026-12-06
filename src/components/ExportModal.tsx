@@ -437,7 +437,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <span className="flex items-center gap-2 font-normal text-[12px]">
               {isSaveMode && (
                 <img
-                  src="/assets/aistudio/favicon_23650500.svg"
+                  src="/assets/aistudio/favicon_39c2b125.png"
                   alt=""
                   className="w-4 h-4 object-contain shrink-0"
                   draggable={false}
@@ -589,7 +589,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                         >
                           {isNdr ? (
                             <img
-                              src="/assets/aistudio/favicon_23650500.svg"
+                              src="/assets/aistudio/favicon_39c2b125.png"
                               alt={entry.name}
                               className="w-11 h-12 object-contain mb-1.5"
                               draggable={false}
@@ -637,7 +637,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                         <span className="col-span-6 truncate flex items-center gap-1.5">
                           {entry.name.toLowerCase().endsWith('.ndr') ? (
                             <img
-                              src="/assets/aistudio/favicon_23650500.svg"
+                              src="/assets/aistudio/favicon_39c2b125.png"
                               alt=""
                               className="w-3.5 h-3.5 object-contain shrink-0"
                               draggable={false}
@@ -716,7 +716,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   <span className="truncate flex items-center gap-1.5">
                     {selectedFormat.ext === 'ndr' && (
                       <img
-                        src="/assets/aistudio/favicon_23650500.svg"
+                        src="/assets/aistudio/favicon_39c2b125.png"
                         alt=""
                         className="w-3.5 h-3.5 object-contain shrink-0"
                         draggable={false}
@@ -753,7 +753,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                         >
                           {fmt.ext === 'ndr' && (
                             <img
-                              src="/assets/aistudio/favicon_23650500.svg"
+                              src="/assets/aistudio/favicon_39c2b125.png"
                               alt=""
                               className="w-3.5 h-3.5 object-contain shrink-0"
                               draggable={false}
@@ -793,6 +793,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
               <div className="col-span-2" />
             </div>
+
+            {selectedFormat.ext === 'ndr' && (
+              <div className="grid grid-cols-12 items-center gap-2">
+                <div className="col-span-2" />
+                <div className={`col-span-10 text-[10.5px] leading-snug ${isDark ? 'text-sky-300' : 'text-[#0066cc]'}`}>
+                  CorelDRAW compatible SVG 1.1: in CorelDRAW choose File → Open/Import (Files of type: SVG), or export .svg / .pdf.
+                </div>
+              </div>
+            )}
 
             {isSaveMode ? (
               <div className="pt-1 space-y-2">

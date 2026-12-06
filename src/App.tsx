@@ -40,7 +40,7 @@ import { ExportModal } from './components/ExportModal';
 import { SettingsModal } from './components/SettingsModal';
 import { PageSetupModal } from './components/PageSetupModal';
 import { importFromJSON, extractImportObjectFromFile, exportAsSVG, exportAsPNG, exportAsPDF, exportAsNDR, exportAsDWG } from './utils/exportUtils';
-import { pxToUnit, UNITS_DATA } from './utils/units';
+import { pxToUnit, UNITS_DATA, parseMeasurementToPx } from './utils/units';
 import { separateObjectToCmykPlates } from './utils/cmykSeparation';
 import {
   disableObjectCaching,
@@ -207,7 +207,7 @@ export default function App() {
   const [documentName, setDocumentName] = useState<string>('Untitled-1');
   const [docTabs, setDocTabs] = useState<string[]>(['Untitled-1']);
   const [activeDocTab, setActiveDocTab] = useState<string>('Untitled-1');
-  const [showWelcomeScreen, setShowWelcomeScreen] = useState<boolean>(false);
+  const [showWelcomeScreen, setShowWelcomeScreen] = useState<boolean>(true);
 
   const [pages, setPages] = useState<PageConfig[]>([
     {
@@ -504,6 +504,26 @@ export default function App() {
     const fileName = documentName || activeDocTab || 'Untitled-1';
     document.title = `Nuradraw - ${fileName}${isDirty ? '*' : ''}`;
   }, [documentName, activeDocTab, isDirty]);
+
+  useEffect(() => {
+    if (!canvas) return;
+    const splashEl = document.getElementById('app-splash');
+    if (!splashEl) return;
+    const startTs = (window as any).__nuraSplashStart || Date.now();
+    const elapsed = Date.now() - startTs;
+    const waitMs = Math.max(0, 1200 - elapsed);
+    let removeTimer: number | null = null;
+    const hideTimer = window.setTimeout(() => {
+      splashEl.classList.add('splash-hidden');
+      removeTimer = window.setTimeout(() => {
+        if (splashEl.parentNode) splashEl.parentNode.removeChild(splashEl);
+      }, 380);
+    }, waitMs);
+    return () => {
+      window.clearTimeout(hideTimer);
+      if (removeTimer !== null) window.clearTimeout(removeTimer);
+    };
+  }, [canvas]);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -772,6 +792,11 @@ export default function App() {
   const [stepRows, setStepRows] = useState<number>(1);
   const [stepOffsetX, setStepOffsetX] = useState<number>(40);
   const [stepOffsetY, setStepOffsetY] = useState<number>(0);
+  const [modalUnitDraft, setModalUnitDraft] = useState<{
+    key: 'stepOffsetX' | 'stepOffsetY' | 'bgMarginPx' | 'bgGrommetDiameter';
+    value: string;
+  } | null>(null);
+  const modalSkipBlurCommitRef = useRef(false);
 
   // Layout Menu State & Modals
   const pageCanvasesRef = useRef<Record<number, string>>({});
@@ -915,6 +940,51 @@ export default function App() {
   autoTrackTimerRef.current = autoTrackTimer;
   const activeDocTabRef = useRef(activeDocTab);
   activeDocTabRef.current = activeDocTab;
+  const docTabsRef = useRef<string[]>(docTabs);
+  docTabsRef.current = docTabs;
+
+  const renameActiveDocTab = useCallback((rawName: string) => {
+    const trimmed = rawName.trim();
+    if (!trimmed) return;
+    const currentTab = activeDocTabRef.current;
+    const currentTabs = docTabsRef.current;
+    const currentIdx = currentTabs.indexOf(currentTab);
+
+    let nextTabName = trimmed;
+    const dotIdx = trimmed.lastIndexOf('.');
+    const base = dotIdx > 0 ? trimmed.slice(0, dotIdx) : trimmed;
+    const ext = dotIdx > 0 ? trimmed.slice(dotIdx) : '';
+    let counter = 2;
+    while (currentTabs.some((t, i) => i !== currentIdx && t === nextTabName)) {
+      nextTabName = `${base} (${counter})${ext}`;
+      counter++;
+    }
+
+    if (nextTabName !== currentTab) {
+      if (docTabStatesRef.current[currentTab]) {
+        docTabStatesRef.current[nextTabName] = {
+          ...docTabStatesRef.current[currentTab],
+          documentName: trimmed,
+        };
+        delete docTabStatesRef.current[currentTab];
+      }
+      setProjectTimers((prev) => {
+        if (!prev[currentTab]) return prev;
+        const { [currentTab]: movedTimer, ...rest } = prev;
+        return { ...rest, [nextTabName]: movedTimer };
+      });
+    }
+
+    const updatedTabs =
+      currentTabs.length === 0 || !currentTab || !currentTabs.includes(currentTab)
+        ? [...currentTabs, nextTabName]
+        : currentTabs.map((t) => (t === currentTab ? nextTabName : t));
+    docTabsRef.current = updatedTabs;
+    activeDocTabRef.current = nextTabName;
+    setDocTabs(updatedTabs);
+    setActiveDocTab(nextTabName);
+    setDocumentName(trimmed);
+  }, []);
 
   useEffect(() => {
     try {
@@ -1013,6 +1083,10 @@ export default function App() {
   }, []);
   const handleCurveAction = useCallback((action: CurveActionType) => {
     curveActionHandlerRef.current?.(action);
+  }, []);
+  const curveNudgeHandlerRef = useRef<((dx: number, dy: number) => boolean) | null>(null);
+  const handleRegisterCurveNudgeHandler = useCallback((handler: (dx: number, dy: number) => boolean) => {
+    curveNudgeHandlerRef.current = handler;
   }, []);
 
   // Crop Tools Configuration & Action Handler (Crop / Knife / Virtual Segment Delete / Eraser)
@@ -1381,8 +1455,8 @@ export default function App() {
       const { dx, dy, dAngle } = computeSmartDuplicateOffset(
         smartDuplicateRef.current,
         activeIds,
-        20,
-        20
+        pageConfig.duplicateDistanceX ?? 20,
+        pageConfig.duplicateDistanceY ?? 20
       );
 
       let resultObj: fabric.FabricObject;
@@ -1455,7 +1529,7 @@ export default function App() {
     } catch (err) {
       console.error('Failed to duplicate object', err);
     }
-  }, [canvas, pushHistory, powerClipEditingObj, recordRepeatable]);
+  }, [canvas, pushHistory, powerClipEditingObj, recordRepeatable, pageConfig.duplicateDistanceX, pageConfig.duplicateDistanceY]);
 
   // Delete selected object(s) (Delete / Backspace)
   const handleDelete = useCallback(() => {
@@ -2803,7 +2877,7 @@ export default function App() {
         return;
       }
       const prev = parametricStateRef.current;
-      const evalNext = evaluateParametricExpressions(next);
+      const evalNext = evaluateParametricExpressions(next, pageConfig.units);
       const drivenIds = new Set<string>(explicitDrivenIds || []);
       const prevDimMap = new Map(prev.dimConstraints.map((d) => [d.id, d]));
       for (const d of evalNext.dimConstraints) {
@@ -3323,8 +3397,25 @@ export default function App() {
       }
       const cols = Math.max(1, Math.min(20, colsArg ?? stepCols));
       const rows = Math.max(1, Math.min(20, rowsArg ?? stepRows));
-      const ox = oxArg ?? stepOffsetX;
-      const oy = oyArg ?? stepOffsetY;
+      let effStepOffsetX = stepOffsetX;
+      let effStepOffsetY = stepOffsetY;
+      if (modalUnitDraft?.key === 'stepOffsetX') {
+        const px = parseMeasurementToPx(modalUnitDraft.value, 'px');
+        if (px !== null) {
+          effStepOffsetX = px;
+          setStepOffsetX(px);
+        }
+        setModalUnitDraft(null);
+      } else if (modalUnitDraft?.key === 'stepOffsetY') {
+        const px = parseMeasurementToPx(modalUnitDraft.value, 'px');
+        if (px !== null) {
+          effStepOffsetY = px;
+          setStepOffsetY(px);
+        }
+        setModalUnitDraft(null);
+      }
+      const ox = oxArg ?? effStepOffsetX;
+      const oy = oyArg ?? effStepOffsetY;
 
       const created: fabric.FabricObject[] = [];
       const baseLeft = activeObj.left || 0;
@@ -3370,7 +3461,7 @@ export default function App() {
       }
       setShowStepRepeatModal(false);
     },
-    [canvas, stepCols, stepRows, stepOffsetX, stepOffsetY, pushHistory, showToast, recordRepeatable]
+    [canvas, stepCols, stepRows, stepOffsetX, stepOffsetY, modalUnitDraft, pushHistory, showToast, recordRepeatable]
   );
 
   // Repeat last action (Ctrl+R)
@@ -3992,10 +4083,13 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
+        (target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
-          target.isContentEditable)
+          target.isContentEditable ||
+          (target.tagName === 'INPUT' &&
+            !['checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file'].includes(
+              ((target as HTMLInputElement).type || 'text').toLowerCase()
+            )))
       ) {
         return;
       }
@@ -4858,17 +4952,14 @@ export default function App() {
         return;
       }
 
-      // Arrow keys = Nudge selected object(s) by configured Nudge Distance
+      // Arrow keys = Nudge selected curve points (Shape Tool) or selected object(s) by configured Nudge Distance
       if (
         !e.altKey &&
         (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')
       ) {
         if (!canvas) return;
         const activeObj = canvas.getActiveObject();
-        if (!activeObj || (activeObj as any).isEditing) return;
-
-        e.preventDefault();
-        e.stopPropagation();
+        if (activeObj && (activeObj as any).isEditing) return;
 
         const baseNudge = pageConfig.nudgeDistance ?? (96 / 25.4) * 0.1;
         const multiplier = e.shiftKey ? 2 : isCtrlOrCmd ? 0.5 : 1;
@@ -4880,6 +4971,20 @@ export default function App() {
         else if (e.key === 'ArrowRight') dx = step;
         else if (e.key === 'ArrowUp') dy = -step;
         else if (e.key === 'ArrowDown') dy = step;
+
+        if (activeTool === 'shape' && curveNudgeHandlerRef.current) {
+          const handledCurve = curveNudgeHandlerRef.current(dx, dy);
+          if (handledCurve) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+        }
+
+        if (!activeObj || (activeObj as any).isLocked) return;
+
+        e.preventDefault();
+        e.stopPropagation();
 
         const nextLeft = (activeObj.left ?? 0) + dx;
         const nextTop = (activeObj.top ?? 0) + dy;
@@ -4893,14 +4998,9 @@ export default function App() {
           },
           'Repeat Move'
         );
-        setProperties((prev) => ({
-          ...prev,
-          x: nextLeft,
-          y: nextTop,
-        }));
+        syncSelectedObjectProperties(activeObj);
+        (canvas as any).fire('object:modified', { target: activeObj });
         canvas.requestRenderAll();
-        socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
-        pushHistory('Nudge Object');
         return;
       }
     };
@@ -4950,6 +5050,7 @@ export default function App() {
     handleFullScreenPreview,
     handleZoomToFitObjects,
     syncSmartDuplicatePosition,
+    syncSelectedObjectProperties,
     recordRepeatable,
     pushHistory,
     showToast,
@@ -6355,6 +6456,8 @@ export default function App() {
       const docWideUpdates: Partial<PageConfig> = {};
       if ('nudgeDistance' in partial) docWideUpdates.nudgeDistance = partial.nudgeDistance;
       if ('autofitMargin' in partial) docWideUpdates.autofitMargin = partial.autofitMargin;
+      if ('duplicateDistanceX' in partial) docWideUpdates.duplicateDistanceX = partial.duplicateDistanceX;
+      if ('duplicateDistanceY' in partial) docWideUpdates.duplicateDistanceY = partial.duplicateDistanceY;
       const hasDocWide = Object.keys(docWideUpdates).length > 0;
       return prev.map((p, idx) => {
         if (idx === activePageIndex) return { ...p, ...partial };
@@ -6802,7 +6905,24 @@ export default function App() {
 
   const handleApplyBorderAndGrommet = useCallback(() => {
     if (!canvas) return;
-    const margin = Math.max(0, bgMarginPx);
+    let effMarginPx = bgMarginPx;
+    let effDiameterPx = bgGrommetDiameter;
+    if (modalUnitDraft?.key === 'bgMarginPx') {
+      const px = parseMeasurementToPx(modalUnitDraft.value, 'px');
+      if (px !== null) {
+        effMarginPx = Math.max(0, Math.min(500, px));
+        setBgMarginPx(effMarginPx);
+      }
+      setModalUnitDraft(null);
+    } else if (modalUnitDraft?.key === 'bgGrommetDiameter') {
+      const px = parseMeasurementToPx(modalUnitDraft.value, 'px');
+      if (px !== null) {
+        effDiameterPx = Math.max(4, Math.min(200, px));
+        setBgGrommetDiameter(effDiameterPx);
+      }
+      setModalUnitDraft(null);
+    }
+    const margin = Math.max(0, effMarginPx);
     const w = Math.max(20, pageConfig.width - margin * 2);
     const h = Math.max(20, pageConfig.height - margin * 2);
 
@@ -6824,7 +6944,7 @@ export default function App() {
     });
     parts.push(borderRect);
 
-    const radius = Math.max(2, bgGrommetDiameter / 2);
+    const radius = Math.max(2, effDiameterPx / 2);
     const grommetInset = margin + Math.max(radius + 4, 10);
     const leftX = grommetInset;
     const rightX = pageConfig.width - grommetInset;
@@ -6888,6 +7008,7 @@ export default function App() {
     bgGrommetColor,
     bgHorizGrommets,
     bgVertGrommets,
+    modalUnitDraft,
     pushHistory,
     showToast,
   ]);
@@ -7404,13 +7525,18 @@ export default function App() {
       setParametricState(loadedParam);
     });
     if (success) {
-      setDocumentName(file.name);
+      renameActiveDocTab(file.name);
       const json = JSON.stringify(canvas.toObject(SERIALIZE_PROPERTIES as any));
       lastSavedSnapshotRef.current = json;
       setIsDirty(false);
+      setHasCanvasObjects(canvas.getObjects().length > 0);
+      recordRecentFile(file.name, json);
       pushHistory();
       socketService.sendCanvasUpdate(canvas.toJSON(), 'sync');
+      setShowWelcomeScreen(false);
       showToast(`Opened "${file.name}"`);
+    } else {
+      showToast(`Could not open "${file.name}" — unsupported or corrupted format`);
     }
     e.target.value = '';
   };
@@ -7520,6 +7646,8 @@ export default function App() {
             showToast(`No vector objects found in "${file.name}"`);
           }
         } else if (
+          lower.endsWith('.cdr') ||
+          lower.endsWith('.cmx') ||
           lower.endsWith('.ndr') ||
           lower.endsWith('.nuradraw') ||
           lower.endsWith('.json') ||
@@ -7546,7 +7674,7 @@ export default function App() {
               }
             });
             if (ok) {
-              setDocumentName(file.name);
+              renameActiveDocTab(file.name);
               pushHistory();
               showToast(`Imported project "${file.name}"`);
             } else {
@@ -7573,7 +7701,7 @@ export default function App() {
         showToast('Failed to import selected file');
       }
     },
-    [canvas, pageConfig.height, queuePendingImportObject, recordRecentFile, pushHistory, showToast]
+    [canvas, pageConfig.height, queuePendingImportObject, recordRecentFile, renameActiveDocTab, pushHistory, showToast]
   );
 
   // Import Image / SVG / NDR / Vector file into Interactive Import Placement mode
@@ -7674,9 +7802,11 @@ export default function App() {
           await canvas.loadFromJSON(parsed);
           canvas.discardActiveObject();
           canvas.requestRenderAll();
-          setDocumentName(name);
+          renameActiveDocTab(name);
           lastSavedSnapshotRef.current = found.data;
           setIsDirty(false);
+          setHasCanvasObjects(canvas.getObjects().length > 0);
+          setShowWelcomeScreen(false);
           pushHistory();
           showToast(`Opened recent file "${name}"`);
         } catch {}
@@ -7684,7 +7814,7 @@ export default function App() {
         fileInputRef.current?.click();
       }
     },
-    [canvas, recentFiles, pushHistory, showToast]
+    [canvas, recentFiles, pushHistory, renameActiveDocTab, showToast]
   );
 
   const handleAcquireImage = useCallback(
@@ -8258,18 +8388,29 @@ export default function App() {
     if (docTabs.length > 1) {
       const remaining = docTabs.filter((t) => t !== activeDocTab);
       delete docTabStatesRef.current[activeDocTab];
+      docTabsRef.current = remaining;
+      activeDocTabRef.current = remaining[0];
       setDocTabs(remaining);
       setActiveDocTab(remaining[0]);
       void restoreTabSnapshot(remaining[0]);
-    } else if (canvas) {
+    } else {
       delete docTabStatesRef.current[activeDocTab];
       pageCanvasesRef.current = {};
-      canvas.clear();
-      canvas.renderAll();
+      if (canvas) {
+        canvas.discardActiveObject();
+        canvas.clear();
+        canvas.renderAll();
+      }
       setSelectedObject(null);
       setHasCanvasObjects(false);
+      setIsDirty(false);
       parametricStateRef.current = EMPTY_PARAMETRIC_STATE;
       setParametricState(EMPTY_PARAMETRIC_STATE);
+      docTabsRef.current = [];
+      activeDocTabRef.current = '';
+      setDocTabs([]);
+      setActiveDocTab('');
+      setDocumentName('');
       setShowWelcomeScreen(true);
     }
   }, [docTabs, activeDocTab, canvas, restoreTabSnapshot]);
@@ -8282,24 +8423,30 @@ export default function App() {
     docTabStatesRef.current = {};
     pageCanvasesRef.current = {};
     if (canvas) {
+      canvas.discardActiveObject();
       canvas.clear();
       canvas.renderAll();
       setSelectedObject(null);
       setHasCanvasObjects(false);
     }
+    setIsDirty(false);
     parametricStateRef.current = EMPTY_PARAMETRIC_STATE;
     setParametricState(EMPTY_PARAMETRIC_STATE);
     setPages((prev) => [{ ...(prev[0] || pageConfig), name: 'Page 1' }]);
     setActivePageIndex(0);
-    setDocTabs(['Untitled-1']);
-    setActiveDocTab('Untitled-1');
-    setDocumentName('Untitled-1');
+    docTabsRef.current = [];
+    activeDocTabRef.current = '';
+    setDocTabs([]);
+    setActiveDocTab('');
+    setDocumentName('');
     setShowWelcomeScreen(true);
   }, [canvas, pageConfig]);
 
   const handleNewDocument = () => {
     if (!canvas) return;
-    saveCurrentTabSnapshot(activeDocTab);
+    if (activeDocTab) {
+      saveCurrentTabSnapshot(activeDocTab);
+    }
     let newIdx = docTabs.length + 1;
     let newName = `Untitled-${newIdx}`;
     while (docTabs.includes(newName)) {
@@ -8315,30 +8462,58 @@ export default function App() {
     setActivePageIndex(0);
     setSelectedObject(null);
     setHasCanvasObjects(false);
+    setIsDirty(false);
     parametricStateRef.current = EMPTY_PARAMETRIC_STATE;
     setParametricState(EMPTY_PARAMETRIC_STATE);
-    setDocTabs((prev) => [...prev, newName]);
+    const nextTabs = [...docTabsRef.current, newName];
+    docTabsRef.current = nextTabs;
+    activeDocTabRef.current = newName;
+    setDocTabs(nextTabs);
     setActiveDocTab(newName);
     setDocumentName(newName);
     setShowWelcomeScreen(false);
   };
 
   const handleSelectDocTab = (tab: string) => {
-    if (tab === activeDocTab) return;
-    saveCurrentTabSnapshot(activeDocTab);
-    setActiveDocTab(tab);
     setShowWelcomeScreen(false);
+    if (tab === activeDocTab) return;
+    if (activeDocTab) {
+      saveCurrentTabSnapshot(activeDocTab);
+    }
+    activeDocTabRef.current = tab;
+    setActiveDocTab(tab);
     void restoreTabSnapshot(tab);
   };
 
   const handleCloseDocTab = (tab: string) => {
-    if (docTabs.length <= 1) return;
-    const remaining = docTabs.filter((t) => t !== tab);
     delete docTabStatesRef.current[tab];
-    setDocTabs(remaining);
-    if (activeDocTab === tab) {
-      setActiveDocTab(remaining[0]);
-      void restoreTabSnapshot(remaining[0]);
+    if (docTabs.length > 1) {
+      const remaining = docTabs.filter((t) => t !== tab);
+      docTabsRef.current = remaining;
+      setDocTabs(remaining);
+      if (activeDocTab === tab) {
+        activeDocTabRef.current = remaining[0];
+        setActiveDocTab(remaining[0]);
+        void restoreTabSnapshot(remaining[0]);
+      }
+    } else {
+      pageCanvasesRef.current = {};
+      if (canvas) {
+        canvas.discardActiveObject();
+        canvas.clear();
+        canvas.renderAll();
+      }
+      setSelectedObject(null);
+      setHasCanvasObjects(false);
+      setIsDirty(false);
+      parametricStateRef.current = EMPTY_PARAMETRIC_STATE;
+      setParametricState(EMPTY_PARAMETRIC_STATE);
+      docTabsRef.current = [];
+      activeDocTabRef.current = '';
+      setDocTabs([]);
+      setActiveDocTab('');
+      setDocumentName('');
+      setShowWelcomeScreen(true);
     }
   };
 
@@ -8932,9 +9107,9 @@ export default function App() {
           const group = await traceObjectAndPlaceOnCanvas(canvas, active, {
             mode: 'quick',
             preset: 'Quick Trace',
-            detail: 78,
-            smoothing: 35,
-            colorCount: 16,
+            detail: 88,
+            smoothing: 22,
+            colorCount: 24,
             removeBg: true,
             deleteOriginal: false,
           });
@@ -8992,15 +9167,15 @@ export default function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".ndr,.nuradraw,.json,.svg,.dwg,.dxf"
+        accept=".cdr,.cmx,.ndr,.nuradraw,.json,.svg,.dwg,.dxf"
         onChange={handleOpenJSONFile}
         className="hidden"
       />
-      {/* Hidden file input for Importing Images / SVG / NDR / DWG / Files */}
+      {/* Hidden file input for Importing Images / SVG / CDR / NDR / DWG / Files */}
       <input
         ref={importInputRef}
         type="file"
-        accept="image/*,.svg,.ndr,.nuradraw,.json,.dwg,.dxf"
+        accept="image/*,.cdr,.cmx,.svg,.ndr,.nuradraw,.json,.dwg,.dxf"
         onChange={handleImportMediaFile}
         className="hidden"
       />
@@ -9016,7 +9191,7 @@ export default function App() {
       {/* Complete NuraDraw Top Panel (Menu Bar, Standard Command Bar, Contextual Property Bar) */}
       <NuraTopPanel
         documentName={documentName}
-        onDocumentNameChange={setDocumentName}
+        onDocumentNameChange={renameActiveDocTab}
         canUndo={canUndo}
         canRedo={canRedo}
         onCopy={handleCopy}
@@ -9385,6 +9560,7 @@ export default function App() {
           onCreateSymbol={handleCreateSymbol}
           onCurveStateChange={setCurveEditState}
           onRegisterCurveActionHandler={handleRegisterCurveActionHandler}
+          onRegisterCurveNudgeHandler={handleRegisterCurveNudgeHandler}
           cropToolsConfig={cropToolsConfig}
           onUpdateCropToolsConfig={handleUpdateCropToolsConfig}
           onRegisterCropActionHandler={handleRegisterCropActionHandler}
@@ -9550,129 +9726,496 @@ export default function App() {
           </div>
         )}
 
-        {/* Welcome Screen Overlay when Welcome Screen Tab is active */}
+        {/* Default Homepage Screen Overlay with Page-Icon Shortcuts */}
         {showWelcomeScreen && (
           <div
-            className={`absolute inset-0 z-40 flex flex-col items-center justify-center p-8 overflow-y-auto ${
-              theme === 'dark' ? 'bg-[#46494f] text-zinc-100' : 'bg-[#f4f5f7] text-zinc-900'
+            className={`absolute inset-0 z-40 flex flex-col items-center justify-start px-6 py-8 sm:px-10 sm:py-10 overflow-y-auto ${
+              theme === 'dark' ? 'bg-[#3d4046] text-zinc-100' : 'bg-[#f3f4f6] text-zinc-900'
             }`}
           >
-            <div className="max-w-3xl w-full space-y-6">
-              <div className="flex items-center justify-between border-b pb-4 border-zinc-300 dark:border-zinc-700">
-                <div>
-                  <h1 className="text-2xl font-bold tracking-tight">Get Started</h1>
-                  <p className="text-xs text-zinc-500 mt-1">
-                    Vector illustration, page layout, bitmap tracing, and precision object snapping.
-                  </p>
-                </div>
-                <button
-                  onClick={() => setShowWelcomeScreen(false)}
-                  className="px-4 py-2 bg-[#0078d7] hover:bg-[#0063b1] text-white text-xs font-semibold rounded shadow-sm transition cursor-pointer"
-                >
-                  Back to {activeDocTab}
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <button
-                  onClick={() => {
-                    handleNewDocument();
-                    setShowWelcomeScreen(false);
-                  }}
-                  className={`p-5 rounded border text-left transition hover:border-[#0078d7] cursor-pointer ${
-                    theme === 'dark' ? 'bg-[#4f5259] border-[#666a72]' : 'bg-white border-zinc-300 shadow-xs'
-                  }`}
-                >
-                  <div className="text-lg font-bold text-[#0078d7] mb-1">+ New Document</div>
-                  <div className="text-xs text-zinc-400">Create a blank A4 or custom vector document.</div>
-                </button>
-                <button
-                  onClick={() => {
-                    fileInputRef.current?.click();
-                    setShowWelcomeScreen(false);
-                  }}
-                  className={`p-5 rounded border text-left transition hover:border-[#0078d7] cursor-pointer ${
-                    theme === 'dark' ? 'bg-[#4f5259] border-[#666a72]' : 'bg-white border-zinc-300 shadow-xs'
-                  }`}
-                >
-                  <div className="text-lg font-bold text-emerald-500 mb-1">Open Document</div>
-                  <div className="text-xs text-zinc-400">Load an existing .ndr (Nura Draw) or SVG project.</div>
-                </button>
-                <button
-                  onClick={() => {
-                    setShowWelcomeScreen(false);
-                    setActiveDocker('ai_generate');
-                  }}
-                  className={`p-5 rounded border text-left transition hover:border-[#0078d7] cursor-pointer ${
-                    theme === 'dark' ? 'bg-[#4f5259] border-[#666a72]' : 'bg-white border-zinc-300 shadow-xs'
-                  }`}
-                >
-                  <div className="text-lg font-bold text-amber-400 mb-1">AI Vector Generate</div>
-                  <div className="text-xs text-zinc-400">Generate vector artwork and badges directly on canvas.</div>
-                </button>
-              </div>
-
-              <div className="pt-2 space-y-4">
-                <div>
-                  <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-2">
-                    Open Documents
+            <div className="max-w-5xl w-full space-y-8 my-auto">
+              {/* Header */}
+              <div
+                className={`flex flex-wrap items-center justify-between gap-4 pb-5 border-b ${
+                  theme === 'dark' ? 'border-[#555961]' : 'border-zinc-300'
+                }`}
+              >
+                <div className="flex items-center gap-3.5">
+                  <img
+                    src="/assets/aistudio/favicon_39c2b125.png"
+                    alt="NuraDraw"
+                    className="w-10 h-10 object-contain shrink-0"
+                    draggable={false}
+                  />
+                  <div>
+                    <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
+                      NuraDraw Home
+                    </h1>
+                    <p
+                      className={`text-xs mt-0.5 ${
+                        theme === 'dark' ? 'text-zinc-300' : 'text-zinc-600'
+                      }`}
+                    >
+                      Start a blank vector document, open an existing drawing, or pick up a recent file.
+                    </p>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    {docTabs.map((tab) => (
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <button
+                    onClick={() => setShowTemplateModal(true)}
+                    className={`px-3.5 py-2 text-xs font-medium rounded border transition cursor-pointer whitespace-nowrap ${
+                      theme === 'dark'
+                        ? 'bg-[#494c53] border-[#61656f] text-zinc-200 hover:bg-[#545860]'
+                        : 'bg-white border-zinc-300 text-zinc-700 hover:bg-zinc-50'
+                    }`}
+                  >
+                    Templates
+                  </button>
+                  {docTabs.length > 0 && activeDocTab && (
+                    <button
+                      onClick={() => setShowWelcomeScreen(false)}
+                      className="px-4 py-2 bg-[#0078d7] hover:bg-[#0063b1] text-white text-xs font-semibold rounded transition cursor-pointer whitespace-nowrap"
+                    >
+                      Open {activeDocTab}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Primary Page-Icon Shortcuts: New File · Open File · Recent File */}
+              <section aria-label="Quick Start Shortcuts">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+                  {/* Shortcut 1: New File (Folded Page Icon) */}
+                  <button
+                    onClick={() => {
+                      const isFreshInitial =
+                        docTabs.length === 1 &&
+                        activeDocTab === 'Untitled-1' &&
+                        !hasCanvasObjects &&
+                        !isDirty;
+                      if (isFreshInitial) {
+                        setShowWelcomeScreen(false);
+                      } else {
+                        handleNewDocument();
+                      }
+                    }}
+                    className={`group flex flex-col items-center text-center px-6 py-7 rounded-lg border transition-all duration-150 cursor-pointer ${
+                      theme === 'dark'
+                        ? 'bg-[#494d55] border-[#5f646e] hover:border-[#38bdf8] hover:bg-[#50545d]'
+                        : 'bg-white border-zinc-300 hover:border-[#0078d7] hover:shadow-sm'
+                    }`}
+                  >
+                    <div className="relative mb-4 transition-transform duration-150 group-hover:-translate-y-0.5">
+                      <svg
+                        width="68"
+                        height="84"
+                        viewBox="0 0 68 84"
+                        fill="none"
+                        xmlns="http://www.w3.org/2000/svg"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M6 4C6 2.34315 7.34315 1 9 1H47L63 17V80C63 81.6569 61.6569 83 60 83H9C7.34315 83 6 81.6569 6 80V4Z"
+                          fill={theme === 'dark' ? '#33363c' : '#ffffff'}
+                          stroke={theme === 'dark' ? '#7a808c' : '#cbd5e1'}
+                          strokeWidth="1.5"
+                        />
+                        <path
+                          d="M47 1V14C47 15.6569 48.3431 17 50 17H63L47 1Z"
+                          fill={theme === 'dark' ? '#525761' : '#e2e8f0'}
+                          stroke={theme === 'dark' ? '#7a808c' : '#cbd5e1'}
+                          strokeWidth="1.25"
+                          strokeLinejoin="round"
+                        />
+                        <rect
+                          x="14"
+                          y="14"
+                          width="24"
+                          height="2.5"
+                          rx="1.25"
+                          fill={theme === 'dark' ? '#565b66' : '#e2e8f0'}
+                        />
+                        <circle
+                          cx="34.5"
+                          cy="49"
+                          r="13.5"
+                          fill={theme === 'dark' ? '#0c4a6e' : '#e0f2fe'}
+                          stroke="#0078d7"
+                          strokeWidth="1.5"
+                        />
+                        <path
+                          d="M34.5 43V55M28.5 49H40.5"
+                          stroke={theme === 'dark' ? '#7dd3fc' : '#0078d7'}
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </div>
+                    <div className="text-sm font-semibold tracking-tight">New File</div>
+                    <div
+                      className={`text-xs mt-1 ${
+                        theme === 'dark' ? 'text-zinc-300' : 'text-zinc-500'
+                      }`}
+                    >
+                      Blank {pageConfig.preset} · {pageConfig.units} canvas
+                    </div>
+                  </button>
+
+                  {/* Shortcut 2: Open File (Folded Page Icon with Open Arrow) */}
+                  <button
+                    onClick={() => {
+                      fileInputRef.current?.click();
+                    }}
+                    className={`group flex flex-col items-center text-center px-6 py-7 rounded-lg border transition-all duration-150 cursor-pointer ${
+                      theme === 'dark'
+                        ? 'bg-[#494d55] border-[#5f646e] hover:border-emerald-400 hover:bg-[#50545d]'
+                        : 'bg-white border-zinc-300 hover:border-emerald-600 hover:shadow-sm'
+                    }`}
+                  >
+                    <div className="relative mb-4 transition-transform duration-150 group-hover:-translate-y-0.5">
+                      <svg
+                        width="68"
+                        height="84"
+                        viewBox="0 0 68 84"
+                        fill="none"
+                        xmlns="http://www.w3.org/2000/svg"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M6 4C6 2.34315 7.34315 1 9 1H47L63 17V80C63 81.6569 61.6569 83 60 83H9C7.34315 83 6 81.6569 6 80V4Z"
+                          fill={theme === 'dark' ? '#33363c' : '#ffffff'}
+                          stroke={theme === 'dark' ? '#7a808c' : '#cbd5e1'}
+                          strokeWidth="1.5"
+                        />
+                        <path
+                          d="M47 1V14C47 15.6569 48.3431 17 50 17H63L47 1Z"
+                          fill={theme === 'dark' ? '#525761' : '#e2e8f0'}
+                          stroke={theme === 'dark' ? '#7a808c' : '#cbd5e1'}
+                          strokeWidth="1.25"
+                          strokeLinejoin="round"
+                        />
+                        <path
+                          d="M21 41C21 39.8954 21.8954 39 23 39H30L32.5 42H46C47.1046 42 48 42.8954 48 44V58C48 59.1046 47.1046 60 46 60H23C21.8954 60 21 59.1046 21 58V41Z"
+                          fill={theme === 'dark' ? '#064e3b' : '#d1fae5'}
+                          stroke={theme === 'dark' ? '#34d399' : '#059669'}
+                          strokeWidth="1.6"
+                          strokeLinejoin="round"
+                        />
+                        <path
+                          d="M34.5 55V46M34.5 46L30.5 50M34.5 46L38.5 50"
+                          stroke={theme === 'dark' ? '#6ee7b7' : '#047857'}
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <text
+                          x="15"
+                          y="73"
+                          fill={theme === 'dark' ? '#9ca3af' : '#64748b'}
+                          fontSize="8.5"
+                          fontWeight="700"
+                          fontFamily="monospace"
+                        >
+                          CDR · NDR
+                        </text>
+                      </svg>
+                    </div>
+                    <div className="text-sm font-semibold tracking-tight">Open File</div>
+                    <div
+                      className={`text-xs mt-1 ${
+                        theme === 'dark' ? 'text-zinc-300' : 'text-zinc-500'
+                      }`}
+                    >
+                      Browse .cdr, .ndr, .svg, or .json
+                    </div>
+                  </button>
+
+                  {/* Shortcut 3: Recent File (Stacked Folded Pages Icon) */}
+                  <button
+                    onClick={() => {
+                      if (recentFiles.length > 0) {
+                        handleOpenRecent(recentFiles[0].name);
+                      } else {
+                        const el = document.getElementById('nuradraw-recent-files-section');
+                        el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        showToast('No saved recent files yet — save or open a drawing first');
+                      }
+                    }}
+                    className={`group flex flex-col items-center text-center px-6 py-7 rounded-lg border transition-all duration-150 cursor-pointer ${
+                      theme === 'dark'
+                        ? 'bg-[#494d55] border-[#5f646e] hover:border-amber-400 hover:bg-[#50545d]'
+                        : 'bg-white border-zinc-300 hover:border-amber-600 hover:shadow-sm'
+                    }`}
+                  >
+                    <div className="relative mb-4 transition-transform duration-150 group-hover:-translate-y-0.5">
+                      <svg
+                        width="68"
+                        height="84"
+                        viewBox="0 0 68 84"
+                        fill="none"
+                        xmlns="http://www.w3.org/2000/svg"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M12 6C12 4.34315 13.3431 3 15 3H51L64 16V74C64 75.6569 62.6569 77 61 77H15C13.3431 77 12 75.6569 12 74V6Z"
+                          fill={theme === 'dark' ? '#2c2f35' : '#f1f5f9'}
+                          stroke={theme === 'dark' ? '#676d78' : '#cbd5e1'}
+                          strokeWidth="1.25"
+                        />
+                        <path
+                          d="M5 10C5 8.34315 6.34315 7 8 7H43L58 22V80C58 81.6569 56.6569 83 55 83H8C6.34315 83 5 81.6569 5 80V10Z"
+                          fill={theme === 'dark' ? '#33363c' : '#ffffff'}
+                          stroke={theme === 'dark' ? '#7a808c' : '#cbd5e1'}
+                          strokeWidth="1.5"
+                        />
+                        <path
+                          d="M43 7V19C43 20.6569 44.3431 22 46 22H58L43 7Z"
+                          fill={theme === 'dark' ? '#525761' : '#e2e8f0'}
+                          stroke={theme === 'dark' ? '#7a808c' : '#cbd5e1'}
+                          strokeWidth="1.25"
+                          strokeLinejoin="round"
+                        />
+                        <circle
+                          cx="31.5"
+                          cy="49"
+                          r="12.5"
+                          fill={theme === 'dark' ? '#451a03' : '#fef3c7'}
+                          stroke={theme === 'dark' ? '#fbbf24' : '#d97706'}
+                          strokeWidth="1.5"
+                        />
+                        <path
+                          d="M31.5 42.5V49.5L36 52"
+                          stroke={theme === 'dark' ? '#fcd34d' : '#b45309'}
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </div>
+                    <div className="text-sm font-semibold tracking-tight">Recent File</div>
+                    <div
+                      className={`text-xs mt-1 max-w-[200px] truncate tabular-nums ${
+                        theme === 'dark' ? 'text-zinc-300' : 'text-zinc-500'
+                      }`}
+                    >
+                      {recentFiles.length > 0
+                        ? `${recentFiles[0].name} · ${recentFiles[0].savedAt}`
+                        : 'No recent files yet'}
+                    </div>
+                  </button>
+                </div>
+              </section>
+
+              {/* Recent Files Page-Icon Shelf */}
+              <section id="nuradraw-recent-files-section" className="space-y-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-2 text-xs font-semibold">
+                    <span>Recent Files</span>
+                    <span
+                      className={`tabular-nums font-normal ${
+                        theme === 'dark' ? 'text-zinc-400' : 'text-zinc-500'
+                      }`}
+                    >
+                      · {recentFiles.length} saved
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <button
+                      onClick={() => {
+                        setShowWelcomeScreen(false);
+                        setActiveDocker('ai_generate');
+                      }}
+                      className={`text-xs font-medium hover:underline cursor-pointer ${
+                        theme === 'dark' ? 'text-sky-300' : 'text-[#0078d7]'
+                      }`}
+                    >
+                      AI Vector Generate
+                    </button>
+                    {recentFiles.length > 0 && (
                       <button
-                        key={tab}
-                        onClick={() => handleSelectDocTab(tab)}
-                        className={`px-3 py-1.5 rounded border text-xs font-medium cursor-pointer transition flex items-center gap-2 ${
-                          theme === 'dark'
-                            ? 'bg-[#4f5259] border-[#666a72] hover:border-sky-500'
-                            : 'bg-white border-zinc-300 hover:border-sky-500'
+                        onClick={handleClearRecentFiles}
+                        className={`text-xs font-medium hover:underline cursor-pointer ${
+                          theme === 'dark' ? 'text-zinc-400 hover:text-zinc-200' : 'text-zinc-500 hover:text-zinc-800'
                         }`}
                       >
-                        <img
-                          src="/assets/aistudio/favicon_23650500.svg"
-                          alt=""
-                          className="w-4 h-4 object-contain shrink-0"
-                          draggable={false}
-                        />
-                        <span>{tab} ({pageConfig.preset} • {pageConfig.units})</span>
+                        Clear list
                       </button>
-                    ))}
+                    )}
                   </div>
                 </div>
 
-                {recentFiles.length > 0 && (
-                  <div>
-                    <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-2">
-                      Recent Saved Files (Max 10)
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {recentFiles.slice(0, 10).map((rf) => (
+                {recentFiles.length > 0 ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3.5">
+                    {recentFiles.slice(0, 10).map((rf) => {
+                      const ext = rf.name.includes('.')
+                        ? rf.name.split('.').pop()?.toUpperCase() || 'NDR'
+                        : 'NDR';
+                      return (
                         <button
                           key={rf.name}
                           onClick={() => {
                             handleOpenRecent(rf.name);
-                            setShowWelcomeScreen(false);
                           }}
-                          className={`px-3 py-1.5 rounded border text-xs font-medium cursor-pointer transition flex items-center gap-2 ${
+                          title={`Open ${rf.name}`}
+                          className={`group flex flex-col items-center text-center p-3.5 rounded-lg border transition-all duration-150 cursor-pointer ${
                             theme === 'dark'
-                              ? 'bg-[#4f5259] border-[#666a72] hover:border-sky-500'
-                              : 'bg-white border-zinc-300 hover:border-sky-500'
+                              ? 'bg-[#494d55] border-[#5f646e] hover:border-sky-400 hover:bg-[#50545d]'
+                              : 'bg-white border-zinc-300 hover:border-[#0078d7] hover:shadow-sm'
                           }`}
                         >
-                          <img
-                            src="/assets/aistudio/favicon_23650500.svg"
-                            alt=""
-                            className="w-4 h-4 object-contain shrink-0"
-                            draggable={false}
-                          />
-                          <span>{rf.name}</span>
-                          <span className="text-[10px] opacity-60">{rf.savedAt}</span>
+                          <div className="relative mb-2.5 transition-transform duration-150 group-hover:-translate-y-0.5">
+                            <svg
+                              width="52"
+                              height="64"
+                              viewBox="0 0 52 64"
+                              fill="none"
+                              xmlns="http://www.w3.org/2000/svg"
+                              aria-hidden="true"
+                            >
+                              <path
+                                d="M4 3C4 1.89543 4.89543 1 6 1H35L48 14V61C48 62.1046 47.1046 63 46 63H6C4.89543 63 4 62.1046 4 61V3Z"
+                                fill={theme === 'dark' ? '#33363c' : '#ffffff'}
+                                stroke={theme === 'dark' ? '#7a808c' : '#cbd5e1'}
+                                strokeWidth="1.35"
+                              />
+                              <path
+                                d="M35 1V11C35 12.6569 36.3431 14 38 14H48L35 1Z"
+                                fill={theme === 'dark' ? '#525761' : '#e2e8f0'}
+                                stroke={theme === 'dark' ? '#7a808c' : '#cbd5e1'}
+                                strokeWidth="1.2"
+                                strokeLinejoin="round"
+                              />
+                              <text
+                                x="10"
+                                y="55"
+                                fill={theme === 'dark' ? '#9ca3af' : '#64748b'}
+                                fontSize="7.5"
+                                fontWeight="700"
+                                fontFamily="monospace"
+                              >
+                                {ext.slice(0, 4)}
+                              </text>
+                            </svg>
+                            <img
+                              src="/assets/aistudio/favicon_39c2b125.png"
+                              alt=""
+                              className="w-5 h-5 object-contain absolute left-1/2 top-[44%] -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+                              draggable={false}
+                            />
+                          </div>
+                          <span className="text-xs font-semibold truncate w-full">
+                            {rf.name}
+                          </span>
+                          <span
+                            className={`text-[11px] mt-0.5 tabular-nums ${
+                              theme === 'dark' ? 'text-zinc-400' : 'text-zinc-500'
+                            }`}
+                          >
+                            {rf.savedAt}
+                          </span>
                         </button>
-                      ))}
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div
+                    className={`flex flex-col sm:flex-row items-center justify-between gap-4 px-5 py-4 rounded-lg border border-dashed ${
+                      theme === 'dark'
+                        ? 'bg-[#444850]/60 border-[#5f646e] text-zinc-300'
+                        : 'bg-white/70 border-zinc-300 text-zinc-600'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3.5">
+                      <svg
+                        width="36"
+                        height="44"
+                        viewBox="0 0 52 64"
+                        fill="none"
+                        xmlns="http://www.w3.org/2000/svg"
+                        className="shrink-0 opacity-75"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M4 3C4 1.89543 4.89543 1 6 1H35L48 14V61C48 62.1046 47.1046 63 46 63H6C4.89543 63 4 62.1046 4 61V3Z"
+                          fill={theme === 'dark' ? '#33363c' : '#ffffff'}
+                          stroke={theme === 'dark' ? '#7a808c' : '#cbd5e1'}
+                          strokeWidth="1.5"
+                          strokeDasharray="3 2"
+                        />
+                        <path
+                          d="M35 1V11C35 12.6569 36.3431 14 38 14H48L35 1Z"
+                          fill={theme === 'dark' ? '#525761' : '#e2e8f0'}
+                        />
+                      </svg>
+                      <div>
+                        <div className="text-xs font-semibold">No recent files saved yet</div>
+                        <div
+                          className={`text-xs mt-0.5 ${
+                            theme === 'dark' ? 'text-zinc-400' : 'text-zinc-500'
+                          }`}
+                        >
+                          Saved or opened .ndr drawings appear here as quick page-icon shortcuts (up to 10).
+                        </div>
+                      </div>
                     </div>
+                    <button
+                      onClick={() => fileInputRef.current?.click()}
+                      className={`px-3 py-1.5 text-xs font-medium rounded border transition cursor-pointer whitespace-nowrap shrink-0 ${
+                        theme === 'dark'
+                          ? 'bg-[#4f535b] border-[#666a72] text-zinc-200 hover:border-sky-400'
+                          : 'bg-white border-zinc-300 text-zinc-700 hover:border-[#0078d7]'
+                      }`}
+                    >
+                      Browse Computer
+                    </button>
                   </div>
                 )}
-              </div>
+              </section>
+
+              {/* Open Workspace Documents */}
+              {docTabs.length > 0 && (
+                <section className="space-y-2.5 pt-1">
+                  <div className="text-xs font-semibold">
+                    Open Documents
+                    <span
+                      className={`ml-2 font-normal tabular-nums ${
+                        theme === 'dark' ? 'text-zinc-400' : 'text-zinc-500'
+                      }`}
+                    >
+                      · {docTabs.length} active
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2.5">
+                    {docTabs.map((tab) => (
+                      <button
+                        key={tab}
+                        onClick={() => handleSelectDocTab(tab)}
+                        className={`px-3.5 py-2 rounded-md border text-xs font-medium cursor-pointer transition flex items-center gap-2.5 ${
+                          theme === 'dark'
+                            ? 'bg-[#494d55] border-[#5f646e] hover:border-sky-400'
+                            : 'bg-white border-zinc-300 hover:border-[#0078d7]'
+                        }`}
+                      >
+                        <img
+                          src="/assets/aistudio/favicon_39c2b125.png"
+                          alt=""
+                          className="w-4 h-4 object-contain shrink-0"
+                          draggable={false}
+                        />
+                        <span>{tab}</span>
+                        <span
+                          className={`text-[11px] tabular-nums ${
+                            theme === 'dark' ? 'text-zinc-400' : 'text-zinc-500'
+                          }`}
+                        >
+                          · {pageConfig.preset} ({pageConfig.units})
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
             </div>
           </div>
         )}
@@ -9830,7 +10373,9 @@ export default function App() {
           const json = JSON.stringify(canvas.toObject(SERIALIZE_PROPERTIES as any));
           lastSavedSnapshotRef.current = json;
           setIsDirty(false);
-          setDocumentName(savedFilename);
+          if (exportDialogMode === 'save' || /\.(ndr|nuradraw|json)$/i.test(savedFilename)) {
+            renameActiveDocTab(savedFilename);
+          }
           recordRecentFile(savedFilename, json);
         }}
       />
@@ -10178,9 +10723,11 @@ export default function App() {
                       handleUpdatePageConfig(doc.pageConfig);
                       await canvas.loadFromJSON(doc.canvasData);
                       canvas.requestRenderAll();
-                      setDocumentName(doc.name);
+                      renameActiveDocTab(doc.name);
                       lastSavedSnapshotRef.current = JSON.stringify(doc.canvasData);
                       setIsDirty(false);
+                      setHasCanvasObjects(canvas.getObjects().length > 0);
+                      setShowWelcomeScreen(false);
                       setShowCloudModal(false);
                       showToast(`Loaded "${doc.name}" from Cloud`);
                     }}
@@ -10458,21 +11005,87 @@ export default function App() {
                 />
               </div>
               <div>
-                <label className="block text-zinc-400 mb-1">Horizontal Offset (px)</label>
+                <label className="block text-zinc-400 mb-1">Horizontal Offset (px or unit)</label>
                 <input
-                  type="number"
-                  value={stepOffsetX}
-                  onChange={(e) => setStepOffsetX(Number(e.target.value) || 0)}
-                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                  type="text"
+                  value={modalUnitDraft?.key === 'stepOffsetX' ? modalUnitDraft.value : String(stepOffsetX)}
+                  onFocus={(e) => {
+                    setModalUnitDraft({ key: 'stepOffsetX', value: String(stepOffsetX) });
+                    e.currentTarget.select();
+                  }}
+                  onChange={(e) => setModalUnitDraft({ key: 'stepOffsetX', value: e.target.value })}
+                  onBlur={() => {
+                    if (modalSkipBlurCommitRef.current) {
+                      modalSkipBlurCommitRef.current = false;
+                      setModalUnitDraft(null);
+                      return;
+                    }
+                    if (modalUnitDraft?.key === 'stepOffsetX') {
+                      const px = parseMeasurementToPx(modalUnitDraft.value, 'px');
+                      if (px !== null) setStepOffsetX(px);
+                      setModalUnitDraft(null);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (modalUnitDraft?.key === 'stepOffsetX') {
+                        const px = parseMeasurementToPx(modalUnitDraft.value, 'px');
+                        if (px !== null) setStepOffsetX(px);
+                        setModalUnitDraft(null);
+                      }
+                      e.currentTarget.blur();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      modalSkipBlurCommitRef.current = true;
+                      setModalUnitDraft(null);
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  title="Supports multi-unit input (e.g. 40, 1&quot;, 25.4mm)"
+                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500 font-mono"
                 />
               </div>
               <div>
-                <label className="block text-zinc-400 mb-1">Vertical Offset (px)</label>
+                <label className="block text-zinc-400 mb-1">Vertical Offset (px or unit)</label>
                 <input
-                  type="number"
-                  value={stepOffsetY}
-                  onChange={(e) => setStepOffsetY(Number(e.target.value) || 0)}
-                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                  type="text"
+                  value={modalUnitDraft?.key === 'stepOffsetY' ? modalUnitDraft.value : String(stepOffsetY)}
+                  onFocus={(e) => {
+                    setModalUnitDraft({ key: 'stepOffsetY', value: String(stepOffsetY) });
+                    e.currentTarget.select();
+                  }}
+                  onChange={(e) => setModalUnitDraft({ key: 'stepOffsetY', value: e.target.value })}
+                  onBlur={() => {
+                    if (modalSkipBlurCommitRef.current) {
+                      modalSkipBlurCommitRef.current = false;
+                      setModalUnitDraft(null);
+                      return;
+                    }
+                    if (modalUnitDraft?.key === 'stepOffsetY') {
+                      const px = parseMeasurementToPx(modalUnitDraft.value, 'px');
+                      if (px !== null) setStepOffsetY(px);
+                      setModalUnitDraft(null);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (modalUnitDraft?.key === 'stepOffsetY') {
+                        const px = parseMeasurementToPx(modalUnitDraft.value, 'px');
+                        if (px !== null) setStepOffsetY(px);
+                        setModalUnitDraft(null);
+                      }
+                      e.currentTarget.blur();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      modalSkipBlurCommitRef.current = true;
+                      setModalUnitDraft(null);
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  title="Supports multi-unit input (e.g. 0, 1&quot;, 25.4mm)"
+                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500 font-mono"
                 />
               </div>
             </div>
@@ -10823,14 +11436,45 @@ export default function App() {
             <div className="my-4 space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-zinc-400 mb-1">Border Margin (px)</label>
+                  <label className="block text-zinc-400 mb-1">Border Margin (px or unit)</label>
                   <input
-                    type="number"
-                    min={0}
-                    max={200}
-                    value={bgMarginPx}
-                    onChange={(e) => setBgMarginPx(Number(e.target.value) || 0)}
-                    className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                    type="text"
+                    value={modalUnitDraft?.key === 'bgMarginPx' ? modalUnitDraft.value : String(bgMarginPx)}
+                    onFocus={(e) => {
+                      setModalUnitDraft({ key: 'bgMarginPx', value: String(bgMarginPx) });
+                      e.currentTarget.select();
+                    }}
+                    onChange={(e) => setModalUnitDraft({ key: 'bgMarginPx', value: e.target.value })}
+                    onBlur={() => {
+                      if (modalSkipBlurCommitRef.current) {
+                        modalSkipBlurCommitRef.current = false;
+                        setModalUnitDraft(null);
+                        return;
+                      }
+                      if (modalUnitDraft?.key === 'bgMarginPx') {
+                        const px = parseMeasurementToPx(modalUnitDraft.value, 'px');
+                        if (px !== null) setBgMarginPx(Math.max(0, Math.min(500, px)));
+                        setModalUnitDraft(null);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (modalUnitDraft?.key === 'bgMarginPx') {
+                          const px = parseMeasurementToPx(modalUnitDraft.value, 'px');
+                          if (px !== null) setBgMarginPx(Math.max(0, Math.min(500, px)));
+                          setModalUnitDraft(null);
+                        }
+                        e.currentTarget.blur();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        modalSkipBlurCommitRef.current = true;
+                        setModalUnitDraft(null);
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    title="Supports multi-unit input (e.g. 18, 0.25&quot;, 6mm)"
+                    className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500 font-mono"
                   />
                 </div>
                 <div>
@@ -10868,14 +11512,45 @@ export default function App() {
                   />
                 </div>
                 <div>
-                  <label className="block text-zinc-400 mb-1">Grommet Diameter (px)</label>
+                  <label className="block text-zinc-400 mb-1">Grommet Diameter (px or unit)</label>
                   <input
-                    type="number"
-                    min={4}
-                    max={48}
-                    value={bgGrommetDiameter}
-                    onChange={(e) => setBgGrommetDiameter(Number(e.target.value) || 12)}
-                    className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                    type="text"
+                    value={modalUnitDraft?.key === 'bgGrommetDiameter' ? modalUnitDraft.value : String(bgGrommetDiameter)}
+                    onFocus={(e) => {
+                      setModalUnitDraft({ key: 'bgGrommetDiameter', value: String(bgGrommetDiameter) });
+                      e.currentTarget.select();
+                    }}
+                    onChange={(e) => setModalUnitDraft({ key: 'bgGrommetDiameter', value: e.target.value })}
+                    onBlur={() => {
+                      if (modalSkipBlurCommitRef.current) {
+                        modalSkipBlurCommitRef.current = false;
+                        setModalUnitDraft(null);
+                        return;
+                      }
+                      if (modalUnitDraft?.key === 'bgGrommetDiameter') {
+                        const px = parseMeasurementToPx(modalUnitDraft.value, 'px');
+                        if (px !== null) setBgGrommetDiameter(Math.max(4, Math.min(200, px)));
+                        setModalUnitDraft(null);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (modalUnitDraft?.key === 'bgGrommetDiameter') {
+                          const px = parseMeasurementToPx(modalUnitDraft.value, 'px');
+                          if (px !== null) setBgGrommetDiameter(Math.max(4, Math.min(200, px)));
+                          setModalUnitDraft(null);
+                        }
+                        e.currentTarget.blur();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        modalSkipBlurCommitRef.current = true;
+                        setModalUnitDraft(null);
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    title="Supports multi-unit input (e.g. 14, 0.25&quot;, 6mm)"
+                    className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500 font-mono"
                   />
                 </div>
                 <div>

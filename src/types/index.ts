@@ -142,6 +142,8 @@ export interface PageConfig {
   facingPages?: boolean;
   nudgeDistance?: number; // nudge step distance in px
   autofitMargin?: number; // autofit page margin in px
+  duplicateDistanceX?: number; // horizontal duplicate offset in px
+  duplicateDistanceY?: number; // vertical duplicate offset in px
 }
 
 export interface LayerObject {

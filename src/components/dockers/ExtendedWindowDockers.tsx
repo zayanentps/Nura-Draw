@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import * as fabric from 'fabric';
 import { PageConfig, PropertyState, ThemeMode, ToolType } from '../../types';
 import { POPULAR_FONTS, FONT_SIZES } from '../../utils/fonts';
 import { ensureObjectId } from '../../utils/canvasHelpers';
 import { canShapeSelection, type ShapeOperation } from '../../utils/shapingEngine';
+import { UNITS_DATA, pxToUnit, parseMeasurementToPx } from '../../utils/units';
 import {
   IconShapeCombine,
   IconShapeWeld,
@@ -127,6 +128,13 @@ export const ExtendedWindowDockers: React.FC<ExtendedWindowDockersProps> = ({
 
   // Join Curves state
   const [gapTolerance, setGapTolerance] = useState<number>(5);
+
+  // Buffered text draft for multi-unit inputs
+  const [unitDraft, setUnitDraft] = useState<{
+    key: 'x' | 'y' | 'w' | 'h' | 'fitRadius' | 'gapTolerance';
+    value: string;
+  } | null>(null);
+  const skipNextBlurCommitRef = useRef(false);
 
   // Font Sampler state
   const [sampleText, setSampleText] = useState<string>('NuraDraw Design 123');
@@ -441,50 +449,82 @@ export const ExtendedWindowDockers: React.FC<ExtendedWindowDockersProps> = ({
 
   // 6. Coordinates
   if (dockerId === 'coordinates') {
+    const unitInfo = UNITS_DATA[pageConfig.units] || UNITS_DATA.px;
+    const displayX = String(pxToUnit(properties.x, pageConfig.units, unitInfo.decimals));
+    const displayY = String(pxToUnit(properties.y, pageConfig.units, unitInfo.decimals));
+    const displayW = String(pxToUnit(properties.width, pageConfig.units, unitInfo.decimals));
+    const displayH = String(pxToUnit(properties.height, pageConfig.units, unitInfo.decimals));
+
+    const commitCoord = (key: 'x' | 'y' | 'w' | 'h', raw: string) => {
+      const px = parseMeasurementToPx(raw, pageConfig.units);
+      if (px === null) return;
+      if (key === 'x') onUpdateProperties({ x: px });
+      else if (key === 'y') onUpdateProperties({ y: px });
+      else if (key === 'w') onUpdateProperties({ width: Math.max(1, px) });
+      else if (key === 'h') onUpdateProperties({ height: Math.max(1, px) });
+    };
+
+    const renderCoordInput = (key: 'x' | 'y' | 'w' | 'h', displayVal: string) => (
+      <input
+        type="text"
+        disabled={!selectedObject}
+        value={unitDraft?.key === key ? unitDraft.value : displayVal}
+        onFocus={(e) => {
+          setUnitDraft({ key, value: displayVal });
+          e.currentTarget.select();
+        }}
+        onChange={(e) => setUnitDraft({ key, value: e.target.value })}
+        onBlur={() => {
+          if (skipNextBlurCommitRef.current) {
+            skipNextBlurCommitRef.current = false;
+            setUnitDraft(null);
+            return;
+          }
+          if (unitDraft?.key === key) {
+            commitCoord(key, unitDraft.value);
+            setUnitDraft(null);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            if (unitDraft?.key === key) {
+              commitCoord(key, unitDraft.value);
+              setUnitDraft(null);
+            }
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            skipNextBlurCommitRef.current = true;
+            setUnitDraft(null);
+            e.currentTarget.blur();
+          }
+        }}
+        title="Supports multi-unit input (e.g. 1&quot;, 25.4mm, 2.54cm)"
+        className={`w-full px-2 py-1 border rounded font-mono ${inputCls}`}
+      />
+    );
+
     return (
       <div className="p-3 space-y-3 text-xs">
         <div className="font-semibold">Object Coordinates</div>
         <div className={`p-2 rounded border space-y-2 ${cardCls}`}>
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-[10px] opacity-70 mb-0.5">X (px)</label>
-              <input
-                type="number"
-                disabled={!selectedObject}
-                value={Math.round(properties.x)}
-                onChange={(e) => onUpdateProperties({ x: Number(e.target.value) || 0 })}
-                className={`w-full px-2 py-1 border rounded font-mono ${inputCls}`}
-              />
+              <label className="block text-[10px] opacity-70 mb-0.5">X ({unitInfo.symbol})</label>
+              {renderCoordInput('x', displayX)}
             </div>
             <div>
-              <label className="block text-[10px] opacity-70 mb-0.5">Y (px)</label>
-              <input
-                type="number"
-                disabled={!selectedObject}
-                value={Math.round(properties.y)}
-                onChange={(e) => onUpdateProperties({ y: Number(e.target.value) || 0 })}
-                className={`w-full px-2 py-1 border rounded font-mono ${inputCls}`}
-              />
+              <label className="block text-[10px] opacity-70 mb-0.5">Y ({unitInfo.symbol})</label>
+              {renderCoordInput('y', displayY)}
             </div>
             <div>
-              <label className="block text-[10px] opacity-70 mb-0.5">Width (px)</label>
-              <input
-                type="number"
-                disabled={!selectedObject}
-                value={Math.round(properties.width)}
-                onChange={(e) => onUpdateProperties({ width: Math.max(1, Number(e.target.value) || 1) })}
-                className={`w-full px-2 py-1 border rounded font-mono ${inputCls}`}
-              />
+              <label className="block text-[10px] opacity-70 mb-0.5">Width ({unitInfo.symbol})</label>
+              {renderCoordInput('w', displayW)}
             </div>
             <div>
-              <label className="block text-[10px] opacity-70 mb-0.5">Height (px)</label>
-              <input
-                type="number"
-                disabled={!selectedObject}
-                value={Math.round(properties.height)}
-                onChange={(e) => onUpdateProperties({ height: Math.max(1, Number(e.target.value) || 1) })}
-                className={`w-full px-2 py-1 border rounded font-mono ${inputCls}`}
-              />
+              <label className="block text-[10px] opacity-70 mb-0.5">Height ({unitInfo.symbol})</label>
+              {renderCoordInput('h', displayH)}
             </div>
           </div>
           <div>
@@ -520,28 +560,68 @@ export const ExtendedWindowDockers: React.FC<ExtendedWindowDockersProps> = ({
             />
           </div>
           <div>
-            <label className="block text-[11px] opacity-75 mb-1">Path Radius (px)</label>
+            <label className="block text-[11px] opacity-75 mb-1">Path Radius (px or unit)</label>
             <input
-              type="number"
-              min={20}
-              max={600}
-              value={fitRadius}
-              onChange={(e) => setFitRadius(Number(e.target.value) || 120)}
-              className={`w-full px-2 py-1 border rounded ${inputCls}`}
+              type="text"
+              value={unitDraft?.key === 'fitRadius' ? unitDraft.value : String(fitRadius)}
+              onFocus={(e) => {
+                setUnitDraft({ key: 'fitRadius', value: String(fitRadius) });
+                e.currentTarget.select();
+              }}
+              onChange={(e) => setUnitDraft({ key: 'fitRadius', value: e.target.value })}
+              onBlur={() => {
+                if (skipNextBlurCommitRef.current) {
+                  skipNextBlurCommitRef.current = false;
+                  setUnitDraft(null);
+                  return;
+                }
+                if (unitDraft?.key === 'fitRadius') {
+                  const px = parseMeasurementToPx(unitDraft.value, 'px');
+                  if (px !== null) setFitRadius(Math.max(1, Math.min(2000, px)));
+                  setUnitDraft(null);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (unitDraft?.key === 'fitRadius') {
+                    const px = parseMeasurementToPx(unitDraft.value, 'px');
+                    if (px !== null) setFitRadius(Math.max(1, Math.min(2000, px)));
+                    setUnitDraft(null);
+                  }
+                  e.currentTarget.blur();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  skipNextBlurCommitRef.current = true;
+                  setUnitDraft(null);
+                  e.currentTarget.blur();
+                }
+              }}
+              title="Supports multi-unit input (e.g. 120, 1.5&quot;, 35mm)"
+              className={`w-full px-2 py-1 border rounded font-mono ${inputCls}`}
             />
           </div>
           <button
             disabled={!selectedObject || !canvas}
             onClick={async () => {
               if (!selectedObject || !canvas) return;
+              let effectiveRadius = fitRadius;
+              if (unitDraft?.key === 'fitRadius') {
+                const px = parseMeasurementToPx(unitDraft.value, 'px');
+                if (px !== null) {
+                  effectiveRadius = Math.max(1, Math.min(2000, px));
+                  setFitRadius(effectiveRadius);
+                }
+                setUnitDraft(null);
+              }
               const cx = pageConfig.width / 2;
               const cy = pageConfig.height / 2;
               for (let i = 0; i < fitCount; i++) {
                 const theta = (2 * Math.PI * i) / fitCount;
                 const clone = await selectedObject.clone();
                 clone.set({
-                  left: cx + Math.cos(theta) * fitRadius,
-                  top: cy + Math.sin(theta) * fitRadius,
+                  left: cx + Math.cos(theta) * effectiveRadius,
+                  top: cy + Math.sin(theta) * effectiveRadius,
                   angle: (theta * 180) / Math.PI + 90,
                 });
                 ensureObjectId(clone);
@@ -654,15 +734,45 @@ export const ExtendedWindowDockers: React.FC<ExtendedWindowDockersProps> = ({
       <div className="p-3 space-y-3 text-xs">
         <div className="font-semibold">Join Curves</div>
         <div>
-          <label className="block text-[11px] opacity-75 mb-1">Gap Tolerance (px)</label>
+          <label className="block text-[11px] opacity-75 mb-1">Gap Tolerance (px or unit)</label>
           <input
-            type="number"
-            min={0.5}
-            max={100}
-            step={0.5}
-            value={gapTolerance}
-            onChange={(e) => setGapTolerance(Number(e.target.value) || 5)}
-            className={`w-full px-2 py-1 border rounded ${inputCls}`}
+            type="text"
+            value={unitDraft?.key === 'gapTolerance' ? unitDraft.value : String(gapTolerance)}
+            onFocus={(e) => {
+              setUnitDraft({ key: 'gapTolerance', value: String(gapTolerance) });
+              e.currentTarget.select();
+            }}
+            onChange={(e) => setUnitDraft({ key: 'gapTolerance', value: e.target.value })}
+            onBlur={() => {
+              if (skipNextBlurCommitRef.current) {
+                skipNextBlurCommitRef.current = false;
+                setUnitDraft(null);
+                return;
+              }
+              if (unitDraft?.key === 'gapTolerance') {
+                const px = parseMeasurementToPx(unitDraft.value, 'px');
+                if (px !== null) setGapTolerance(Math.max(0.5, Math.min(500, px)));
+                setUnitDraft(null);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (unitDraft?.key === 'gapTolerance') {
+                  const px = parseMeasurementToPx(unitDraft.value, 'px');
+                  if (px !== null) setGapTolerance(Math.max(0.5, Math.min(500, px)));
+                  setUnitDraft(null);
+                }
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                skipNextBlurCommitRef.current = true;
+                setUnitDraft(null);
+                e.currentTarget.blur();
+              }
+            }}
+            title="Supports multi-unit input (e.g. 5, 2mm, 0.1&quot;)"
+            className={`w-full px-2 py-1 border rounded font-mono ${inputCls}`}
           />
         </div>
         <button

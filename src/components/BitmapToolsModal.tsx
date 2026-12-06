@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as fabric from 'fabric';
 import { X, Eraser, Paintbrush, RotateCcw, Pipette, Check } from 'lucide-react';
 import {
@@ -10,6 +10,7 @@ import {
   traceObjectAndPlaceOnCanvas,
   traceSourceCanvasToVector,
   type TraceOptions,
+  type TraceResult,
 } from '../utils/bitmapEngine';
 
 export type BitmapToolModalState =
@@ -62,6 +63,8 @@ export const BitmapToolsModal: React.FC<BitmapToolsModalProps> = ({
   const [traceColors, setTraceColors] = useState(12);
   const [traceRemoveBg, setTraceRemoveBg] = useState(true);
   const [traceDeleteOrig, setTraceDeleteOrig] = useState(false);
+  const [tracePreview, setTracePreview] = useState<TraceResult | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
 
   // Bitmap Mask state
   const [maskHex, setMaskHex] = useState('#ffffff');
@@ -82,12 +85,13 @@ export const BitmapToolsModal: React.FC<BitmapToolsModalProps> = ({
     if (!dialog || !selectedObject) {
       setSrcCanvas(null);
       setSrcUrl('');
+      setTracePreview(null);
       return;
     }
     let cancelled = false;
     (async () => {
       try {
-        const { canvas: c, bounds } = await objectToSourceCanvas(selectedObject, 1100);
+        const { canvas: c, bounds } = await objectToSourceCanvas(selectedObject, 1280);
         if (cancelled) return;
         setSrcCanvas(c);
         setSrcBounds(bounds);
@@ -102,28 +106,28 @@ export const BitmapToolsModal: React.FC<BitmapToolsModalProps> = ({
           setTracePreset(dialog.preset);
           const presetLc = dialog.preset.toLowerCase();
           if (dialog.mode === 'centerline') {
-            setTraceDetail(78);
-            setTraceSmoothing(30);
+            setTraceDetail(86);
+            setTraceSmoothing(24);
           } else if (presetLc.includes('high quality')) {
-            setTraceDetail(90);
-            setTraceColors(28);
-            setTraceSmoothing(30);
+            setTraceDetail(95);
+            setTraceColors(40);
+            setTraceSmoothing(18);
           } else if (presetLc.includes('detailed logo')) {
-            setTraceDetail(84);
-            setTraceColors(20);
-            setTraceSmoothing(32);
+            setTraceDetail(92);
+            setTraceColors(24);
+            setTraceSmoothing(22);
           } else if (presetLc.includes('low quality')) {
-            setTraceDetail(76);
-            setTraceColors(16);
-            setTraceSmoothing(48);
+            setTraceDetail(78);
+            setTraceColors(18);
+            setTraceSmoothing(42);
           } else if (presetLc.includes('line art')) {
-            setTraceDetail(80);
+            setTraceDetail(90);
             setTraceColors(6);
-            setTraceSmoothing(35);
+            setTraceSmoothing(22);
           } else {
-            setTraceDetail(80);
+            setTraceDetail(86);
             setTraceColors(16);
-            setTraceSmoothing(35);
+            setTraceSmoothing(24);
           }
         }
       } catch (err) {
@@ -158,20 +162,46 @@ export const BitmapToolsModal: React.FC<BitmapToolsModalProps> = ({
     ctx.drawImage(masked, 0, 0);
   }, [dialog, srcCanvas, maskHex, maskTol, maskType]);
 
-  // Live Trace SVG computation
-  const tracePreview = useMemo(() => {
-    if (dialog?.kind !== 'trace' || !srcCanvas) return null;
-    const opts: TraceOptions = {
-      mode: traceMode,
-      preset: tracePreset,
-      detail: traceDetail,
-      smoothing: traceSmoothing,
-      colorCount: traceColors,
-      removeBg: traceRemoveBg,
-      deleteOriginal: traceDeleteOrig,
+  // Debounced non-blocking Live Trace SVG preview (480px preview grid & capped path count keeps sliders silky-smooth)
+  useEffect(() => {
+    if (dialog?.kind !== 'trace' || !srcCanvas) {
+      setTracePreview(null);
+      setPreviewBusy(false);
+      return;
+    }
+    let cancelled = false;
+    setPreviewBusy(true);
+    const delayMs = tracePreview ? 140 : 20;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      try {
+        const opts: TraceOptions = {
+          mode: traceMode,
+          preset: tracePreset,
+          detail: traceDetail,
+          smoothing: traceSmoothing,
+          colorCount: traceColors,
+          removeBg: traceRemoveBg,
+          deleteOriginal: false,
+        };
+        const res = traceSourceCanvasToVector(srcCanvas, opts, 420, 180);
+        if (!cancelled) {
+          setTracePreview(res);
+        }
+      } catch (err) {
+        console.error('Trace preview failed', err);
+      } finally {
+        if (!cancelled) {
+          setPreviewBusy(false);
+        }
+      }
+    }, delayMs);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
     };
-    return traceSourceCanvasToVector(srcCanvas, opts);
-  }, [dialog, srcCanvas, traceMode, tracePreset, traceDetail, traceSmoothing, traceColors, traceRemoveBg, traceDeleteOrig]);
+  }, [dialog?.kind, srcCanvas, traceMode, tracePreset, traceDetail, traceSmoothing, traceColors, traceRemoveBg]);
 
   if (!dialog || !selectedObject) return null;
 
@@ -554,7 +584,10 @@ export const BitmapToolsModal: React.FC<BitmapToolsModalProps> = ({
                   </div>
                 </div>
                 <div className={`p-2 rounded border flex flex-col gap-1.5 ${cardBg}`}>
-                  <div className="text-[11px] font-semibold opacity-75">Traced Vector Result</div>
+                  <div className="flex items-center justify-between text-[11px] font-semibold opacity-75">
+                    <span>Traced Vector Result</span>
+                    {previewBusy && <span className="text-[10px] font-normal opacity-75">Updating...</span>}
+                  </div>
                   <div className="flex-1 min-h-[240px] flex items-center justify-center bg-zinc-100 dark:bg-zinc-900 rounded overflow-hidden p-2">
                     {tracePreview && (
                       <svg
@@ -589,10 +622,34 @@ export const BitmapToolsModal: React.FC<BitmapToolsModalProps> = ({
                     onChange={(e) => {
                       const val = e.target.value;
                       setTracePreset(val);
+                      const lc = val.toLowerCase();
                       if (val === 'Technical Illustration...' || val === 'Line Drawing...') {
                         setTraceMode('centerline');
+                        setTraceDetail(86);
+                        setTraceSmoothing(24);
                       } else {
                         setTraceMode('outline');
+                        if (lc.includes('high quality')) {
+                          setTraceDetail(95);
+                          setTraceColors(40);
+                          setTraceSmoothing(18);
+                        } else if (lc.includes('detailed logo')) {
+                          setTraceDetail(92);
+                          setTraceColors(24);
+                          setTraceSmoothing(22);
+                        } else if (lc.includes('low quality')) {
+                          setTraceDetail(78);
+                          setTraceColors(18);
+                          setTraceSmoothing(42);
+                        } else if (lc.includes('line art')) {
+                          setTraceDetail(90);
+                          setTraceColors(6);
+                          setTraceSmoothing(22);
+                        } else {
+                          setTraceDetail(86);
+                          setTraceColors(16);
+                          setTraceSmoothing(24);
+                        }
                       }
                     }}
                     className={`px-2 py-1 rounded border ${inputCls}`}
@@ -649,7 +706,7 @@ export const BitmapToolsModal: React.FC<BitmapToolsModalProps> = ({
                     <input
                       type="range"
                       min={2}
-                      max={48}
+                      max={64}
                       value={traceColors}
                       onChange={(e) => setTraceColors(Number(e.target.value))}
                     />

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ChevronsRight,
   ChevronUp,
@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import * as fabric from 'fabric';
 import { PageConfig, ThemeMode } from '../../types';
-import { UNITS_DATA, pxToUnit, unitToPx } from '../../utils/units';
+import { UNITS_DATA, pxToUnit, unitToPx, parseMeasurementToUnit } from '../../utils/units';
 import {
   ensureObjectId,
   getObjectAnchorCoords,
@@ -84,8 +84,60 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
   // Copies count (default 1)
   const [copies, setCopies] = useState<number>(1);
 
+  // Buffered text draft for multi-unit measurement inputs (commits on Enter / Blur / Apply)
+  const [draftField, setDraftField] = useState<{
+    key: 'posX' | 'posY' | 'sizeW' | 'sizeH';
+    value: string;
+  } | null>(null);
+  const skipNextBlurCommitRef = useRef(false);
+
+  const commitPosX = (raw: string): number => {
+    const parsed = parseMeasurementToUnit(raw, pageConfig.units, pageConfig.units, unitDecimals);
+    if (parsed !== null && Number.isFinite(parsed)) {
+      setPosX(parsed);
+      return parsed;
+    }
+    return posX;
+  };
+
+  const commitPosY = (raw: string): number => {
+    const parsed = parseMeasurementToUnit(raw, pageConfig.units, pageConfig.units, unitDecimals);
+    if (parsed !== null && Number.isFinite(parsed)) {
+      setPosY(parsed);
+      return parsed;
+    }
+    return posY;
+  };
+
+  const commitSizeW = (raw: string): number => {
+    const parsed = parseMeasurementToUnit(raw, pageConfig.units, pageConfig.units, unitDecimals);
+    if (parsed !== null && Number.isFinite(parsed) && parsed > 0) {
+      if (maintainAspect && sizeWidth > 0) {
+        const ratio = parsed / sizeWidth;
+        setSizeHeight(parseFloat((sizeHeight * ratio).toFixed(unitDecimals)));
+      }
+      setSizeWidth(parsed);
+      return parsed;
+    }
+    return sizeWidth;
+  };
+
+  const commitSizeH = (raw: string): number => {
+    const parsed = parseMeasurementToUnit(raw, pageConfig.units, pageConfig.units, unitDecimals);
+    if (parsed !== null && Number.isFinite(parsed) && parsed > 0) {
+      if (maintainAspect && sizeHeight > 0) {
+        const ratio = parsed / sizeHeight;
+        setSizeWidth(parseFloat((sizeWidth * ratio).toFixed(unitDecimals)));
+      }
+      setSizeHeight(parsed);
+      return parsed;
+    }
+    return sizeHeight;
+  };
+
   // Synchronize values when selected object changes or anchor changes
   useEffect(() => {
+    setDraftField(null);
     if (!selectedObject) {
       if (!relativePos) {
         setPosX(0);
@@ -174,9 +226,40 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
     const activeObj = canvas.getActiveObject();
     if (!activeObj) return;
 
+    let effPosX = posX;
+    let effPosY = posY;
+    let effSizeW = sizeWidth;
+    let effSizeH = sizeHeight;
+    if (draftField) {
+      if (draftField.key === 'posX') effPosX = commitPosX(draftField.value);
+      else if (draftField.key === 'posY') effPosY = commitPosY(draftField.value);
+      else if (draftField.key === 'sizeW') {
+        const prevW = sizeWidth;
+        const parsedW = parseMeasurementToUnit(draftField.value, pageConfig.units, pageConfig.units, unitDecimals);
+        if (parsedW !== null && Number.isFinite(parsedW) && parsedW > 0) {
+          effSizeW = parsedW;
+          if (maintainAspect && prevW > 0) {
+            effSizeH = parseFloat(((sizeHeight * parsedW) / prevW).toFixed(unitDecimals));
+          }
+          commitSizeW(draftField.value);
+        }
+      } else if (draftField.key === 'sizeH') {
+        const prevH = sizeHeight;
+        const parsedH = parseMeasurementToUnit(draftField.value, pageConfig.units, pageConfig.units, unitDecimals);
+        if (parsedH !== null && Number.isFinite(parsedH) && parsedH > 0) {
+          effSizeH = parsedH;
+          if (maintainAspect && prevH > 0) {
+            effSizeW = parseFloat(((sizeWidth * parsedH) / prevH).toFixed(unitDecimals));
+          }
+          commitSizeH(draftField.value);
+        }
+      }
+      setDraftField(null);
+    }
+
     const count = Math.max(0, Math.floor(copies));
-    const dxPx = unitToPx(posX, pageConfig.units);
-    const dyPx = unitToPx(posY, pageConfig.units);
+    const dxPx = unitToPx(effPosX, pageConfig.units);
+    const dyPx = unitToPx(effPosY, pageConfig.units);
 
     if (count === 0) {
       // Direct Transformation on active object
@@ -187,8 +270,8 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
             top: (activeObj.top || 0) + dyPx,
           });
         } else {
-          const targetAbsX = unitToPx(posX, pageConfig.units);
-          const targetAbsY = unitToPx(posY, pageConfig.units);
+          const targetAbsX = unitToPx(effPosX, pageConfig.units);
+          const targetAbsY = unitToPx(effPosY, pageConfig.units);
           setObjectAnchorPosition(activeObj, anchor, targetAbsX, targetAbsY);
         }
       } else if (activeTab === 'rotate') {
@@ -208,8 +291,8 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
           top: (activeObj.top || 0) + (before.y - after.y),
         });
       } else if (activeTab === 'size') {
-        const targetWPx = unitToPx(sizeWidth, pageConfig.units);
-        const targetHPx = unitToPx(sizeHeight, pageConfig.units);
+        const targetWPx = unitToPx(effSizeW, pageConfig.units);
+        const targetHPx = unitToPx(effSizeH, pageConfig.units);
         const before = getObjectAnchorCoords(activeObj, anchor);
         const factorX = targetWPx / (before.bound.width || 1);
         const factorY = targetHPx / (before.bound.height || 1);
@@ -296,8 +379,8 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
           top: anchorPt.y + (currentTop - anchorPt.y) * factorY,
         });
       } else if (activeTab === 'size') {
-        const targetWPx = unitToPx(sizeWidth, pageConfig.units);
-        const targetHPx = unitToPx(sizeHeight, pageConfig.units);
+        const targetWPx = unitToPx(effSizeW, pageConfig.units);
+        const targetHPx = unitToPx(effSizeH, pageConfig.units);
         const bound = activeObj.getBoundingRect();
         const factorX = targetWPx / (bound.width || 1);
         const factorY = targetHPx / (bound.height || 1);
@@ -541,10 +624,40 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
                   <span className="w-4 font-mono text-[11px] text-zinc-500">X:</span>
                   <div className="relative flex-1 flex items-center">
                     <input
-                      type="number"
-                      step={unitStep}
-                      value={posX}
-                      onChange={(e) => setPosX(parseFloat(e.target.value) || 0)}
+                      type="text"
+                      value={draftField?.key === 'posX' ? draftField.value : String(posX)}
+                      onFocus={(e) => {
+                        setDraftField({ key: 'posX', value: String(posX) });
+                        e.currentTarget.select();
+                      }}
+                      onChange={(e) => setDraftField({ key: 'posX', value: e.target.value })}
+                      onBlur={() => {
+                        if (skipNextBlurCommitRef.current) {
+                          skipNextBlurCommitRef.current = false;
+                          setDraftField(null);
+                          return;
+                        }
+                        if (draftField?.key === 'posX') {
+                          commitPosX(draftField.value);
+                          setDraftField(null);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          if (draftField?.key === 'posX') {
+                            commitPosX(draftField.value);
+                            setDraftField(null);
+                          }
+                          e.currentTarget.blur();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          skipNextBlurCommitRef.current = true;
+                          setDraftField(null);
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      title="X Position — supports multi-unit input (e.g. 1&quot;, 25.4mm, 2.54cm)"
                       className={`w-full h-6 px-1.5 pr-8 border rounded-xs font-mono text-xs ${
                         isDark
                           ? 'bg-[#3e4147] border-[#686c75] text-white'
@@ -557,7 +670,10 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
                     <div className="absolute right-0 top-0 bottom-0 w-3.5 flex flex-col border-l border-inherit">
                       <button
                         type="button"
-                        onClick={() => setPosX((v) => parseFloat((v + unitStep).toFixed(unitDecimals)))}
+                        onClick={() => {
+                          setDraftField(null);
+                          setPosX((v) => parseFloat((v + unitStep).toFixed(unitDecimals)));
+                        }}
                         className={`h-3 flex items-center justify-center hover:bg-blue-500 hover:text-white ${
                           isDark ? 'bg-[#575b63]' : 'bg-[#e1e1e1]'
                         }`}
@@ -566,7 +682,10 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setPosX((v) => parseFloat((v - unitStep).toFixed(unitDecimals)))}
+                        onClick={() => {
+                          setDraftField(null);
+                          setPosX((v) => parseFloat((v - unitStep).toFixed(unitDecimals)));
+                        }}
                         className={`h-3 flex items-center justify-center border-t border-inherit hover:bg-blue-500 hover:text-white ${
                           isDark ? 'bg-[#575b63]' : 'bg-[#e1e1e1]'
                         }`}
@@ -582,10 +701,40 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
                   <span className="w-4 font-mono text-[11px] text-zinc-500">Y:</span>
                   <div className="relative flex-1 flex items-center">
                     <input
-                      type="number"
-                      step={unitStep}
-                      value={posY}
-                      onChange={(e) => setPosY(parseFloat(e.target.value) || 0)}
+                      type="text"
+                      value={draftField?.key === 'posY' ? draftField.value : String(posY)}
+                      onFocus={(e) => {
+                        setDraftField({ key: 'posY', value: String(posY) });
+                        e.currentTarget.select();
+                      }}
+                      onChange={(e) => setDraftField({ key: 'posY', value: e.target.value })}
+                      onBlur={() => {
+                        if (skipNextBlurCommitRef.current) {
+                          skipNextBlurCommitRef.current = false;
+                          setDraftField(null);
+                          return;
+                        }
+                        if (draftField?.key === 'posY') {
+                          commitPosY(draftField.value);
+                          setDraftField(null);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          if (draftField?.key === 'posY') {
+                            commitPosY(draftField.value);
+                            setDraftField(null);
+                          }
+                          e.currentTarget.blur();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          skipNextBlurCommitRef.current = true;
+                          setDraftField(null);
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      title="Y Position — supports multi-unit input (e.g. 1&quot;, 25.4mm, 2.54cm)"
                       className={`w-full h-6 px-1.5 pr-8 border rounded-xs font-mono text-xs ${
                         isDark
                           ? 'bg-[#3e4147] border-[#686c75] text-white'
@@ -598,7 +747,10 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
                     <div className="absolute right-0 top-0 bottom-0 w-3.5 flex flex-col border-l border-inherit">
                       <button
                         type="button"
-                        onClick={() => setPosY((v) => parseFloat((v + unitStep).toFixed(unitDecimals)))}
+                        onClick={() => {
+                          setDraftField(null);
+                          setPosY((v) => parseFloat((v + unitStep).toFixed(unitDecimals)));
+                        }}
                         className={`h-3 flex items-center justify-center hover:bg-blue-500 hover:text-white ${
                           isDark ? 'bg-[#575b63]' : 'bg-[#e1e1e1]'
                         }`}
@@ -607,7 +759,10 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setPosY((v) => parseFloat((v - unitStep).toFixed(unitDecimals)))}
+                        onClick={() => {
+                          setDraftField(null);
+                          setPosY((v) => parseFloat((v - unitStep).toFixed(unitDecimals)));
+                        }}
                         className={`h-3 flex items-center justify-center border-t border-inherit hover:bg-blue-500 hover:text-white ${
                           isDark ? 'bg-[#575b63]' : 'bg-[#e1e1e1]'
                         }`}
@@ -868,17 +1023,40 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
                   <span className="w-8 text-[11px] text-zinc-500">X:</span>
                   <div className="relative flex-1 flex items-center">
                     <input
-                      type="number"
-                      step={unitStep}
-                      value={sizeWidth}
-                      onChange={(e) => {
-                        const val = parseFloat(e.target.value) || 0;
-                        if (maintainAspect && sizeWidth > 0) {
-                          const ratio = val / sizeWidth;
-                          setSizeHeight(parseFloat((sizeHeight * ratio).toFixed(unitDecimals)));
-                        }
-                        setSizeWidth(val);
+                      type="text"
+                      value={draftField?.key === 'sizeW' ? draftField.value : String(sizeWidth)}
+                      onFocus={(e) => {
+                        setDraftField({ key: 'sizeW', value: String(sizeWidth) });
+                        e.currentTarget.select();
                       }}
+                      onChange={(e) => setDraftField({ key: 'sizeW', value: e.target.value })}
+                      onBlur={() => {
+                        if (skipNextBlurCommitRef.current) {
+                          skipNextBlurCommitRef.current = false;
+                          setDraftField(null);
+                          return;
+                        }
+                        if (draftField?.key === 'sizeW') {
+                          commitSizeW(draftField.value);
+                          setDraftField(null);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          if (draftField?.key === 'sizeW') {
+                            commitSizeW(draftField.value);
+                            setDraftField(null);
+                          }
+                          e.currentTarget.blur();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          skipNextBlurCommitRef.current = true;
+                          setDraftField(null);
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      title="Width — supports multi-unit input (e.g. 1&quot;, 25.4mm, 2.54cm)"
                       className={`w-full h-6 px-1.5 pr-8 border rounded-xs font-mono text-xs ${
                         isDark
                           ? 'bg-[#3e4147] border-[#686c75] text-white'
@@ -895,17 +1073,40 @@ export const TransformDocker: React.FC<TransformDockerProps> = ({
                   <span className="w-8 text-[11px] text-zinc-500">Y:</span>
                   <div className="relative flex-1 flex items-center">
                     <input
-                      type="number"
-                      step={unitStep}
-                      value={sizeHeight}
-                      onChange={(e) => {
-                        const val = parseFloat(e.target.value) || 0;
-                        if (maintainAspect && sizeHeight > 0) {
-                          const ratio = val / sizeHeight;
-                          setSizeWidth(parseFloat((sizeWidth * ratio).toFixed(unitDecimals)));
-                        }
-                        setSizeHeight(val);
+                      type="text"
+                      value={draftField?.key === 'sizeH' ? draftField.value : String(sizeHeight)}
+                      onFocus={(e) => {
+                        setDraftField({ key: 'sizeH', value: String(sizeHeight) });
+                        e.currentTarget.select();
                       }}
+                      onChange={(e) => setDraftField({ key: 'sizeH', value: e.target.value })}
+                      onBlur={() => {
+                        if (skipNextBlurCommitRef.current) {
+                          skipNextBlurCommitRef.current = false;
+                          setDraftField(null);
+                          return;
+                        }
+                        if (draftField?.key === 'sizeH') {
+                          commitSizeH(draftField.value);
+                          setDraftField(null);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          if (draftField?.key === 'sizeH') {
+                            commitSizeH(draftField.value);
+                            setDraftField(null);
+                          }
+                          e.currentTarget.blur();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          skipNextBlurCommitRef.current = true;
+                          setDraftField(null);
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      title="Height — supports multi-unit input (e.g. 1&quot;, 25.4mm, 2.54cm)"
                       className={`w-full h-6 px-1.5 pr-8 border rounded-xs font-mono text-xs ${
                         isDark
                           ? 'bg-[#3e4147] border-[#686c75] text-white'

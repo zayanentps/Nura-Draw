@@ -2,6 +2,7 @@ import * as fabric from 'fabric';
 import jsPDF, { GState } from 'jspdf';
 import { PageConfig, ParametricState } from '../types';
 import { disableObjectCaching } from './canvasHelpers';
+import { parseCdrFile } from './cdrEngine';
 
 export interface NuraExportFormat {
   id: string;
@@ -13,12 +14,12 @@ export interface NuraExportFormat {
   kind: 'pdf' | 'vector' | 'raster' | 'cad' | 'json' | 'document';
 }
 
-// NuraDraw "Save as type" list including .ndr native vector project format
+// NuraDraw "Save as type" list including .ndr native vector project format (CorelDRAW-compatible SVG 1.1)
 export const NURADRAW_EXPORT_FORMATS: NuraExportFormat[] = [
   // Pinned top common formats
-  { id: 'ndr', short: 'NDR', ext: 'ndr', label: 'NDR - NuraDraw Native (.ndr)', mime: 'image/svg+xml', pinned: true, kind: 'vector' },
+  { id: 'ndr', short: 'NDR', ext: 'ndr', label: 'NDR - NuraDraw Native (.ndr, CorelDRAW SVG)', mime: 'image/svg+xml', pinned: true, kind: 'vector' },
   { id: 'pdf', short: 'PDF', ext: 'pdf', label: 'PDF - Adobe Portable Document Format', mime: 'application/pdf', pinned: true, kind: 'pdf' },
-  { id: 'svg', short: 'SVG', ext: 'svg', label: 'SVG - Scalable Vector Graphics', mime: 'image/svg+xml', pinned: true, kind: 'vector' },
+  { id: 'svg', short: 'SVG', ext: 'svg', label: 'SVG - Scalable Vector Graphics (CorelDRAW Ready)', mime: 'image/svg+xml', pinned: true, kind: 'vector' },
   { id: 'jpg', short: 'JPG', ext: 'jpg', label: 'JPG - JPEG Bitmaps', mime: 'image/jpeg', pinned: true, kind: 'raster' },
   { id: 'png', short: 'PNG', ext: 'png', label: 'PNG - Portable Network Graphics', mime: 'image/png', pinned: true, kind: 'raster' },
   { id: 'ai', short: 'AI', ext: 'ai', label: 'AI - Adobe Illustrator', mime: 'application/postscript', pinned: true, kind: 'vector' },
@@ -1408,7 +1409,7 @@ export async function exportWithSettings(
     });
     blob = new Blob([ndrContent], { type: 'image/svg+xml;charset=utf-8' });
   } else if (format.ext === 'svg') {
-    const svgString = withIdentityViewport(canvas, () =>
+    const rawSvg = withIdentityViewport(canvas, () =>
       canvas.toSVG({
         viewBox: {
           x: bounds.left,
@@ -1420,6 +1421,7 @@ export async function exportWithSettings(
         height: `${bounds.height * PX_TO_PT}pt`,
       })
     );
+    const svgString = sanitizeSvgForCorelDraw(rawSvg, bounds.width, bounds.height);
     blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
   } else if (format.ext === 'dxf' || format.ext === 'dwg') {
     blob = new Blob([buildDxfString(canvas, pageConfig, settings)], { type: format.mime });
@@ -1486,7 +1488,7 @@ export async function exportWithSettings(
 
 // Legacy quick-export helpers kept compatible for one-click shortcuts
 export function exportAsSVG(canvas: fabric.Canvas, pageConfig: PageConfig, filename = 'design.svg') {
-  const svgString = withIdentityViewport(canvas, () =>
+  const rawSvg = withIdentityViewport(canvas, () =>
     canvas.toSVG({
       viewBox: {
         x: 0,
@@ -1498,6 +1500,7 @@ export function exportAsSVG(canvas: fabric.Canvas, pageConfig: PageConfig, filen
       height: `${pageConfig.height * PX_TO_PT}pt`,
     })
   );
+  const svgString = sanitizeSvgForCorelDraw(rawSvg, pageConfig.width, pageConfig.height);
   triggerDownloadBlob(new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' }), filename);
 }
 
@@ -1561,6 +1564,82 @@ export interface NdrProjectExtraData {
   parametricState?: ParametricState;
 }
 
+function rgbTupleToHex(r: number, g: number, b: number): string {
+  const rc = Math.max(0, Math.min(255, Math.round(r)));
+  const gc = Math.max(0, Math.min(255, Math.round(g)));
+  const bc = Math.max(0, Math.min(255, Math.round(b)));
+  return `#${rc.toString(16).padStart(2, '0')}${gc.toString(16).padStart(2, '0')}${bc.toString(16).padStart(2, '0')}`;
+}
+
+/**
+ * Sanitizes Fabric.js SVG output for maximum CorelDRAW compatibility:
+ * - Removes external DTD <!DOCTYPE> so offline CorelDRAW XML parsers do not fail
+ * - Sets physical millimeter width/height for 1:1 CorelDRAW import scale
+ * - Converts rgba()/rgb() CSS attributes/styles to #rrggbb + explicit *-opacity
+ * - Removes nested single quotes from font-family attributes
+ */
+export function sanitizeSvgForCorelDraw(svgBody: string, widthPx: number, heightPx: number): string {
+  const wMm = Math.max(1, (widthPx / 96) * 25.4);
+  const hMm = Math.max(1, (heightPx / 96) * 25.4);
+
+  let out = svgBody
+    .replace(/<!DOCTYPE\s+svg[^>]*>/gi, '')
+    .replace(/\r?\n\s*\r?\n/g, '\n')
+    .trim();
+
+  // Ensure exact physical mm dimensions & SVG 1.1 attributes on root <svg>
+  out = out.replace(/<svg\b([^>]*)>/i, (_full, attrs: string) => {
+    let cleanAttrs = attrs
+      .replace(/\bwidth\s*=\s*["'][^"']*["']/gi, '')
+      .replace(/\bheight\s*=\s*["'][^"']*["']/gi, '')
+      .replace(/\bversion\s*=\s*["'][^"']*["']/gi, '')
+      .trim();
+    if (!/xmlns\s*=/i.test(cleanAttrs)) {
+      cleanAttrs = `xmlns="http://www.w3.org/2000/svg" ${cleanAttrs}`;
+    }
+    if (!/xmlns:xlink\s*=/i.test(cleanAttrs)) {
+      cleanAttrs = `xmlns:xlink="http://www.w3.org/1999/xlink" ${cleanAttrs}`;
+    }
+    return `<svg ${cleanAttrs} version="1.1" width="${wMm.toFixed(3)}mm" height="${hMm.toFixed(3)}mm">`;
+  });
+
+  // Convert fill="rgba(r,g,b,a)" / stroke="rgba(r,g,b,a)" / stop-color="rgba(...)"
+  out = out.replace(
+    /\b(fill|stroke|stop-color)\s*=\s*["']rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)["']/gi,
+    (_m, prop: string, rStr: string, gStr: string, bStr: string, aStr?: string) => {
+      const hex = rgbTupleToHex(Number(rStr), Number(gStr), Number(bStr));
+      if (aStr !== undefined) {
+        const alpha = Math.max(0, Math.min(1, Number(aStr)));
+        if (alpha < 0.999) {
+          const opProp =
+            prop.toLowerCase() === 'fill'
+              ? 'fill-opacity'
+              : prop.toLowerCase() === 'stroke'
+              ? 'stroke-opacity'
+              : 'stop-opacity';
+          return `${prop}="${hex}" ${opProp}="${alpha.toFixed(3)}"`;
+        }
+      }
+      return `${prop}="${hex}"`;
+    }
+  );
+
+  // Convert rgb(...) / rgba(...) inside inline style="..."
+  out = out.replace(
+    /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/gi,
+    (_m, rStr: string, gStr: string, bStr: string) => rgbTupleToHex(Number(rStr), Number(gStr), Number(bStr))
+  );
+
+  // Clean nested quotes in font-family="'Arial'" -> font-family="Arial"
+  out = out.replace(/font-family\s*=\s*"'([^']+)'"/gi, 'font-family="$1"');
+
+  if (!/^<\?xml\b/i.test(out)) {
+    out = `<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n${out}`;
+  }
+
+  return out;
+}
+
 export function buildNdrString(
   canvas: fabric.Canvas,
   pageConfig: PageConfig,
@@ -1569,7 +1648,7 @@ export function buildNdrString(
   const wPt = pageConfig.width * PX_TO_PT;
   const hPt = pageConfig.height * PX_TO_PT;
 
-  const svgBody = withIdentityViewport(canvas, () =>
+  const rawSvg = withIdentityViewport(canvas, () =>
     canvas.toSVG({
       viewBox: {
         x: 0,
@@ -1581,6 +1660,7 @@ export function buildNdrString(
       height: `${hPt}pt`,
     })
   );
+  const svgBody = sanitizeSvgForCorelDraw(rawSvg, pageConfig.width, pageConfig.height);
 
   const canvasData = extra?.serializeProps
     ? canvas.toObject(extra.serializeProps as any)
@@ -1604,12 +1684,7 @@ export function buildNdrString(
   };
 
   const encoded = utf8ToBase64(JSON.stringify(projectPayload));
-  const metadataTag = `\n  <metadata id="tracedraw-ndr-project" data-format="ndr" data-version="2.0">${encoded}</metadata>\n`;
-
-  const closeIdx = svgBody.lastIndexOf('</svg>');
-  if (closeIdx >= 0) {
-    return svgBody.slice(0, closeIdx) + metadataTag + svgBody.slice(closeIdx);
-  }
+  // XML comment keeps CorelDRAW SVG import 100% clean while preserving full lossless NuraDraw round-trip state
   return `${svgBody}\n<!-- TRACEDRAW_NDR:${encoded} -->`;
 }
 
@@ -1644,6 +1719,52 @@ export async function importFromJSON(
   onPageConfigLoaded?: (config: PageConfig, fullMeta?: FullNdrLoadMeta) => void
 ): Promise<boolean> {
   try {
+    const lowerName = file.name.toLowerCase();
+    const headerBuf = await file.slice(0, 8).arrayBuffer();
+    const hdr = new Uint8Array(headerBuf);
+    const isZipMagic = hdr.length >= 4 && hdr[0] === 0x50 && hdr[1] === 0x4b;
+    const isRiffMagic =
+      hdr.length >= 4 &&
+      hdr[0] === 0x52 &&
+      hdr[1] === 0x49 &&
+      hdr[2] === 0x46 &&
+      (hdr[3] === 0x46 || hdr[3] === 0x58);
+
+    if (lowerName.endsWith('.cdr') || lowerName.endsWith('.cmx') || isZipMagic || isRiffMagic) {
+      const fallbackCfg: PageConfig = {
+        name: 'Page 1',
+        width: canvas.getWidth() || 794,
+        height: canvas.getHeight() || 1123,
+        preset: 'A4',
+        orientation: 'portrait',
+        units: 'mm',
+        backgroundColor: '#ffffff',
+        bleed: 0,
+        showBleed: false,
+        showPageBorder: true,
+        dpi: 96,
+      };
+      const cdrRes = await parseCdrFile(file, fallbackCfg);
+      if (cdrRes && cdrRes.objects.length > 0) {
+        if (cdrRes.pageWidthPx && cdrRes.pageHeightPx && onPageConfigLoaded) {
+          onPageConfigLoaded({
+            ...fallbackCfg,
+            width: cdrRes.pageWidthPx,
+            height: cdrRes.pageHeightPx,
+            preset: 'Custom',
+            orientation: cdrRes.pageWidthPx > cdrRes.pageHeightPx ? 'landscape' : 'portrait',
+          });
+        }
+        canvas.clear();
+        cdrRes.objects.forEach((o) => {
+          disableObjectCaching(o);
+          canvas.add(o);
+        });
+        canvas.renderAll();
+        return true;
+      }
+    }
+
     const text = await file.text();
     const trimmed = text.trim();
 
@@ -1818,6 +1939,43 @@ export async function extractImportObjectFromFile(
   pageHeight = 792
 ): Promise<fabric.FabricObject | null> {
   try {
+    const lowerName = file.name.toLowerCase();
+    const headerBuf = await file.slice(0, 8).arrayBuffer();
+    const hdr = new Uint8Array(headerBuf);
+    const isZipMagic = hdr.length >= 4 && hdr[0] === 0x50 && hdr[1] === 0x4b;
+    const isRiffMagic =
+      hdr.length >= 4 &&
+      hdr[0] === 0x52 &&
+      hdr[1] === 0x49 &&
+      hdr[2] === 0x46 &&
+      (hdr[3] === 0x46 || hdr[3] === 0x58);
+
+    if (lowerName.endsWith('.cdr') || lowerName.endsWith('.cmx') || isZipMagic || isRiffMagic) {
+      const cdrRes = await parseCdrFile(file, {
+        name: 'Page 1',
+        width: 794,
+        height: pageHeight || 1123,
+        preset: 'A4',
+        orientation: 'portrait',
+        units: 'mm',
+        backgroundColor: '#ffffff',
+        bleed: 0,
+        showBleed: false,
+        showPageBorder: true,
+        dpi: 96,
+      });
+      if (cdrRes && cdrRes.objects.length > 0) {
+        if (cdrRes.objects.length === 1) {
+          disableObjectCaching(cdrRes.objects[0]);
+          return cdrRes.objects[0];
+        }
+        cdrRes.objects.forEach((o) => disableObjectCaching(o));
+        const grp = new fabric.Group(cdrRes.objects, { originX: 'left', originY: 'top' });
+        disableObjectCaching(grp);
+        return grp;
+      }
+    }
+
     const text = await file.text();
     const trimmed = text.trim();
 

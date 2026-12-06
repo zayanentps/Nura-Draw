@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   FileText,
   Sliders,
@@ -22,7 +22,8 @@ import {
   pxToUnit,
   unitToPx,
   formatWithUnit,
-  UNITS_DATA
+  UNITS_DATA,
+  parseMeasurementToPx
 } from '../utils/units';
 
 interface PageSetupModalProps {
@@ -63,6 +64,40 @@ export const PageSetupModal: React.FC<PageSetupModalProps> = ({
   const [applyToAll, setApplyToAll] = useState<boolean>(false);
   const [facingPages, setFacingPages] = useState<boolean>(pageConfig.facingPages || false);
 
+  const [wDraft, setWDraft] = useState<string | null>(null);
+  const [hDraft, setHDraft] = useState<string | null>(null);
+  const [bDraft, setBDraft] = useState<string | null>(null);
+  const skipNextBlurCommitRef = useRef(false);
+
+  const commitWidthDraft = (raw: string): number => {
+    const px = parseMeasurementToPx(raw, units);
+    if (px !== null && px > 0) {
+      setWidthPx(px);
+      setPreset('Custom');
+      return px;
+    }
+    return widthPx;
+  };
+
+  const commitHeightDraft = (raw: string): number => {
+    const px = parseMeasurementToPx(raw, units);
+    if (px !== null && px > 0) {
+      setHeightPx(px);
+      setPreset('Custom');
+      return px;
+    }
+    return heightPx;
+  };
+
+  const commitBleedDraft = (raw: string): number => {
+    const px = parseMeasurementToPx(raw, units);
+    if (px !== null && px >= 0) {
+      setBleedPx(px);
+      return px;
+    }
+    return bleedPx;
+  };
+
   // Sync state whenever modal opens or pageConfig changes
   useEffect(() => {
     if (isOpen) {
@@ -78,6 +113,9 @@ export const PageSetupModal: React.FC<PageSetupModalProps> = ({
       setShowPageBorder(pageConfig.showPageBorder ?? true);
       setDpi(pageConfig.dpi || 96);
       setFacingPages(pageConfig.facingPages || false);
+      setWDraft(null);
+      setHDraft(null);
+      setBDraft(null);
     }
   }, [isOpen, pageConfig, initialTab]);
 
@@ -88,6 +126,8 @@ export const PageSetupModal: React.FC<PageSetupModalProps> = ({
     const found = PAGE_PRESETS.find((p) => p.id === presetId);
     if (!found) return;
 
+    setWDraft(null);
+    setHDraft(null);
     setPreset(presetId);
 
     let w = found.widthPx;
@@ -110,6 +150,8 @@ export const PageSetupModal: React.FC<PageSetupModalProps> = ({
   // Orientation toggle
   const handleSetOrientation = (newOrientation: 'portrait' | 'landscape') => {
     if (orientation === newOrientation) return;
+    setWDraft(null);
+    setHDraft(null);
     setOrientation(newOrientation);
 
     // Swap width and height
@@ -126,20 +168,29 @@ export const PageSetupModal: React.FC<PageSetupModalProps> = ({
 
   // Unit conversion
   const handleSelectUnit = (newUnit: UnitType) => {
+    setWDraft(null);
+    setHDraft(null);
+    setBDraft(null);
     setUnits(newUnit);
   };
 
   // Save changes
   const handleApply = () => {
+    const finalW = wDraft !== null ? commitWidthDraft(wDraft) : widthPx;
+    const finalH = hDraft !== null ? commitHeightDraft(hDraft) : heightPx;
+    const finalBleed = bDraft !== null ? commitBleedDraft(bDraft) : bleedPx;
+    setWDraft(null);
+    setHDraft(null);
+    setBDraft(null);
     onUpdatePageConfig(
       {
         preset,
         units,
         orientation,
-        width: Math.round(widthPx),
-        height: Math.round(heightPx),
+        width: Math.round(finalW),
+        height: Math.round(finalH),
         backgroundColor,
-        bleed: bleedPx,
+        bleed: finalBleed,
         showBleed,
         showPageBorder,
         dpi,
@@ -323,16 +374,40 @@ export const PageSetupModal: React.FC<PageSetupModalProps> = ({
                     </label>
                     <div className="flex items-center">
                       <input
-                        type="number"
-                        step={UNITS_DATA[units]?.step || 1}
-                        value={pxToUnit(widthPx, units)}
-                        onChange={(e) => {
-                          const val = parseFloat(e.target.value);
-                          if (!isNaN(val) && val > 0) {
-                            setWidthPx(unitToPx(val, units));
-                            setPreset('Custom');
+                        type="text"
+                        value={wDraft !== null ? wDraft : String(pxToUnit(widthPx, units))}
+                        onFocus={(e) => {
+                          setWDraft(String(pxToUnit(widthPx, units)));
+                          e.currentTarget.select();
+                        }}
+                        onChange={(e) => setWDraft(e.target.value)}
+                        onBlur={() => {
+                          if (skipNextBlurCommitRef.current) {
+                            skipNextBlurCommitRef.current = false;
+                            setWDraft(null);
+                            return;
+                          }
+                          if (wDraft !== null) {
+                            commitWidthDraft(wDraft);
+                            setWDraft(null);
                           }
                         }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            if (wDraft !== null) {
+                              commitWidthDraft(wDraft);
+                              setWDraft(null);
+                            }
+                            e.currentTarget.blur();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            skipNextBlurCommitRef.current = true;
+                            setWDraft(null);
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        title="Page Width — supports multi-unit input (e.g. 8.5&quot;, 210mm, 21cm)"
                         className={`w-full px-2.5 py-1.5 rounded-l border text-xs font-mono outline-none ${
                           isDark
                             ? 'bg-zinc-800 border-zinc-700 text-white focus:border-[#0078d7]'
@@ -355,16 +430,40 @@ export const PageSetupModal: React.FC<PageSetupModalProps> = ({
                     </label>
                     <div className="flex items-center">
                       <input
-                        type="number"
-                        step={UNITS_DATA[units]?.step || 1}
-                        value={pxToUnit(heightPx, units)}
-                        onChange={(e) => {
-                          const val = parseFloat(e.target.value);
-                          if (!isNaN(val) && val > 0) {
-                            setHeightPx(unitToPx(val, units));
-                            setPreset('Custom');
+                        type="text"
+                        value={hDraft !== null ? hDraft : String(pxToUnit(heightPx, units))}
+                        onFocus={(e) => {
+                          setHDraft(String(pxToUnit(heightPx, units)));
+                          e.currentTarget.select();
+                        }}
+                        onChange={(e) => setHDraft(e.target.value)}
+                        onBlur={() => {
+                          if (skipNextBlurCommitRef.current) {
+                            skipNextBlurCommitRef.current = false;
+                            setHDraft(null);
+                            return;
+                          }
+                          if (hDraft !== null) {
+                            commitHeightDraft(hDraft);
+                            setHDraft(null);
                           }
                         }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            if (hDraft !== null) {
+                              commitHeightDraft(hDraft);
+                              setHDraft(null);
+                            }
+                            e.currentTarget.blur();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            skipNextBlurCommitRef.current = true;
+                            setHDraft(null);
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        title="Page Height — supports multi-unit input (e.g. 11&quot;, 297mm, 29.7cm)"
                         className={`w-full px-2.5 py-1.5 rounded-l border text-xs font-mono outline-none ${
                           isDark
                             ? 'bg-zinc-800 border-zinc-700 text-white focus:border-[#0078d7]'
@@ -529,15 +628,40 @@ export const PageSetupModal: React.FC<PageSetupModalProps> = ({
                     </label>
                     <div className="flex items-center">
                       <input
-                        type="number"
-                        step={units === 'in' ? 0.0625 : 1}
-                        value={pxToUnit(bleedPx, units, 3)}
-                        onChange={(e) => {
-                          const val = parseFloat(e.target.value);
-                          if (!isNaN(val) && val >= 0) {
-                            setBleedPx(unitToPx(val, units));
+                        type="text"
+                        value={bDraft !== null ? bDraft : String(pxToUnit(bleedPx, units, 3))}
+                        onFocus={(e) => {
+                          setBDraft(String(pxToUnit(bleedPx, units, 3)));
+                          e.currentTarget.select();
+                        }}
+                        onChange={(e) => setBDraft(e.target.value)}
+                        onBlur={() => {
+                          if (skipNextBlurCommitRef.current) {
+                            skipNextBlurCommitRef.current = false;
+                            setBDraft(null);
+                            return;
+                          }
+                          if (bDraft !== null) {
+                            commitBleedDraft(bDraft);
+                            setBDraft(null);
                           }
                         }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            if (bDraft !== null) {
+                              commitBleedDraft(bDraft);
+                              setBDraft(null);
+                            }
+                            e.currentTarget.blur();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            skipNextBlurCommitRef.current = true;
+                            setBDraft(null);
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        title="Bleed Distance — supports multi-unit input (e.g. 0.125&quot;, 3mm)"
                         className={`w-full px-2.5 py-1.5 rounded-l border text-xs font-mono outline-none ${
                           isDark
                             ? 'bg-[#3e4147] border-[#686c75] text-white'
