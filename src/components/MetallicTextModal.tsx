@@ -6,8 +6,11 @@ import {
   DEFAULT_METALLIC_CONFIG,
   METALLIC_PRESETS,
   METALLIC_PRESET_ORDER,
+  TEXT_EFFECT_PRESET_ORDER,
   applyMetallicEffectToSelection,
   getMetallicPreviewCss,
+  getMetallicTextPreviewStyle,
+  getPresetDefaultConfig,
   readMetallicConfigFromObject,
   removeMetallicEffectFromSelection,
 } from '../utils/metallicEffect';
@@ -62,7 +65,6 @@ export const MetallicTextModal: React.FC<MetallicTextModalProps> = ({
       setSelectionLabel(`${active.length} objects selected`);
     }
 
-    // Only sync slider values if target already carries metallic settings
     const anyWithMetallic = active.find((o) => Boolean((o as any).metallicEffectConfig));
     if (anyWithMetallic) {
       setConfig(readMetallicConfigFromObject(anyWithMetallic));
@@ -86,8 +88,13 @@ export const MetallicTextModal: React.FC<MetallicTextModalProps> = ({
 
     const active = canvas.getActiveObjects();
     if (initialPreset) {
-      const base = readMetallicConfigFromObject(active[0]);
-      const nextCfg = { ...base, preset: initialPreset };
+      const existingCfg = (active[0] as any)?.metallicEffectConfig as
+        | MetallicEffectConfig
+        | undefined;
+      const nextCfg =
+        existingCfg && existingCfg.preset === initialPreset
+          ? { ...getPresetDefaultConfig(initialPreset), ...existingCfg }
+          : getPresetDefaultConfig(initialPreset);
       setConfig(nextCfg);
       if (livePreviewRef.current && active.length > 0) {
         applyMetallicEffectToSelection(canvas, nextCfg);
@@ -148,45 +155,50 @@ export const MetallicTextModal: React.FC<MetallicTextModalProps> = ({
   }, []);
 
   const previewCss = useMemo(() => getMetallicPreviewCss(config), [config]);
+  const previewTextStyle = useMemo(() => getMetallicTextPreviewStyle(config), [config]);
 
   if (!isOpen) return null;
 
-  const activePreset = METALLIC_PRESETS[config.preset];
+  const activePreset = METALLIC_PRESETS[config.preset] || METALLIC_PRESETS.gold;
 
   const handleApply = () => {
     if (!canvas) return;
     const count = canvas.getActiveObjects().length;
     if (count === 0) {
-      onToast?.('Select any Text or Object first to apply Metallic Effect');
+      onToast?.('Select any Text or Object first to apply Effect');
       return;
     }
     applyMetallicEffectToSelection(canvas, config);
-    onCommitted?.(`Metallic ${activePreset.label}`);
-    onToast?.(`Applied ${activePreset.label} metallic effect to ${count} object(s)`);
+    onCommitted?.(`${activePreset.label} Effect`);
+    onToast?.(`Applied ${activePreset.label} effect to ${count} object(s)`);
   };
 
   const handleRemove = () => {
     if (!canvas) return;
     const count = removeMetallicEffectFromSelection(canvas);
     if (count === 0) {
-      onToast?.('Select an object to remove Metallic Effect');
+      onToast?.('Select an object to remove Effect');
       return;
     }
-    onCommitted?.('Remove Metallic Effect');
-    onToast?.('Removed metallic effect');
+    onCommitted?.('Remove Metallic & Text Effect');
+    onToast?.('Removed effect');
   };
 
   const handleReset = () => {
-    updateConfigAndPreview((prev) => ({
-      ...DEFAULT_METALLIC_CONFIG,
-      preset: prev.preset,
-    }));
+    updateConfigAndPreview((prev) => getPresetDefaultConfig(prev.preset));
   };
 
+  const shadowLabel =
+    activePreset.shadowMode === 'glow'
+      ? 'Neon Glow Size'
+      : activePreset.shadowMode === 'extrude'
+      ? '3D Depth Shadow'
+      : 'Drop Shadow';
+
   return (
-    <div className="fixed inset-0 z-[120] pointer-events-none flex items-start justify-end p-5 pt-28">
+    <div className="fixed inset-0 z-[120] pointer-events-none flex items-start justify-end p-5 pt-24">
       <div
-        className={`pointer-events-auto w-[410px] max-w-[95vw] rounded shadow-2xl border select-none text-[12px] ${
+        className={`pointer-events-auto w-[430px] max-w-[95vw] rounded shadow-2xl border select-none text-[12px] ${
           isDark
             ? 'bg-[#2b2d31] border-[#4b4f58] text-zinc-100'
             : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
@@ -213,7 +225,7 @@ export const MetallicTextModal: React.FC<MetallicTextModalProps> = ({
         >
           <div className="flex items-center gap-2 font-semibold tracking-tight">
             <Sparkles className="w-4 h-4 text-amber-500" />
-            <span>Metallic Properties</span>
+            <span>Metallic Text &amp; Effects</span>
           </div>
           <button
             onClick={onClose}
@@ -225,7 +237,7 @@ export const MetallicTextModal: React.FC<MetallicTextModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-3.5 space-y-3.5 max-h-[76vh] overflow-y-auto">
+        <div className="p-3.5 space-y-3 max-h-[78vh] overflow-y-auto">
           {/* Selection Status + Live Preview Toggle */}
           <div className="flex items-center justify-between text-[11px]">
             <span
@@ -255,70 +267,130 @@ export const MetallicTextModal: React.FC<MetallicTextModalProps> = ({
           {/* Interactive Preview Banner */}
           <div
             className={`rounded border p-3 flex items-center justify-between gap-3 ${
-              isDark ? 'bg-[#18191c] border-[#3d4048]' : 'bg-[#1e293b] border-[#cbd5e1]'
+              activePreset.id === 'outline' || activePreset.id === 'shadow'
+                ? 'bg-[#e2e8f0] border-[#cbd5e1]'
+                : isDark
+                ? 'bg-[#18191c] border-[#3d4048]'
+                : 'bg-[#1e293b] border-[#cbd5e1]'
             }`}
           >
             <div className="min-w-0 flex-1">
               <div
-                className="text-[24px] font-black tracking-wide leading-none truncate"
-                style={{
-                  backgroundImage: previewCss,
-                  WebkitBackgroundClip: 'text',
-                  backgroundClip: 'text',
-                  color: 'transparent',
-                  filter:
-                    config.shadowDepth > 0
-                      ? `drop-shadow(1px 2px ${Math.round(2 + (config.shadowDepth / 100) * 6)}px rgba(0,0,0,0.75))`
-                      : undefined,
-                }}
+                className="text-[24px] font-black tracking-wide leading-tight truncate"
+                style={previewTextStyle}
               >
-                {activePreset.label.toUpperCase()}
+                {activePreset.label}
               </div>
-              <div className="text-[10px] text-zinc-400 mt-1">
+              <div
+                className={`text-[10px] mt-1 ${
+                  activePreset.id === 'outline' || activePreset.id === 'shadow'
+                    ? 'text-slate-600'
+                    : 'text-zinc-400'
+                }`}
+              >
                 {activePreset.subtitle}
               </div>
             </div>
             <div
-              className="w-11 h-11 rounded-full shrink-0 border border-white/40 shadow-inner"
+              className="w-11 h-11 rounded-full shrink-0 border border-white/50 shadow-inner"
               style={{
                 background: previewCss,
+                boxShadow:
+                  activePreset.shadowMode === 'glow'
+                    ? '0 0 12px rgba(168,85,247,0.9)'
+                    : undefined,
               }}
               title="Surface sheen sample"
             />
           </div>
 
-          {/* 5 Metal Presets Grid */}
+          {/* 8 Text Effects Grid */}
           <div>
             <div className="text-[11px] font-semibold uppercase tracking-wider opacity-70 mb-1.5">
-              Metal Finish Preset
+              Text &amp; Object Effects
             </div>
-            <div className="grid grid-cols-5 gap-1.5">
-              {METALLIC_PRESET_ORDER.map((id, index) => {
+            <div className="grid grid-cols-4 gap-1.5">
+              {TEXT_EFFECT_PRESET_ORDER.map((id) => {
                 const p = METALLIC_PRESETS[id];
-                const swatchCss = getMetallicPreviewCss({ ...config, preset: id });
+                const presetCfg = getPresetDefaultConfig(id);
+                const swatchCss = getMetallicPreviewCss(presetCfg);
                 const isSelected = config.preset === id;
                 return (
                   <button
                     key={id}
                     type="button"
-                    onClick={() =>
-                      updateConfigAndPreview((prev) => ({ ...prev, preset: id }))
-                    }
+                    onClick={() => updateConfigAndPreview(() => getPresetDefaultConfig(id))}
                     className={`flex flex-col items-center gap-1 p-1.5 rounded border text-[11px] transition-all ${
                       isSelected
-                        ? 'border-[#0078d7] ring-1 ring-[#0078d7] bg-[#0078d7]/10 font-semibold'
+                        ? 'border-[#0078d7] ring-1 ring-[#0078d7] bg-[#0078d7]/12 font-semibold'
                         : isDark
                         ? 'border-[#454952] hover:bg-white/5'
                         : 'border-[#c6cad1] hover:bg-black/5'
                     }`}
                   >
                     <span
-                      className="w-full h-5 rounded-xs border border-black/25 shadow-inner"
+                      className="w-full h-5 rounded-xs flex items-center justify-center text-[10px] font-black tracking-tight"
+                      style={{
+                        background: swatchCss,
+                        border:
+                          id === 'outline'
+                            ? '2px solid #09090b'
+                            : '1px solid rgba(0,0,0,0.28)',
+                        boxShadow:
+                          id === 'neon'
+                            ? '0 0 8px rgba(168, 85, 247, 0.85)'
+                            : id === 'shadow'
+                            ? '0 2px 4px rgba(0,0,0,0.55)'
+                            : id === 'emboss'
+                            ? '0 2px 0 #451a03'
+                            : id === '3d'
+                            ? '1px 2px 0 #450a0a'
+                            : undefined,
+                        color:
+                          id === 'outline'
+                            ? '#09090b'
+                            : id === 'shadow' || id === 'neon' || id === 'gradient' || id === '3d'
+                            ? '#ffffff'
+                            : '#0f172a',
+                      }}
+                    >
+                      Aa
+                    </span>
+                    <span className="truncate w-full text-center">{p.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 5 Classic Metal Presets Grid */}
+          <div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider opacity-70 mb-1.5">
+              Metal Finish Presets
+            </div>
+            <div className="grid grid-cols-5 gap-1.5">
+              {METALLIC_PRESET_ORDER.map((id) => {
+                const p = METALLIC_PRESETS[id];
+                const swatchCss = getMetallicPreviewCss(getPresetDefaultConfig(id));
+                const isSelected = config.preset === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => updateConfigAndPreview(() => getPresetDefaultConfig(id))}
+                    className={`flex flex-col items-center gap-1 p-1.5 rounded border text-[11px] transition-all ${
+                      isSelected
+                        ? 'border-[#0078d7] ring-1 ring-[#0078d7] bg-[#0078d7]/12 font-semibold'
+                        : isDark
+                        ? 'border-[#454952] hover:bg-white/5'
+                        : 'border-[#c6cad1] hover:bg-black/5'
+                    }`}
+                  >
+                    <span
+                      className="w-full h-4 rounded-xs border border-black/25 shadow-inner"
                       style={{ background: swatchCss }}
                     />
-                    <span className="truncate w-full text-center">
-                      {index + 1}. {p.label}
-                    </span>
+                    <span className="truncate w-full text-center">{p.label}</span>
                   </button>
                 );
               })}
@@ -462,7 +534,7 @@ export const MetallicTextModal: React.FC<MetallicTextModalProps> = ({
               </div>
             </div>
 
-            {/* Bevel Rim Stroke & Width */}
+            {/* Bevel / Outline Stroke Width */}
             <div className="grid grid-cols-[118px_1fr_46px] items-center gap-2 pt-0.5">
               <label className="flex items-center gap-1.5 text-[11px] font-medium cursor-pointer">
                 <input
@@ -476,12 +548,12 @@ export const MetallicTextModal: React.FC<MetallicTextModalProps> = ({
                   }
                   className="accent-[#0078d7]"
                 />
-                <span>Rim Bevel</span>
+                <span>Rim / Outline</span>
               </label>
               <input
                 type="range"
                 min={0.5}
-                max={6}
+                max={14}
                 step={0.25}
                 disabled={!config.bevelStroke}
                 value={config.bevelWidth}
@@ -498,9 +570,9 @@ export const MetallicTextModal: React.FC<MetallicTextModalProps> = ({
               </span>
             </div>
 
-            {/* Shadow / 3D Depth */}
+            {/* Shadow / Glow / 3D Depth */}
             <div className="grid grid-cols-[118px_1fr_46px] items-center gap-2">
-              <span className="text-[11px] font-medium">3D Depth Shadow</span>
+              <span className="text-[11px] font-medium">{shadowLabel}</span>
               <input
                 type="range"
                 min={0}
@@ -536,7 +608,7 @@ export const MetallicTextModal: React.FC<MetallicTextModalProps> = ({
                   ? 'border-[#525660] hover:bg-red-500/20 text-red-300'
                   : 'border-[#c4c8cf] hover:bg-red-50 text-red-700'
               }`}
-              title="Remove metallic effect from selected object(s)"
+              title="Remove effect from selected object(s)"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Remove</span>
@@ -561,7 +633,7 @@ export const MetallicTextModal: React.FC<MetallicTextModalProps> = ({
               type="button"
               onClick={handleApply}
               className="px-3 py-1 rounded-xs bg-[#0078d7] hover:bg-[#006abc] text-white text-[11px] font-semibold flex items-center gap-1 shadow-xs"
-              title="Save / Apply metallic state to history (keeps window open)"
+              title="Save / Apply effect state to history (keeps window open)"
             >
               <Check className="w-3.5 h-3.5" />
               <span>Apply</span>

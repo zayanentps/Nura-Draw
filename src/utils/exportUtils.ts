@@ -3,6 +3,7 @@ import jsPDF, { GState } from 'jspdf';
 import { PageConfig, ParametricState } from '../types';
 import { disableObjectCaching } from './canvasHelpers';
 import { parseCdrFile } from './cdrEngine';
+import { tryNativeDesktopSave } from './desktopBridge';
 
 export interface NuraExportFormat {
   id: string;
@@ -200,6 +201,9 @@ export async function saveBlobToChosenLocation(
   fileHandle?: any | null,
   dirHandle?: any | null
 ): Promise<'file_handle' | 'dir_handle' | 'download'> {
+  if (await tryNativeDesktopSave(blob, filename)) {
+    return 'file_handle';
+  }
   if (fileHandle && typeof fileHandle.createWritable === 'function') {
     const writable = await fileHandle.createWritable();
     await writable.write(blob);
@@ -1409,32 +1413,14 @@ export async function exportWithSettings(
     });
     blob = new Blob([ndrContent], { type: 'image/svg+xml;charset=utf-8' });
   } else if (format.ext === 'svg') {
-    const rawSvg = withIdentityViewport(canvas, () =>
-      canvas.toSVG({
-        viewBox: {
-          x: bounds.left,
-          y: bounds.top,
-          width: bounds.width,
-          height: bounds.height,
-        },
-        width: `${bounds.width * PX_TO_PT}pt`,
-        height: `${bounds.height * PX_TO_PT}pt`,
-      })
-    );
-    const svgString = sanitizeSvgForCorelDraw(rawSvg, bounds.width, bounds.height);
+    const svgString = buildCorelCleanSvgString(canvas, pageConfig, bounds, settings);
     blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
   } else if (format.ext === 'dxf' || format.ext === 'dwg') {
     blob = new Blob([buildDxfString(canvas, pageConfig, settings)], { type: format.mime });
   } else if (format.ext === 'eps' || format.ext === 'ai') {
     const wPt = bounds.width * PX_TO_PT;
     const hPt = bounds.height * PX_TO_PT;
-    const svgString = withIdentityViewport(canvas, () =>
-      canvas.toSVG({
-        viewBox: { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height },
-        width: `${wPt}pt`,
-        height: `${hPt}pt`,
-      })
-    );
+    const svgString = buildCorelCleanSvgString(canvas, pageConfig, bounds, settings);
     const header = `%!PS-Adobe-3.0 EPSF-3.0\n%%Title: ${filename}\n%%Creator: TraceDraw (${settings.author})\n%%BoundingBox: 0 0 ${Math.round(wPt)} ${Math.round(hPt)}\n%%EndComments\n% Embedded Vector SVG Payload\n`;
     blob = new Blob([header + svgString], { type: format.mime });
   } else if (format.ext === 'doc') {
@@ -1461,13 +1447,7 @@ export async function exportWithSettings(
       el.toBlob((b) => resolve(b || new Blob()), 'image/webp', quality)
     );
   } else if (format.kind === 'vector') {
-    const svgString = withIdentityViewport(canvas, () =>
-      canvas.toSVG({
-        viewBox: { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height },
-        width: `${bounds.width * PX_TO_PT}pt`,
-        height: `${bounds.height * PX_TO_PT}pt`,
-      })
-    );
+    const svgString = buildCorelCleanSvgString(canvas, pageConfig, bounds, settings);
     blob = new Blob([svgString], { type: format.mime });
   } else {
     // Raster fallback (png / gif / cal / img / mac / pfb)
@@ -1488,19 +1468,12 @@ export async function exportWithSettings(
 
 // Legacy quick-export helpers kept compatible for one-click shortcuts
 export function exportAsSVG(canvas: fabric.Canvas, pageConfig: PageConfig, filename = 'design.svg') {
-  const rawSvg = withIdentityViewport(canvas, () =>
-    canvas.toSVG({
-      viewBox: {
-        x: 0,
-        y: 0,
-        width: pageConfig.width,
-        height: pageConfig.height,
-      },
-      width: `${pageConfig.width * PX_TO_PT}pt`,
-      height: `${pageConfig.height * PX_TO_PT}pt`,
-    })
-  );
-  const svgString = sanitizeSvgForCorelDraw(rawSvg, pageConfig.width, pageConfig.height);
+  const svgString = buildCorelCleanSvgString(canvas, pageConfig, {
+    left: 0,
+    top: 0,
+    width: pageConfig.width,
+    height: pageConfig.height,
+  });
   triggerDownloadBlob(new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' }), filename);
 }
 
@@ -1571,11 +1544,503 @@ function rgbTupleToHex(r: number, g: number, b: number): string {
   return `#${rc.toString(16).padStart(2, '0')}${gc.toString(16).padStart(2, '0')}${bc.toString(16).padStart(2, '0')}`;
 }
 
+const PX_TO_MM = 25.4 / 96;
+
+function escapeXmlAttr(str: string): string {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function fmtMm(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  const rounded = Math.round(n * 10000) / 10000;
+  return Object.is(rounded, -0) ? '0' : String(rounded);
+}
+
 /**
- * Sanitizes Fabric.js SVG output for maximum CorelDRAW compatibility:
+ * Generates a pure, flat SVG 1.1 document in physical millimeters (`1 user unit = 1 mm`)
+ * with zero Fabric nested <g transform> + <path translate> mismatches, zero CSS `style="..."`
+ * rules, and zero `fill="transparent"` background rects so CorelDRAW opens it cleanly 1:1.
+ */
+export function buildCorelCleanSvgString(
+  canvas: fabric.Canvas,
+  pageConfig: PageConfig,
+  bounds?: { left: number; top: number; width: number; height: number },
+  settings?: Partial<AdvancedExportSettings>
+): string {
+  const b = bounds || {
+    left: 0,
+    top: 0,
+    width: pageConfig.width || 794,
+    height: pageConfig.height || 1123,
+  };
+  const grayscale = settings?.outputColor === 'Grayscale';
+  const wMm = Math.max(1, b.width * PX_TO_MM);
+  const hMm = Math.max(1, b.height * PX_TO_MM);
+
+  const defs: string[] = [];
+  const body: string[] = [];
+  let gradCounter = 0;
+
+  // Include explicit non-white / non-transparent page artboard fill only when intentional
+  const bgRgb = parseCssColorToRgb(pageConfig.backgroundColor, grayscale);
+  if (bgRgb && !(bgRgb.r === 255 && bgRgb.g === 255 && bgRgb.b === 255)) {
+    const bgHex = rgbTupleToHex(bgRgb.r, bgRgb.g, bgRgb.b);
+    body.push(`  <rect x="0" y="0" width="${fmtMm(wMm)}" height="${fmtMm(hMm)}" fill="${bgHex}" stroke="none" />`);
+  }
+
+  const makeTransformMm = (m: fabric.TMat2D) => (lx: number, ly: number): { x: number; y: number } => {
+    const wx = m[0] * lx + m[2] * ly + m[4];
+    const wy = m[1] * lx + m[3] * ly + m[5];
+    return {
+      x: (wx - b.left) * PX_TO_MM,
+      y: (wy - b.top) * PX_TO_MM,
+    };
+  };
+
+  const emitGradientDef = (
+    grad: any,
+    obj: fabric.FabricObject,
+    toMm: (lx: number, ly: number) => { x: number; y: number }
+  ): string | null => {
+    if (!grad || typeof grad !== 'object' || !Array.isArray(grad.colorStops)) return null;
+    const gradId = `nd_grad_${++gradCounter}`;
+    const w = Number(obj.width || 100);
+    const h = Number(obj.height || 100);
+    const isPct = grad.gradientUnits === 'percentage';
+    const ox = Number(grad.offsetX || 0);
+    const oy = Number(grad.offsetY || 0);
+    const c = grad.coords || {};
+
+    const toLocal = (valX: number, valY: number) => ({
+      x: (isPct ? valX * w : valX) - w / 2 + ox,
+      y: (isPct ? valY * h : valY) - h / 2 + oy,
+    });
+
+    const stopsMarkup = grad.colorStops
+      .map((s: any) => {
+        const stopRgb = parseCssColorToRgb(s.color, grayscale);
+        const offsetPct = `${(Math.max(0, Math.min(1, Number(s.offset) || 0)) * 100).toFixed(2)}%`;
+        const hex = stopRgb ? rgbTupleToHex(stopRgb.r, stopRgb.g, stopRgb.b) : '#000000';
+        const op = stopRgb && stopRgb.a < 0.999 ? ` stop-opacity="${stopRgb.a.toFixed(3)}"` : '';
+        return `      <stop offset="${offsetPct}" stop-color="${hex}"${op} />`;
+      })
+      .join('\n');
+
+    if (grad.type === 'radial') {
+      const lc1 = toLocal(Number(c.x1 ?? w / 2), Number(c.y1 ?? h / 2));
+      const lc2 = toLocal(Number(c.x2 ?? w / 2), Number(c.y2 ?? h / 2));
+      const p1 = toMm(lc1.x, lc1.y);
+      const p2 = toMm(lc2.x, lc2.y);
+      const r2Local = isPct ? Number(c.r2 ?? 0.5) * Math.max(w, h) : Number(c.r2 ?? Math.max(w, h) / 2);
+      const pr = toMm(lc2.x + r2Local, lc2.y);
+      const rMm = Math.max(0.1, Math.hypot(pr.x - p2.x, pr.y - p2.y));
+      defs.push(
+        `    <radialGradient id="${gradId}" gradientUnits="userSpaceOnUse" cx="${fmtMm(p2.x)}" cy="${fmtMm(p2.y)}" r="${fmtMm(rMm)}" fx="${fmtMm(p1.x)}" fy="${fmtMm(p1.y)}">\n${stopsMarkup}\n    </radialGradient>`
+      );
+    } else {
+      const l1 = toLocal(Number(c.x1 ?? 0), Number(c.y1 ?? 0));
+      const l2 = toLocal(Number(c.x2 ?? w), Number(c.y2 ?? 0));
+      const p1 = toMm(l1.x, l1.y);
+      const p2 = toMm(l2.x, l2.y);
+      defs.push(
+        `    <linearGradient id="${gradId}" gradientUnits="userSpaceOnUse" x1="${fmtMm(p1.x)}" y1="${fmtMm(p1.y)}" x2="${fmtMm(p2.x)}" y2="${fmtMm(p2.y)}">\n${stopsMarkup}\n    </linearGradient>`
+      );
+    }
+    return `url(#${gradId})`;
+  };
+
+  const buildPaintAttrs = (
+    obj: fabric.FabricObject,
+    worldM: fabric.TMat2D,
+    effectiveOpacity: number,
+    toMm: (lx: number, ly: number) => { x: number; y: number }
+  ): string => {
+    const attrs: string[] = [];
+
+    // Fill
+    const fillVal = (obj as any).fill;
+    if (fillVal && typeof fillVal === 'object' && Array.isArray(fillVal.colorStops)) {
+      const ref = emitGradientDef(fillVal, obj, toMm);
+      attrs.push(`fill="${ref || 'none'}"`);
+    } else {
+      const fillRgb = parseCssColorToRgb(fillVal, grayscale);
+      if (fillRgb) {
+        attrs.push(`fill="${rgbTupleToHex(fillRgb.r, fillRgb.g, fillRgb.b)}"`);
+        if (fillRgb.a < 0.999) {
+          attrs.push(`fill-opacity="${fillRgb.a.toFixed(3)}"`);
+        }
+      } else {
+        attrs.push('fill="none"');
+      }
+    }
+
+    if ((obj as any).fillRule === 'evenodd') {
+      attrs.push('fill-rule="evenodd"');
+    }
+
+    // Stroke
+    const rawSwPx = Number((obj as any).strokeWidth || 0);
+    const avgScale = (Math.hypot(worldM[0], worldM[1]) + Math.hypot(worldM[2], worldM[3])) / 2 || 1;
+    const swMm = ((obj as any).strokeUniform ? rawSwPx : rawSwPx * avgScale) * PX_TO_MM;
+    const strokeVal = (obj as any).stroke;
+
+    if (strokeVal && typeof strokeVal === 'object' && Array.isArray(strokeVal.colorStops) && swMm > 0.0005) {
+      const ref = emitGradientDef(strokeVal, obj, toMm);
+      attrs.push(`stroke="${ref || 'none'}"`, `stroke-width="${fmtMm(swMm)}"`);
+    } else {
+      const strokeRgb = swMm > 0.0005 ? parseCssColorToRgb(strokeVal, grayscale) : null;
+      if (strokeRgb) {
+        attrs.push(
+          `stroke="${rgbTupleToHex(strokeRgb.r, strokeRgb.g, strokeRgb.b)}"`,
+          `stroke-width="${fmtMm(swMm)}"`
+        );
+        if (strokeRgb.a < 0.999) {
+          attrs.push(`stroke-opacity="${strokeRgb.a.toFixed(3)}"`);
+        }
+        const cap = (obj as any).strokeLineCap;
+        if (cap === 'round' || cap === 'square') attrs.push(`stroke-linecap="${cap}"`);
+        const join = (obj as any).strokeLineJoin;
+        if (join === 'round' || join === 'bevel') attrs.push(`stroke-linejoin="${join}"`);
+        const dash = (obj as any).strokeDashArray;
+        if (Array.isArray(dash) && dash.length > 0) {
+          const dashScale = ((obj as any).strokeUniform ? 1 : avgScale) * PX_TO_MM;
+          attrs.push(
+            `stroke-dasharray="${dash.map((d: number) => fmtMm(Math.max(0.05, Number(d) * dashScale))).join(',')}"`
+          );
+        }
+      } else {
+        attrs.push('stroke="none"');
+      }
+    }
+
+    if (effectiveOpacity < 0.999) {
+      attrs.push(`opacity="${effectiveOpacity.toFixed(3)}"`);
+    }
+
+    return attrs.join(' ');
+  };
+
+  const emitObject = (
+    obj: fabric.FabricObject,
+    parentMatrix?: fabric.TMat2D,
+    parentOpacity = 1,
+    indent = '  '
+  ): string[] => {
+    if (!obj || obj.visible === false || (obj as any).excludeFromExport || (obj as any).isGuideline || (obj as any).isDimension) {
+      return [];
+    }
+    const effectiveOpacity = parentOpacity * (obj.opacity ?? 1);
+    if (effectiveOpacity <= 0.001) return [];
+
+    const worldM = parentMatrix
+      ? fabric.util.multiplyTransformMatrices(parentMatrix, obj.calcOwnMatrix())
+      : obj.calcTransformMatrix(false);
+
+    if (obj.type === 'group' || obj.type === 'activeselection') {
+      const children = (obj as fabric.Group).getObjects?.() || [];
+      const childLines: string[] = [];
+      for (const ch of children) {
+        childLines.push(...emitObject(ch, worldM, effectiveOpacity, `${indent}  `));
+      }
+      if (childLines.length === 0) return [];
+      const idAttr = (obj as any).id ? ` id="${escapeXmlAttr(String((obj as any).id))}"` : '';
+      return [`${indent}<g${idAttr}>`, ...childLines, `${indent}</g>`];
+    }
+
+    const toMm = makeTransformMm(worldM);
+    const paintAttrs = buildPaintAttrs(obj, worldM, effectiveOpacity, toMm);
+    const idAttr = (obj as any).id ? ` id="${escapeXmlAttr(String((obj as any).id))}"` : '';
+    const k = 0.552284749831;
+
+    if (obj.type === 'rect') {
+      const w = Number(obj.width || 0);
+      const h = Number(obj.height || 0);
+      const x0 = -w / 2;
+      const y0 = -h / 2;
+      const x1 = w / 2;
+      const y1 = h / 2;
+      const rx = Math.min(w / 2, Math.max(0, Number((obj as any).rx || 0)));
+      const ry = Math.min(h / 2, Math.max(0, Number((obj as any).ry || 0)));
+      const ptStr = (lx: number, ly: number) => {
+        const p = toMm(lx, ly);
+        return `${fmtMm(p.x)} ${fmtMm(p.y)}`;
+      };
+      let d: string;
+      if (rx > 0.01 || ry > 0.01) {
+        const kx = rx * k;
+        const ky = ry * k;
+        d = [
+          `M ${ptStr(x0 + rx, y0)}`,
+          `L ${ptStr(x1 - rx, y0)}`,
+          `C ${ptStr(x1 - rx + kx, y0)} ${ptStr(x1, y0 + ry - ky)} ${ptStr(x1, y0 + ry)}`,
+          `L ${ptStr(x1, y1 - ry)}`,
+          `C ${ptStr(x1, y1 - ry + ky)} ${ptStr(x1 - rx + kx, y1)} ${ptStr(x1 - rx, y1)}`,
+          `L ${ptStr(x0 + rx, y1)}`,
+          `C ${ptStr(x0 + rx - kx, y1)} ${ptStr(x0, y1 - ry + ky)} ${ptStr(x0, y1 - ry)}`,
+          `L ${ptStr(x0, y0 + ry)}`,
+          `C ${ptStr(x0, y0 + ry - ky)} ${ptStr(x0 + rx - kx, y0)} ${ptStr(x0 + rx, y0)}`,
+          'Z',
+        ].join(' ');
+      } else {
+        d = `M ${ptStr(x0, y0)} L ${ptStr(x1, y0)} L ${ptStr(x1, y1)} L ${ptStr(x0, y1)} Z`;
+      }
+      return [`${indent}<path${idAttr} d="${d}" ${paintAttrs} />`];
+    }
+
+    if (obj.type === 'circle' || obj.type === 'ellipse') {
+      const rx =
+        obj.type === 'circle'
+          ? Number((obj as fabric.Circle).radius || (obj.width || 0) / 2)
+          : Number((obj as fabric.Ellipse).rx || (obj.width || 0) / 2);
+      const ry =
+        obj.type === 'circle'
+          ? Number((obj as fabric.Circle).radius || (obj.height || 0) / 2)
+          : Number((obj as fabric.Ellipse).ry || (obj.height || 0) / 2);
+      if (rx <= 0 || ry <= 0) return [];
+      const ox = rx * k;
+      const oy = ry * k;
+      const ptStr = (lx: number, ly: number) => {
+        const p = toMm(lx, ly);
+        return `${fmtMm(p.x)} ${fmtMm(p.y)}`;
+      };
+      const d = [
+        `M ${ptStr(rx, 0)}`,
+        `C ${ptStr(rx, oy)} ${ptStr(ox, ry)} ${ptStr(0, ry)}`,
+        `C ${ptStr(-ox, ry)} ${ptStr(-rx, oy)} ${ptStr(-rx, 0)}`,
+        `C ${ptStr(-rx, -oy)} ${ptStr(-ox, -ry)} ${ptStr(0, -ry)}`,
+        `C ${ptStr(ox, -ry)} ${ptStr(rx, -oy)} ${ptStr(rx, 0)}`,
+        'Z',
+      ].join(' ');
+      return [`${indent}<path${idAttr} d="${d}" ${paintAttrs} />`];
+    }
+
+    if (obj.type === 'triangle') {
+      const w = Number(obj.width || 0);
+      const h = Number(obj.height || 0);
+      const ptStr = (lx: number, ly: number) => {
+        const p = toMm(lx, ly);
+        return `${fmtMm(p.x)} ${fmtMm(p.y)}`;
+      };
+      const d = `M ${ptStr(0, -h / 2)} L ${ptStr(w / 2, h / 2)} L ${ptStr(-w / 2, h / 2)} Z`;
+      return [`${indent}<path${idAttr} d="${d}" ${paintAttrs} />`];
+    }
+
+    if (obj.type === 'line') {
+      const lp = (obj as fabric.Line).calcLinePoints();
+      const p1 = toMm(lp.x1, lp.y1);
+      const p2 = toMm(lp.x2, lp.y2);
+      return [
+        `${indent}<line${idAttr} x1="${fmtMm(p1.x)}" y1="${fmtMm(p1.y)}" x2="${fmtMm(p2.x)}" y2="${fmtMm(p2.y)}" ${paintAttrs} />`,
+      ];
+    }
+
+    if (obj.type === 'polygon' || obj.type === 'polyline') {
+      const pts = (obj as any).points as { x: number; y: number }[] | undefined;
+      if (!pts || pts.length < 2) return [];
+      const ox = Number((obj as any).pathOffset?.x || 0);
+      const oy = Number((obj as any).pathOffset?.y || 0);
+      const parts = pts.map((pt, i) => {
+        const p = toMm(pt.x - ox, pt.y - oy);
+        return `${i === 0 ? 'M' : 'L'} ${fmtMm(p.x)} ${fmtMm(p.y)}`;
+      });
+      if (obj.type === 'polygon') parts.push('Z');
+      return [`${indent}<path${idAttr} d="${parts.join(' ')}" ${paintAttrs} />`];
+    }
+
+    if (obj.type === 'path') {
+      const cmds = (obj as fabric.Path).path as any[][] | undefined;
+      if (!cmds || cmds.length === 0) return [];
+      const ox = Number((obj as any).pathOffset?.x || 0);
+      const oy = Number((obj as any).pathOffset?.y || 0);
+      let curX = 0;
+      let curY = 0;
+      let startX = 0;
+      let startY = 0;
+      const parts: string[] = [];
+
+      const ptStr = (lx: number, ly: number) => {
+        const p = toMm(lx - ox, ly - oy);
+        return `${fmtMm(p.x)} ${fmtMm(p.y)}`;
+      };
+
+      for (const cmd of cmds) {
+        const up = String(cmd[0] || '').toUpperCase();
+        if (up === 'M') {
+          curX = Number(cmd[1]);
+          curY = Number(cmd[2]);
+          if (!Number.isFinite(curX) || !Number.isFinite(curY)) continue;
+          startX = curX;
+          startY = curY;
+          parts.push(`M ${ptStr(curX, curY)}`);
+        } else if (up === 'L') {
+          curX = Number(cmd[1]);
+          curY = Number(cmd[2]);
+          if (!Number.isFinite(curX) || !Number.isFinite(curY)) continue;
+          parts.push(`L ${ptStr(curX, curY)}`);
+        } else if (up === 'H') {
+          curX = Number(cmd[1]);
+          if (!Number.isFinite(curX)) continue;
+          parts.push(`L ${ptStr(curX, curY)}`);
+        } else if (up === 'V') {
+          curY = Number(cmd[1]);
+          if (!Number.isFinite(curY)) continue;
+          parts.push(`L ${ptStr(curX, curY)}`);
+        } else if (up === 'C') {
+          const x1 = Number(cmd[1]);
+          const y1 = Number(cmd[2]);
+          const x2 = Number(cmd[3]);
+          const y2 = Number(cmd[4]);
+          const x3 = Number(cmd[5]);
+          const y3 = Number(cmd[6]);
+          if (![x1, y1, x2, y2, x3, y3].every(Number.isFinite)) continue;
+          parts.push(`C ${ptStr(x1, y1)} ${ptStr(x2, y2)} ${ptStr(x3, y3)}`);
+          curX = x3;
+          curY = y3;
+        } else if (up === 'Q') {
+          const cx = Number(cmd[1]);
+          const cy = Number(cmd[2]);
+          const x = Number(cmd[3]);
+          const y = Number(cmd[4]);
+          if (![cx, cy, x, y].every(Number.isFinite)) continue;
+          const cp1x = curX + (2 / 3) * (cx - curX);
+          const cp1y = curY + (2 / 3) * (cy - curY);
+          const cp2x = x + (2 / 3) * (cx - x);
+          const cp2y = y + (2 / 3) * (cy - y);
+          parts.push(`C ${ptStr(cp1x, cp1y)} ${ptStr(cp2x, cp2y)} ${ptStr(x, y)}`);
+          curX = x;
+          curY = y;
+        } else if (up === 'Z') {
+          parts.push('Z');
+          curX = startX;
+          curY = startY;
+        }
+      }
+      if (parts.length === 0) return [];
+      return [`${indent}<path${idAttr} d="${parts.join(' ')}" ${paintAttrs} />`];
+    }
+
+    if (obj.type === 'i-text' || obj.type === 'text' || obj.type === 'textbox') {
+      const tObj = obj as any;
+      const sy = Math.hypot(worldM[2], worldM[3]) || 1;
+      const sx = Math.hypot(worldM[0], worldM[1]) || 1;
+      const angleDeg = (Math.atan2(worldM[1], worldM[0]) * 180) / Math.PI;
+      const fontSizePx = Number(tObj.fontSize || 16);
+      const fontSizeMm = Math.max(0.5, fontSizePx * sy * PX_TO_MM);
+      const lineHeightMult = Number(tObj.lineHeight || 1.16);
+      const w = Number(tObj.width || 0);
+      const h = Number(tObj.height || fontSizePx);
+      const align = tObj.textAlign === 'center' ? 'middle' : tObj.textAlign === 'right' ? 'end' : 'start';
+      const anchorLocalX = align === 'middle' ? 0 : align === 'end' ? w / 2 : -w / 2;
+      const baselineLocalY = -h / 2 + fontSizePx * 0.85;
+      const pos = toMm(anchorLocalX, baselineLocalY);
+      const centerPos = toMm(0, 0);
+
+      const fontFamily = String(tObj.fontFamily || 'Arial')
+        .replace(/['"]/g, '')
+        .split(',')[0]
+        .trim() || 'Arial';
+      const fontWeight = tObj.fontWeight ? String(tObj.fontWeight) : 'normal';
+      const fontStyle = tObj.fontStyle === 'italic' || tObj.fontStyle === 'oblique' ? 'italic' : 'normal';
+
+      const lines: string[] =
+        Array.isArray(tObj.textLines) && tObj.textLines.length > 0
+          ? tObj.textLines
+          : String(tObj.text || '').split(/\r?\n/);
+
+      const xScale = sx / sy;
+      const transforms: string[] = [];
+      if (Math.abs(angleDeg) > 0.05) {
+        transforms.push(`rotate(${angleDeg.toFixed(3)}, ${fmtMm(centerPos.x)}, ${fmtMm(centerPos.y)})`);
+      }
+      if (Math.abs(xScale - 1) > 0.02) {
+        transforms.push(
+          `translate(${fmtMm(pos.x)}, ${fmtMm(pos.y)}) scale(${xScale.toFixed(4)}, 1) translate(${fmtMm(-pos.x)}, ${fmtMm(-pos.y)})`
+        );
+      }
+      const tfAttr = transforms.length > 0 ? ` transform="${transforms.join(' ')}"` : '';
+
+      const tspans = lines
+        .map((lineText, idx) => {
+          const dy = idx === 0 ? 0 : fontSizeMm * lineHeightMult;
+          return `${indent}  <tspan x="${fmtMm(pos.x)}"${idx > 0 ? ` dy="${fmtMm(dy)}"` : ''}>${escapeXmlAttr(lineText)}</tspan>`;
+        })
+        .join('\n');
+
+      return [
+        `${indent}<text${idAttr} x="${fmtMm(pos.x)}" y="${fmtMm(pos.y)}" text-anchor="${align}" font-family="${escapeXmlAttr(fontFamily)}" font-size="${fmtMm(fontSizeMm)}" font-weight="${escapeXmlAttr(fontWeight)}" font-style="${fontStyle}"${tfAttr} ${paintAttrs}>\n${tspans}\n${indent}</text>`,
+      ];
+    }
+
+    if (obj.type === 'image') {
+      const imgObj = obj as fabric.FabricImage;
+      const el = (imgObj as any).getElement?.() as HTMLImageElement | HTMLCanvasElement | undefined;
+      if (!el || typeof document === 'undefined') return [];
+      const iw = (el as HTMLImageElement).naturalWidth || el.width || imgObj.width || 100;
+      const ih = (el as HTMLImageElement).naturalHeight || el.height || imgObj.height || 100;
+      const off = document.createElement('canvas');
+      off.width = Math.max(1, iw);
+      off.height = Math.max(1, ih);
+      const octx = off.getContext('2d');
+      if (!octx) return [];
+      if (grayscale) octx.filter = 'grayscale(100%)';
+      octx.drawImage(el, 0, 0, off.width, off.height);
+      const dataUrl = off.toDataURL('image/png');
+      const sx = Math.hypot(worldM[0], worldM[1]);
+      const sy = Math.hypot(worldM[2], worldM[3]);
+      const imgWMm = Number(imgObj.width || iw) * sx * PX_TO_MM;
+      const imgHMm = Number(imgObj.height || ih) * sy * PX_TO_MM;
+      const center = toMm(0, 0);
+      const xMm = center.x - imgWMm / 2;
+      const yMm = center.y - imgHMm / 2;
+      const angleDeg = (Math.atan2(worldM[1], worldM[0]) * 180) / Math.PI;
+      const tfAttr =
+        Math.abs(angleDeg) > 0.05
+          ? ` transform="rotate(${angleDeg.toFixed(3)}, ${fmtMm(center.x)}, ${fmtMm(center.y)})"`
+          : '';
+      const opAttr = effectiveOpacity < 0.999 ? ` opacity="${effectiveOpacity.toFixed(3)}"` : '';
+      return [
+        `${indent}<image${idAttr} x="${fmtMm(xMm)}" y="${fmtMm(yMm)}" width="${fmtMm(imgWMm)}" height="${fmtMm(imgHMm)}" preserveAspectRatio="none"${tfAttr}${opAttr} xlink:href="${dataUrl}" />`,
+      ];
+    }
+
+    return [];
+  };
+
+  withIdentityViewport(canvas, () => {
+    const activeObj = canvas.getActiveObject();
+    const isSelectionExport =
+      activeObj &&
+      (settings?.exportRange === 'selection' || settings?.pageSizeMode === 'selected_objects');
+    const objs = isSelectionExport
+      ? activeObj.type === 'activeselection'
+        ? (activeObj as fabric.ActiveSelection).getObjects()
+        : [activeObj]
+      : canvas.getObjects();
+    for (const o of objs) {
+      body.push(...emitObject(o));
+    }
+  });
+
+  const defsSection = defs.length > 0 ? `  <defs>\n${defs.join('\n')}\n  </defs>\n` : '';
+  return [
+    '<?xml version="1.0" encoding="UTF-8" standalone="no"?>',
+    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="${wMm.toFixed(3)}mm" height="${hMm.toFixed(3)}mm" viewBox="0 0 ${fmtMm(wMm)} ${fmtMm(hMm)}">`,
+    `${defsSection}${body.join('\n')}`,
+    '</svg>',
+  ].join('\n');
+}
+
+/**
+ * Sanitizes external Fabric.js SVG output for CorelDRAW compatibility:
  * - Removes external DTD <!DOCTYPE> so offline CorelDRAW XML parsers do not fail
+ * - Strips Fabric's 100%x100% fill="transparent" background rect (prevents solid black box in CorelDRAW)
+ * - Converts remaining transparent / rgba() / rgb() attributes to #rrggbb or "none"
  * - Sets physical millimeter width/height for 1:1 CorelDRAW import scale
- * - Converts rgba()/rgb() CSS attributes/styles to #rrggbb + explicit *-opacity
  * - Removes nested single quotes from font-family attributes
  */
 export function sanitizeSvgForCorelDraw(svgBody: string, widthPx: number, heightPx: number): string {
@@ -1584,6 +2049,9 @@ export function sanitizeSvgForCorelDraw(svgBody: string, widthPx: number, height
 
   let out = svgBody
     .replace(/<!DOCTYPE\s+svg[^>]*>/gi, '')
+    .replace(/<rect\b[^>]*width\s*=\s*["']100%["'][^>]*fill\s*=\s*["']transparent["'][^>]*\/?\s*>(?:<\/rect>)?/gi, '')
+    .replace(/\bfill\s*=\s*["']transparent["']/gi, 'fill="none"')
+    .replace(/\bstroke\s*=\s*["']transparent["']/gi, 'stroke="none"')
     .replace(/\r?\n\s*\r?\n/g, '\n')
     .trim();
 
@@ -1610,6 +2078,9 @@ export function sanitizeSvgForCorelDraw(svgBody: string, widthPx: number, height
       const hex = rgbTupleToHex(Number(rStr), Number(gStr), Number(bStr));
       if (aStr !== undefined) {
         const alpha = Math.max(0, Math.min(1, Number(aStr)));
+        if (alpha <= 0.001) {
+          return `${prop}="none"`;
+        }
         if (alpha < 0.999) {
           const opProp =
             prop.toLowerCase() === 'fill'
@@ -1645,22 +2116,12 @@ export function buildNdrString(
   pageConfig: PageConfig,
   extra?: NdrProjectExtraData
 ): string {
-  const wPt = pageConfig.width * PX_TO_PT;
-  const hPt = pageConfig.height * PX_TO_PT;
-
-  const rawSvg = withIdentityViewport(canvas, () =>
-    canvas.toSVG({
-      viewBox: {
-        x: 0,
-        y: 0,
-        width: pageConfig.width,
-        height: pageConfig.height,
-      },
-      width: `${wPt}pt`,
-      height: `${hPt}pt`,
-    })
-  );
-  const svgBody = sanitizeSvgForCorelDraw(rawSvg, pageConfig.width, pageConfig.height);
+  const svgBody = buildCorelCleanSvgString(canvas, pageConfig, {
+    left: 0,
+    top: 0,
+    width: pageConfig.width,
+    height: pageConfig.height,
+  });
 
   const canvasData = extra?.serializeProps
     ? canvas.toObject(extra.serializeProps as any)
@@ -1744,11 +2205,52 @@ export async function importFromJSON(
         showPageBorder: true,
         dpi: 96,
       };
+      delete (canvas as any).__lastCdrError;
       const cdrRes = await parseCdrFile(file, fallbackCfg);
       if (cdrRes && cdrRes.objects.length > 0) {
-        if (cdrRes.pageWidthPx && cdrRes.pageHeightPx && onPageConfigLoaded) {
+        (canvas as any).__lastCdrSourceKind = cdrRes.sourceKind;
+        if (cdrRes.pages && cdrRes.pages.length > 1 && onPageConfigLoaded) {
+          const loadedPages: PageConfig[] = cdrRes.pages.map((pg, idx) => ({
+            ...fallbackCfg,
+            name: pg.name || `Page ${idx + 1}`,
+            width: pg.pageWidthPx || fallbackCfg.width,
+            height: pg.pageHeightPx || fallbackCfg.height,
+            preset: 'Custom',
+            orientation:
+              (pg.pageWidthPx || fallbackCfg.width) > (pg.pageHeightPx || fallbackCfg.height)
+                ? 'landscape'
+                : 'portrait',
+          }));
+          const pageCanvases: Record<number, string> = {};
+          cdrRes.pages.forEach((pg, idx) => {
+            pageCanvases[idx] = JSON.stringify({
+              version: '7.4.0',
+              objects: pg.objects.map((o) =>
+                o.toObject([
+                  'id',
+                  'name',
+                  'isPowerClip',
+                  'customType',
+                  'isCombinedContentGroup',
+                  'isCurve',
+                  'strokeUniform',
+                  'fillRule',
+                  'subTargetCheck',
+                  'cdrLayerName',
+                  'cdrLayerIndex',
+                ] as any)
+              ),
+            });
+          });
+          onPageConfigLoaded(loadedPages[0], {
+            pages: loadedPages,
+            activePageIndex: 0,
+            pageCanvases,
+          });
+        } else if (cdrRes.pageWidthPx && cdrRes.pageHeightPx && onPageConfigLoaded) {
           onPageConfigLoaded({
             ...fallbackCfg,
+            name: cdrRes.pages?.[0]?.name || fallbackCfg.name,
             width: cdrRes.pageWidthPx,
             height: cdrRes.pageHeightPx,
             preset: 'Custom',
@@ -1763,6 +2265,10 @@ export async function importFromJSON(
         canvas.renderAll();
         return true;
       }
+      (canvas as any).__lastCdrError =
+        cdrRes?.errorMessage ||
+        `Could not parse "${file.name}" into raw editable vector paths.`;
+      return false;
     }
 
     const text = await file.text();
@@ -1967,13 +2473,20 @@ export async function extractImportObjectFromFile(
       if (cdrRes && cdrRes.objects.length > 0) {
         if (cdrRes.objects.length === 1) {
           disableObjectCaching(cdrRes.objects[0]);
+          (cdrRes.objects[0] as any).__cdrSourceKind = cdrRes.sourceKind;
           return cdrRes.objects[0];
         }
         cdrRes.objects.forEach((o) => disableObjectCaching(o));
         const grp = new fabric.Group(cdrRes.objects, { originX: 'left', originY: 'top' });
         disableObjectCaching(grp);
+        (grp as any).__cdrSourceKind = cdrRes.sourceKind;
+        (grp as any).__cdrImportWrapper = true;
         return grp;
       }
+      (file as any).__cdrError =
+        cdrRes?.errorMessage ||
+        `Could not parse "${file.name}" into raw editable vector paths.`;
+      return null;
     }
 
     const text = await file.text();

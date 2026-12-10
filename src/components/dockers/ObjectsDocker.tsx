@@ -31,6 +31,7 @@ interface ObjectsDockerProps {
   onSelectObject: (obj: fabric.FabricObject) => void;
   onRefresh: () => void;
   theme?: ThemeMode;
+  activePageName?: string;
   onGroup?: () => void;
   onUngroup?: () => void;
   onEnterGroupEdit?: (target?: fabric.FabricObject) => void;
@@ -55,6 +56,7 @@ export const ObjectsDocker: React.FC<ObjectsDockerProps> = ({
   onSelectObject,
   onRefresh,
   theme = 'light',
+  activePageName = 'Page 1',
   onGroup,
   onUngroup,
   onEnterGroupEdit,
@@ -68,12 +70,8 @@ export const ObjectsDocker: React.FC<ObjectsDockerProps> = ({
 
   // Tree collapse state
   const [page1Expanded, setPage1Expanded] = useState(true);
-  const [layer1Expanded, setLayer1Expanded] = useState(true);
+  const [expandedLayers, setExpandedLayers] = useState<Record<string, boolean>>({});
   const [masterPageExpanded, setMasterPageExpanded] = useState(false);
-
-  // Layer visibility & lock state
-  const [layer1Visible, setLayer1Visible] = useState(true);
-  const [layer1Locked, setLayer1Locked] = useState(false);
 
   if (!canvas) {
     return (
@@ -419,7 +417,7 @@ export const ObjectsDocker: React.FC<ObjectsDockerProps> = ({
 
       {/* Tree View */}
       <div className="flex-1 overflow-y-auto p-1 space-y-0.5">
-        {/* Node 1: Page 1 */}
+        {/* Active Page Node */}
         <div>
           <div
             onClick={() => setPage1Expanded(!page1Expanded)}
@@ -433,75 +431,129 @@ export const ObjectsDocker: React.FC<ObjectsDockerProps> = ({
               <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
             )}
             <FileText className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-400 shrink-0" />
-            <span className="font-semibold text-xs">Page 1</span>
+            <span className="font-semibold text-xs">{activePageName}</span>
           </div>
 
           {page1Expanded && (
             <div className="ml-4 pl-1 border-l border-zinc-200 dark:border-zinc-700/60 space-y-0.5 mt-0.5">
-              {/* Layer 1 */}
-              <div
-                className={`flex items-center justify-between px-2 py-1 rounded cursor-pointer transition ${
-                  isDark
-                    ? 'bg-sky-950/70 border border-sky-800/60 text-white'
-                    : 'bg-[#cfe4fc] border border-[#a8cefc] text-zinc-900'
-                }`}
-                onClick={() => setLayer1Expanded(!layer1Expanded)}
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  {layer1Expanded ? (
-                    <ChevronDown className="w-3 h-3 text-sky-600 shrink-0" />
-                  ) : (
-                    <ChevronRight className="w-3 h-3 text-sky-600 shrink-0" />
-                  )}
-                  <div className="flex items-center gap-1 text-zinc-600 dark:text-zinc-300">
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setLayer1Visible(!layer1Visible);
-                        canvas.forEachObject((o) => o.set('visible', !layer1Visible));
-                        canvas.renderAll();
-                      }}
-                      className="hover:text-black dark:hover:text-white"
-                      title={layer1Visible ? 'Layer Visible' : 'Layer Hidden'}
-                    >
-                      {layer1Visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 text-amber-500" />}
-                    </button>
-                    <span title="Printable Layer" className="inline-flex">
-                      <Printer className="w-3 h-3 opacity-60" />
-                    </span>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setLayer1Locked(!layer1Locked);
-                        canvas.forEachObject((o) => o.set('selectable', layer1Locked));
-                        canvas.renderAll();
-                      }}
-                      className="hover:text-black dark:hover:text-white"
-                      title={layer1Locked ? 'Layer Locked' : 'Layer Unlocked'}
-                    >
-                      {layer1Locked ? <Lock className="w-3 h-3 text-amber-500" /> : <Unlock className="w-3 h-3 opacity-60" />}
-                    </button>
-                  </div>
-                  <Layers className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0 ml-1" />
-                  <span className="font-semibold text-xs truncate">Layer 1</span>
-                </div>
-                <span className="text-[10px] font-mono opacity-70">({objects.length})</span>
-              </div>
+              {(() => {
+                const layerMap = new Map<string, fabric.FabricObject[]>();
+                for (const obj of objects) {
+                  const layerName = ((obj as any).cdrLayerName as string) || 'Layer 1';
+                  const bucket = layerMap.get(layerName);
+                  if (bucket) {
+                    bucket.push(obj);
+                  } else {
+                    layerMap.set(layerName, [obj]);
+                  }
+                }
+                if (layerMap.size === 0) {
+                  layerMap.set('Layer 1', []);
+                }
+                return Array.from(layerMap.entries()).map(([layerName, layerObjs], layerIdx) => {
+                  const isLayerExpanded = expandedLayers[layerName] ?? true;
+                  const isLayerVisible =
+                    layerObjs.length === 0 ? true : layerObjs.some((o) => o.visible !== false);
+                  const isLayerLocked =
+                    layerObjs.length > 0 && layerObjs.every((o) => !o.selectable);
 
-              {/* Objects inside Layer 1 */}
-              {layer1Expanded && (
-                <div className="ml-2 space-y-0.5 mt-0.5">
-                  {objects.length === 0 ? (
-                    <div className="py-2 pl-3 text-zinc-400 italic text-[10px]">
-                      No objects on this layer
+                  return (
+                    <div key={layerName} className="space-y-0.5">
+                      <div
+                        className={`flex items-center justify-between px-2 py-1 rounded cursor-pointer transition ${
+                          layerIdx === 0
+                            ? isDark
+                              ? 'bg-sky-950/70 border border-sky-800/60 text-white'
+                              : 'bg-[#cfe4fc] border border-[#a8cefc] text-zinc-900'
+                            : isDark
+                            ? 'bg-[#565a62]/70 border border-[#6b707a]/60 text-zinc-100'
+                            : 'bg-zinc-200/70 border border-zinc-300 text-zinc-800'
+                        }`}
+                        onClick={() =>
+                          setExpandedLayers((prev) => ({
+                            ...prev,
+                            [layerName]: !(prev[layerName] ?? true),
+                          }))
+                        }
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {isLayerExpanded ? (
+                            <ChevronDown className="w-3 h-3 text-sky-600 shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-3 h-3 text-sky-600 shrink-0" />
+                          )}
+                          <div className="flex items-center gap-1 text-zinc-600 dark:text-zinc-300">
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const nextVis = !isLayerVisible;
+                                layerObjs.forEach((o) => o.set('visible', nextVis));
+                                canvas.renderAll();
+                                onRefresh();
+                              }}
+                              className="hover:text-black dark:hover:text-white"
+                              title={isLayerVisible ? 'Layer Visible' : 'Layer Hidden'}
+                            >
+                              {isLayerVisible ? (
+                                <Eye className="w-3 h-3" />
+                              ) : (
+                                <EyeOff className="w-3 h-3 text-amber-500" />
+                              )}
+                            </button>
+                            <span title="Printable Layer" className="inline-flex">
+                              <Printer className="w-3 h-3 opacity-60" />
+                            </span>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const nextSelectable = isLayerLocked;
+                                layerObjs.forEach((o) =>
+                                  o.set({
+                                    selectable: nextSelectable,
+                                    evented: nextSelectable,
+                                    lockMovementX: !nextSelectable,
+                                    lockMovementY: !nextSelectable,
+                                    lockRotation: !nextSelectable,
+                                    lockScalingX: !nextSelectable,
+                                    lockScalingY: !nextSelectable,
+                                  })
+                                );
+                                canvas.renderAll();
+                                onRefresh();
+                              }}
+                              className="hover:text-black dark:hover:text-white"
+                              title={isLayerLocked ? 'Layer Locked' : 'Layer Unlocked'}
+                            >
+                              {isLayerLocked ? (
+                                <Lock className="w-3 h-3 text-amber-500" />
+                              ) : (
+                                <Unlock className="w-3 h-3 opacity-60" />
+                              )}
+                            </button>
+                          </div>
+                          <Layers className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0 ml-1" />
+                          <span className="font-semibold text-xs truncate">{layerName}</span>
+                        </div>
+                        <span className="text-[10px] font-mono opacity-70">({layerObjs.length})</span>
+                      </div>
+
+                      {isLayerExpanded && (
+                        <div className="ml-2 space-y-0.5 mt-0.5">
+                          {layerObjs.length === 0 ? (
+                            <div className="py-2 pl-3 text-zinc-400 italic text-[10px]">
+                              No objects on this layer
+                            </div>
+                          ) : (
+                            layerObjs.map((obj) => renderObjectNode(obj, 0))
+                          )}
+                        </div>
+                      )}
                     </div>
-                  ) : (
-                    objects.map((obj) => renderObjectNode(obj, 0))
-                  )}
-                </div>
-              )}
+                  );
+                });
+              })()}
 
-              {/* Guides Item under Page 1 */}
+              {/* Guides Item under Page */}
               <div className="flex items-center gap-2 px-2 py-1 text-zinc-500 dark:text-zinc-400">
                 <div className="flex items-center gap-1">
                   <Eye className="w-3 h-3 opacity-60" />

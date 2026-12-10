@@ -19,10 +19,14 @@ class SocketService {
 
   constructor() {
     // Generate or restore user profile
-    const savedName = localStorage.getItem('nuradraw_user_name');
-    const savedColor = localStorage.getItem('nuradraw_user_color');
-    if (savedName) this.currentUser.name = savedName;
-    if (savedColor) this.currentUser.color = savedColor;
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const savedName = localStorage.getItem('nuradraw_user_name');
+        const savedColor = localStorage.getItem('nuradraw_user_color');
+        if (savedName) this.currentUser.name = savedName;
+        if (savedColor) this.currentUser.color = savedColor;
+      } catch {}
+    }
   }
 
   public getCurrentUser(): CollaboratorUser {
@@ -31,13 +35,21 @@ class SocketService {
 
   public updateUserName(name: string) {
     this.currentUser.name = name;
-    localStorage.setItem('nuradraw_user_name', name);
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem('nuradraw_user_name', name);
+      } catch {}
+    }
     this.emitUserJoin();
   }
 
   public updateUserColor(color: string) {
     this.currentUser.color = color;
-    localStorage.setItem('nuradraw_user_color', color);
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem('nuradraw_user_color', color);
+      } catch {}
+    }
     this.emitUserJoin();
   }
 
@@ -60,9 +72,22 @@ class SocketService {
     this.isConnecting = true;
 
     try {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const configuredUrl =
+        (import.meta as any).env?.VITE_COLLAB_WS_URL ||
+        (typeof window !== 'undefined' ? window.electronAPI?.collabServerUrl : undefined);
+      const protocol = window.location.protocol;
       const host = window.location.host;
-      const wsUrl = `${protocol}//${host}`;
+
+      // In packaged Electron/Tauri standalone desktop mode (file:// or empty host without collabServerUrl),
+      // skip WebSocket connection cleanly so offline local usage never throws or spins a reconnect loop.
+      if (!configuredUrl && (protocol === 'file:' || !host)) {
+        this.isConnecting = false;
+        this.isConnected = false;
+        return;
+      }
+
+      const wsProtocol = protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = configuredUrl || `${wsProtocol}//${host}`;
 
       this.ws = new WebSocket(wsUrl);
 

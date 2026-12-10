@@ -275,6 +275,11 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
               <ObjectsDocker
                 canvas={canvas}
                 theme={theme}
+                activePageName={
+                  pages && activePageIndex !== undefined
+                    ? pages[activePageIndex]?.name || `Page ${activePageIndex + 1}`
+                    : pageConfig.name || 'Page 1'
+                }
                 onGroup={onGroup}
                 onUngroup={onUngroup}
                 onEnterGroupEdit={onEnterGroupEdit}

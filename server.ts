@@ -1,8 +1,10 @@
+import 'dotenv/config';
 import express from 'express';
 import { createServer } from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -208,6 +210,94 @@ app.get('/api/rooms/:roomId', (req, res) => {
     hasCanvas: !!room.canvasData,
     updatedAt: room.updatedAt,
   });
+});
+
+const ALLOWED_VECTOR_STYLES = new Set([
+  'flat_vector',
+  'minimalist_logo',
+  'badge_emblem',
+  'line_art',
+  'isometric',
+]);
+
+function extractAndSanitizeSvg(rawText: string): string | null {
+  if (!rawText || typeof rawText !== 'string') return null;
+  const fenced = rawText.replace(/```(?:svg|xml)?\s*/gi, '').replace(/```/g, '').trim();
+  const match = fenced.match(/<svg[\s\S]*<\/svg>/i);
+  if (!match) return null;
+  let svg = match[0];
+  // Strip active script/foreignObject/image/event handlers for safe vector parsing
+  svg = svg
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/<image\b[^>]*?(?:\/>|>[\s\S]*?<\/image>)/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s(?:xlink:)?href\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(?:javascript|vbscript|data):/gi, '');
+  if (!svg.toLowerCase().includes('<svg')) return null;
+  return svg;
+}
+
+app.post('/api/ai/generate-vector', async (req, res) => {
+  try {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+      return res.status(503).json({
+        error: 'AI generation service is currently unavailable. Please configure server credentials.',
+      });
+    }
+
+    const rawPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim() : 'flat_vector';
+    if (!rawPrompt || rawPrompt.length > 500) {
+      return res.status(400).json({
+        error: 'Please provide a prompt between 1 and 500 characters.',
+      });
+    }
+    const style = ALLOWED_VECTOR_STYLES.has(rawStyle) ? rawStyle : 'flat_vector';
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    const styleHints: Record<string, string> = {
+      flat_vector: 'clean flat vector shapes, crisp geometric fills, no raster filters',
+      minimalist_logo: 'minimalist modern logo mark, bold simple geometry, balanced negative space',
+      badge_emblem: 'vector badge/emblem with framed border, layered accents, and clean shapes',
+      line_art: 'clean monochrome vector line art with consistent stroke widths and no heavy fills',
+      isometric: 'isometric 30-degree vector illustration using crisp faceted polygons and shading',
+    };
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Generate a clean, editable standalone SVG vector illustration for: "${rawPrompt}". Style: ${styleHints[style]}.`,
+      config: {
+        systemInstruction:
+          'Output ONLY raw valid SVG markup starting with <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240"> and ending with </svg>. Use clean vector primitives (<path>, <rect>, <circle>, <ellipse>, <polygon>, <polyline>, <g>) with explicit hex fill/stroke colors. Never include <script>, <image>, <foreignObject>, external URLs, or markdown fences.',
+      },
+    });
+
+    const svg = extractAndSanitizeSvg(response.text || '');
+    if (!svg) {
+      return res.status(502).json({
+        error: 'The AI service did not return valid SVG vector markup. Please try refining your prompt.',
+      });
+    }
+
+    return res.json({ svg });
+  } catch (err: any) {
+    const status = Number(err?.status) || 502;
+    const message =
+      status === 429
+        ? 'AI generation quota exceeded. Please try again shortly.'
+        : 'Failed to generate vector artwork from AI service.';
+    return res.status(status >= 400 && status < 600 ? status : 502).json({ error: message });
+  }
 });
 
 async function startServer() {

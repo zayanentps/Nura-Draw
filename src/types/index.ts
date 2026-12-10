@@ -392,7 +392,20 @@ export interface ParametricState {
   showConstraints: boolean;
 }
 
-export type MetallicPresetId = 'silver' | 'gold' | 'copper' | 'cobalt' | 'bismuth';
+export type MetallicPresetId =
+  | 'shadow'
+  | 'outline'
+  | 'gradient'
+  | 'glass'
+  | 'metallic'
+  | 'neon'
+  | 'emboss'
+  | '3d'
+  | 'silver'
+  | 'gold'
+  | 'copper'
+  | 'cobalt'
+  | 'bismuth';
 
 export interface MetallicEffectConfig {
   preset: MetallicPresetId;
@@ -402,7 +415,7 @@ export interface MetallicEffectConfig {
   angle: number; // 0..360 deg
   reflectionBands: number; // 1..4
   bevelStroke: boolean;
-  bevelWidth: number; // 0.5..8 px
+  bevelWidth: number; // 0.5..14 px
   shadowDepth: number; // 0..100 (%)
   gradientType: 'linear' | 'radial';
 }

@@ -170,7 +170,10 @@ import {
   Trash2,
   Crosshair,
   Home,
+  Box,
 } from 'lucide-react';
+import { PRIMITIVE_CATALOG, MODIFIER_CATALOG } from '../utils/threeModifiers';
+import { MATERIAL_PRESETS, MATERIAL_PRESET_ORDER } from '../utils/threeMaterials';
 import { formatDurationHMS, TimerStatus } from './ProjectTimerWindow';
 import {
   PageConfig,
@@ -223,10 +226,11 @@ import {
 import { ALL_UNITS, PAGE_PRESETS, UNITS_DATA, pxToUnit, unitToPx, parseMeasurementToPx } from '../utils/units';
 import { POPULAR_FONTS, FONT_SIZES } from '../utils/fonts';
 import {
-  DEFAULT_METALLIC_CONFIG,
   METALLIC_PRESETS,
   METALLIC_PRESET_ORDER,
+  TEXT_EFFECT_PRESET_ORDER,
   getMetallicPreviewCss,
+  getPresetDefaultConfig,
 } from '../utils/metallicEffect';
 
 interface NuraTopPanelProps {
@@ -522,6 +526,13 @@ interface NuraTopPanelProps {
     patch: Partial<BlockShadowParams> & { remove?: boolean },
     commit?: boolean
   ) => void;
+  // 3D Modeling Studio tab & menu actions
+  show3DModelingTab?: boolean;
+  onOpen3DModeling?: () => void;
+  on3DAction?: (
+    action: 'open' | 'section' | 'primitive' | 'modifier' | 'material' | 'extrude_2d',
+    payload?: string
+  ) => void;
 }
 
 const STROKE_WIDTHS = [
@@ -763,6 +774,9 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   onUpdateExtrude,
   onUpdateEnvelope,
   onUpdateBlockShadow,
+  show3DModelingTab = false,
+  onOpen3DModeling,
+  on3DAction,
 }) => {
   const [activeMenu, setActiveMenu] = useState<string | null>(null);
   const [activeFileSubmenu, setActiveFileSubmenu] = useState<string | null>(null);
@@ -774,6 +788,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   const [activeTextSubmenu, setActiveTextSubmenu] = useState<string | null>(null);
   const [activeEffectsSubmenu, setActiveEffectsSubmenu] = useState<string | null>(null);
   const [activeBitmapSubmenu, setActiveBitmapSubmenu] = useState<string | null>(null);
+  const [active3DSubmenu, setActive3DSubmenu] = useState<'modeling' | 'modifiers' | 'materials' | null>(null);
   const menuBarRef = useRef<HTMLDivElement | null>(null);
   const [snapMenuOpen, setSnapMenuOpen] = useState<boolean>(false);
   const snapButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -882,6 +897,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
       setActiveParametricSubmenu(null);
       setActiveTextSubmenu(null);
       setActiveEffectsSubmenu(null);
+      setActive3DSubmenu(null);
       return;
     }
     const handleOutside = (e: MouseEvent) => {
@@ -895,6 +911,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
         setActiveParametricSubmenu(null);
         setActiveTextSubmenu(null);
         setActiveEffectsSubmenu(null);
+        setActive3DSubmenu(null);
       }
     };
     document.addEventListener('mousedown', handleOutside);
@@ -1077,6 +1094,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
     { label: 'Tools', accel: 'o', key: 'tools' },
     { label: 'Window', accel: 'W', key: 'window' },
     { label: 'Parametric & Constraints', accel: 'P', key: 'parametric' },
+    { label: '3D Modeling', accel: '3', key: 'modeling3d' },
     { label: 'Help', accel: 'H', key: 'help' },
   ];
 
@@ -1103,11 +1121,14 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
             draggable={false}
           />
           <span
-            title={`Nuradraw - ${documentName || activeDocTab || 'Home'}${isDirty ? '*' : ''}`}
+            title={`Nuradraw - ${
+              show3DModelingTab && !showWelcomeScreen ? '3D Modeling' : documentName || activeDocTab || 'Home'
+            }${isDirty && !show3DModelingTab ? '*' : ''}`}
             className="text-[12px] font-normal tracking-normal truncate"
           >
-            Nuradraw - {documentName || activeDocTab || 'Home'}
-            {isDirty ? '*' : ''}
+            Nuradraw -{' '}
+            {show3DModelingTab && !showWelcomeScreen ? '3D Modeling' : documentName || activeDocTab || 'Home'}
+            {isDirty && !show3DModelingTab ? '*' : ''}
           </span>
         </div>
       </div>
@@ -3712,18 +3733,59 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
 
                       {activeTextSubmenu === 'metallic_text' && (
                         <div
-                          className={`absolute left-full top-0 ml-0.5 w-60 rounded-xs shadow-xl py-1 z-50 border ${
+                          className={`absolute left-full top-0 ml-0.5 w-64 max-h-[75vh] overflow-y-auto rounded-xs shadow-xl py-1 z-50 border ${
                             isDark
                               ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
                               : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
                           }`}
                         >
-                          {METALLIC_PRESET_ORDER.map((pid, idx) => {
+                          <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider opacity-60">
+                            Text &amp; Object Effects
+                          </div>
+                          {TEXT_EFFECT_PRESET_ORDER.map((pid) => {
                             const preset = METALLIC_PRESETS[pid];
-                            const swatch = getMetallicPreviewCss({
-                              ...DEFAULT_METALLIC_CONFIG,
-                              preset: pid,
-                            });
+                            const swatch = getMetallicPreviewCss(getPresetDefaultConfig(pid));
+                            return (
+                              <button
+                                key={pid}
+                                onClick={() => {
+                                  onTextAction?.('metallic_preset', pid);
+                                  setActiveMenu(null);
+                                  setActiveTextSubmenu(null);
+                                }}
+                                className="w-full text-left px-2.5 py-1.5 hover:bg-[#0078d7] hover:text-white flex items-center justify-between gap-2"
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className="w-4 h-4 rounded-xs shrink-0 shadow-inner"
+                                    style={{
+                                      background: swatch,
+                                      border:
+                                        pid === 'outline'
+                                          ? '2px solid #09090b'
+                                          : '1px solid rgba(0,0,0,0.3)',
+                                      boxShadow:
+                                        pid === 'neon'
+                                          ? '0 0 6px rgba(168, 85, 247, 0.9)'
+                                          : undefined,
+                                    }}
+                                  />
+                                  <span className="font-medium truncate">{preset.label}</span>
+                                </span>
+                                <span className="text-[10px] opacity-65 truncate">
+                                  {preset.categoryTag}
+                                </span>
+                              </button>
+                            );
+                          })}
+
+                          <div className={`h-px my-1 ${isDark ? 'bg-zinc-600' : 'bg-[#d4d6da]'}`} />
+                          <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider opacity-60">
+                            Metal Finishes
+                          </div>
+                          {METALLIC_PRESET_ORDER.map((pid) => {
+                            const preset = METALLIC_PRESETS[pid];
+                            const swatch = getMetallicPreviewCss(getPresetDefaultConfig(pid));
                             return (
                               <button
                                 key={pid}
@@ -3739,16 +3801,10 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                     className="w-4 h-4 rounded-xs border border-black/30 shrink-0 shadow-inner"
                                     style={{ background: swatch }}
                                   />
-                                  <span className="font-medium truncate">
-                                    {idx + 1}. {preset.label}
-                                  </span>
+                                  <span className="font-medium truncate">{preset.label}</span>
                                 </span>
                                 <span className="text-[10px] opacity-65 truncate">
-                                  {preset.id === 'bismuth'
-                                    ? 'Prism'
-                                    : preset.id === 'cobalt'
-                                    ? 'Anodized'
-                                    : 'Metal'}
+                                  {preset.categoryTag}
                                 </span>
                               </button>
                             );
@@ -3774,7 +3830,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                             className="w-full text-left px-2.5 py-1 hover:bg-red-600 hover:text-white flex items-center gap-2 opacity-85"
                           >
                             <X className="w-3.5 h-3.5 shrink-0" />
-                            <span>Remove Metallic Effect</span>
+                            <span>Remove Effect</span>
                           </button>
                         </div>
                       )}
@@ -7566,6 +7622,183 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     <span className="w-3.5 h-3.5" />
                     <span>Delete All Constraints</span>
                   </button>
+                </div>
+              )}
+
+              {/* 3D Modeling Dropdown Menu */}
+              {activeMenu === 'modeling3d' && item.key === 'modeling3d' && (
+                <div
+                  className={`absolute left-0 top-full mt-0.5 w-64 rounded-xs shadow-xl py-1 z-50 text-xs border ${
+                    isDark
+                      ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                      : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                  }`}
+                >
+                  <button
+                    onMouseEnter={() => setActive3DSubmenu(null)}
+                    onClick={() => {
+                      on3DAction?.('open');
+                      setActiveMenu(null);
+                    }}
+                    className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${
+                      isDark ? 'hover:bg-zinc-700' : 'hover:bg-[#c9ced4]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 font-semibold">
+                      <Box className="w-3.5 h-3.5 text-sky-500" />
+                      <span>Open 3D Modeling Studio</span>
+                    </span>
+                  </button>
+
+                  <div className={`h-px my-1 ${isDark ? 'bg-zinc-600' : 'bg-zinc-300'}`} />
+
+                  {/* 1. Modeling */}
+                  <div className="relative" onMouseEnter={() => setActive3DSubmenu('modeling')}>
+                    <button
+                      onClick={() => {
+                        on3DAction?.('section', 'modeling');
+                        setActiveMenu(null);
+                      }}
+                      className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${
+                        isDark ? 'hover:bg-zinc-700' : 'hover:bg-[#c9ced4]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <span className="w-4 h-4 rounded-xs bg-sky-500/15 text-sky-500 text-[10px] font-bold flex items-center justify-center">
+                          1
+                        </span>
+                        <span>Modeling</span>
+                      </span>
+                      <span className="text-[10px] opacity-70">▶</span>
+                    </button>
+                    {active3DSubmenu === 'modeling' && (
+                      <div
+                        className={`absolute left-full top-0 ml-0.5 w-56 max-h-96 overflow-y-auto rounded-xs shadow-xl py-1 z-50 border ${
+                          isDark
+                            ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                            : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                        }`}
+                      >
+                        <button
+                          onClick={() => {
+                            on3DAction?.('extrude_2d');
+                            setActiveMenu(null);
+                          }}
+                          className="w-full text-left px-3 py-1.5 hover:bg-[#0078d7] hover:text-white flex items-center justify-between font-medium"
+                        >
+                          <span>Extrude 2D Selection → 3D</span>
+                        </button>
+                        <div className={`h-px my-1 ${isDark ? 'bg-zinc-600' : 'bg-zinc-300'}`} />
+                        {PRIMITIVE_CATALOG.map((prim) => (
+                          <button
+                            key={prim.kind}
+                            onClick={() => {
+                              on3DAction?.('primitive', prim.kind);
+                              setActiveMenu(null);
+                            }}
+                            className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex items-center justify-between"
+                          >
+                            <span>Add {prim.label}</span>
+                            <span className="text-[10px] opacity-60 capitalize">{prim.group}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 2. Modifiers */}
+                  <div className="relative" onMouseEnter={() => setActive3DSubmenu('modifiers')}>
+                    <button
+                      onClick={() => {
+                        on3DAction?.('section', 'modifiers');
+                        setActiveMenu(null);
+                      }}
+                      className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${
+                        isDark ? 'hover:bg-zinc-700' : 'hover:bg-[#c9ced4]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <span className="w-4 h-4 rounded-xs bg-amber-500/15 text-amber-500 text-[10px] font-bold flex items-center justify-center">
+                          2
+                        </span>
+                        <span>Modifiers</span>
+                      </span>
+                      <span className="text-[10px] opacity-70">▶</span>
+                    </button>
+                    {active3DSubmenu === 'modifiers' && (
+                      <div
+                        className={`absolute left-full top-0 ml-0.5 w-60 max-h-96 overflow-y-auto rounded-xs shadow-xl py-1 z-50 border ${
+                          isDark
+                            ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                            : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                        }`}
+                      >
+                        {MODIFIER_CATALOG.map((mod) => (
+                          <button
+                            key={mod.type}
+                            onClick={() => {
+                              on3DAction?.('modifier', mod.type);
+                              setActiveMenu(null);
+                            }}
+                            className="w-full text-left px-3 py-1.5 hover:bg-[#0078d7] hover:text-white flex flex-col"
+                          >
+                            <span className="font-medium">{mod.label}</span>
+                            <span className="text-[10px] opacity-75">{mod.summary}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 3. Materials */}
+                  <div className="relative" onMouseEnter={() => setActive3DSubmenu('materials')}>
+                    <button
+                      onClick={() => {
+                        on3DAction?.('section', 'materials');
+                        setActiveMenu(null);
+                      }}
+                      className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${
+                        isDark ? 'hover:bg-zinc-700' : 'hover:bg-[#c9ced4]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <span className="w-4 h-4 rounded-xs bg-emerald-500/15 text-emerald-500 text-[10px] font-bold flex items-center justify-center">
+                          3
+                        </span>
+                        <span>Materials</span>
+                      </span>
+                      <span className="text-[10px] opacity-70">▶</span>
+                    </button>
+                    {active3DSubmenu === 'materials' && (
+                      <div
+                        className={`absolute left-full top-0 ml-0.5 w-52 max-h-96 overflow-y-auto rounded-xs shadow-xl py-1 z-50 border ${
+                          isDark
+                            ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                            : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                        }`}
+                      >
+                        {MATERIAL_PRESET_ORDER.map((presetId) => {
+                          const preset = MATERIAL_PRESETS[presetId];
+                          return (
+                            <button
+                              key={presetId}
+                              onClick={() => {
+                                on3DAction?.('material', presetId);
+                                setActiveMenu(null);
+                              }}
+                              className="w-full text-left px-3 py-1.5 hover:bg-[#0078d7] hover:text-white flex items-center gap-2"
+                            >
+                              <span
+                                className="w-3.5 h-3.5 rounded-full border border-black/20 shrink-0"
+                                style={{ background: preset.swatchCss }}
+                              />
+                              <span>{preset.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -12483,9 +12716,29 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
           <span className="text-[11px] font-medium">Home</span>
         </button>
 
+        {/* 3D Modeling Tab */}
+        <button
+          onClick={onOpen3DModeling}
+          title="3D Modeling Studio (Modeling, Modifiers & Materials)"
+          className={`flex items-center gap-1.5 px-2.5 py-1 text-xs border-r transition cursor-pointer ${
+            isDark ? 'border-[#646870]' : 'border-[#cbced4]'
+          } ${
+            show3DModelingTab && !showWelcomeScreen
+              ? isDark
+                ? 'bg-[#5c6068] font-semibold text-sky-300 border-t-2 border-t-sky-400'
+                : 'bg-[#cfe4fc] font-semibold text-zinc-950 border-t-2 border-t-sky-600'
+              : isDark
+              ? 'text-zinc-200 hover:bg-[#575b63]'
+              : 'text-zinc-700 hover:bg-zinc-200'
+          }`}
+        >
+          <Box className="w-3.5 h-3.5 shrink-0 text-sky-500" />
+          <span className="text-[11px] font-medium">3D Modeling</span>
+        </button>
+
         {/* Document Tabs */}
         {docTabs.map((tab) => {
-          const isActive = tab === activeDocTab && !showWelcomeScreen;
+          const isActive = tab === activeDocTab && !showWelcomeScreen && !show3DModelingTab;
           return (
             <div
               key={tab}

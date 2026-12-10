@@ -40,6 +40,12 @@ import { ExportModal } from './components/ExportModal';
 import { SettingsModal } from './components/SettingsModal';
 import { PageSetupModal } from './components/PageSetupModal';
 import { importFromJSON, extractImportObjectFromFile, exportAsSVG, exportAsPNG, exportAsPDF, exportAsNDR, exportAsDWG } from './utils/exportUtils';
+import {
+  isDesktopApp,
+  registerDesktopFileOpenHandler,
+  syncDesktopDirtyState,
+  syncDesktopWindowTitle,
+} from './utils/desktopBridge';
 import { pxToUnit, UNITS_DATA, parseMeasurementToPx } from './utils/units';
 import { separateObjectToCmykPlates } from './utils/cmykSeparation';
 import {
@@ -100,12 +106,18 @@ import { FountainFillModal } from './components/FountainFillModal';
 import { OutlineColorModal } from './components/OutlineColorModal';
 import { MetallicTextModal } from './components/MetallicTextModal';
 import {
-  DEFAULT_METALLIC_CONFIG,
   METALLIC_PRESETS,
   applyMetallicEffectToSelection,
-  readMetallicConfigFromObject,
+  getPresetDefaultConfig,
   removeMetallicEffectFromSelection,
 } from './utils/metallicEffect';
+import { Studio3DWorkspace, Studio3DWorkspaceHandle } from './components/Studio3DWorkspace';
+import type {
+  MaterialPresetId,
+  ModifierType,
+  Primitive3DKind,
+  Studio3DSection,
+} from './types/three3d';
 import { ParametersManagerModal } from './components/ParametersManagerModal';
 import {
   EMPTY_PARAMETRIC_STATE,
@@ -208,6 +220,14 @@ export default function App() {
   const [docTabs, setDocTabs] = useState<string[]>(['Untitled-1']);
   const [activeDocTab, setActiveDocTab] = useState<string>('Untitled-1');
   const [showWelcomeScreen, setShowWelcomeScreen] = useState<boolean>(true);
+  const [show3DModelingTab, setShow3DModelingTab] = useState<boolean>(false);
+  const [hasOpened3DTab, setHasOpened3DTab] = useState<boolean>(false);
+  const [initial3DSection, setInitial3DSection] = useState<Studio3DSection>('modeling');
+  const studio3DRef = useRef<Studio3DWorkspaceHandle | null>(null);
+  const pending3DActionRef = useRef<{
+    action: 'open' | 'section' | 'primitive' | 'modifier' | 'material' | 'extrude_2d';
+    payload?: string;
+  } | null>(null);
 
   const [pages, setPages] = useState<PageConfig[]>([
     {
@@ -502,8 +522,21 @@ export default function App() {
 
   useEffect(() => {
     const fileName = documentName || activeDocTab || 'Untitled-1';
-    document.title = `Nuradraw - ${fileName}${isDirty ? '*' : ''}`;
+    syncDesktopWindowTitle(fileName, isDirty);
+    syncDesktopDirtyState(isDirty);
   }, [documentName, activeDocTab, isDirty]);
+
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (isDirty) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty]);
 
   useEffect(() => {
     if (!canvas) return;
@@ -1183,6 +1216,7 @@ export default function App() {
     'name',
     'isPowerClip',
     'customType',
+    'isCombinedContentGroup',
     'powerClipData',
     'isLocked',
     'isCurve',
@@ -1247,6 +1281,9 @@ export default function App() {
     'isNotchedGroup',
     'notchConfig',
     'notchSource',
+    'subTargetCheck',
+    'cdrLayerName',
+    'cdrLayerIndex',
   ];
 
   // Push history state helper
@@ -6144,7 +6181,7 @@ export default function App() {
     if (!canvas) return;
     const activeObj = canvas.getActiveObject();
     if (!activeObj) {
-      alert('Please select an object first to place inside a PowerClip frame.');
+      showToast('Please select an object first to place inside a PowerClip frame.');
       return;
     }
 
@@ -6184,7 +6221,7 @@ export default function App() {
     }
     const isPC = target.isPowerClip || target.customType === 'powerclip';
     if (!isPC || target.type !== 'group') {
-      alert('Please select a PowerClip object to extract its contents.');
+      showToast('Please select a PowerClip object to extract its contents.');
       return;
     }
 
@@ -6282,7 +6319,7 @@ export default function App() {
     if (!group) return;
     const isPC = (group as any).isPowerClip || (group as any).customType === 'powerclip';
     if (!isPC || group.type !== 'group') {
-      alert('Please select a PowerClip object to edit.');
+      showToast('Please select a PowerClip object to edit.');
       return;
     }
 
@@ -6568,6 +6605,7 @@ export default function App() {
       if (targetJson) {
         try {
           await canvas.loadFromJSON(JSON.parse(targetJson));
+          canvas.forEachObject((obj) => disableObjectCaching(obj));
         } catch {
           canvas.clear();
         }
@@ -7506,38 +7544,58 @@ export default function App() {
     showToast('Cleared recent saved files list');
   }, [showToast]);
 
-  // Open project file (.ndr / .nuradraw / .json / .svg)
+  const openProjectFileObject = useCallback(
+    async (file: File) => {
+      if (!canvas) return;
+      const success = await importFromJSON(file, canvas, (loadedConfig, fullMeta) => {
+        if (fullMeta?.pages && fullMeta.pages.length > 0) {
+          pageCanvasesRef.current = fullMeta.pageCanvases || {};
+          setPages(fullMeta.pages);
+          setActivePageIndex(fullMeta.activePageIndex ?? 0);
+        } else {
+          pageCanvasesRef.current = {};
+          setPages([loadedConfig]);
+          setActivePageIndex(0);
+        }
+        const loadedParam = fullMeta?.parametricState || EMPTY_PARAMETRIC_STATE;
+        parametricStateRef.current = loadedParam;
+        setParametricState(loadedParam);
+      });
+      if (success) {
+        delete (canvas as any).__lastCdrSourceKind;
+        delete (canvas as any).__lastCdrError;
+        renameActiveDocTab(file.name);
+        const json = JSON.stringify(canvas.toObject(SERIALIZE_PROPERTIES as any));
+        lastSavedSnapshotRef.current = json;
+        setIsDirty(false);
+        setHasCanvasObjects(canvas.getObjects().length > 0);
+        recordRecentFile(file.name, json);
+        pushHistory();
+        socketService.sendCanvasUpdate(canvas.toJSON(), 'sync');
+        setShowWelcomeScreen(false);
+        setShow3DModelingTab(false);
+        showToast(`Opened "${file.name}"`);
+      } else {
+        const cdrErr = (canvas as any).__lastCdrError as string | undefined;
+        delete (canvas as any).__lastCdrError;
+        showToast(cdrErr || `Could not open "${file.name}" — unsupported or corrupted format`);
+      }
+    },
+    [canvas, renameActiveDocTab, recordRecentFile, pushHistory, showToast]
+  );
+
+  useEffect(() => {
+    if (!canvas) return;
+    return registerDesktopFileOpenHandler((file) => {
+      void openProjectFileObject(file);
+    });
+  }, [canvas, openProjectFileObject]);
+
+  // Open project file (.ndr / .nuradraw / .json / .svg / .cdr / .cmx)
   const handleOpenJSONFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !canvas) return;
-    const success = await importFromJSON(file, canvas, (loadedConfig, fullMeta) => {
-      if (fullMeta?.pages && fullMeta.pages.length > 0) {
-        pageCanvasesRef.current = fullMeta.pageCanvases || {};
-        setPages(fullMeta.pages);
-        setActivePageIndex(fullMeta.activePageIndex ?? 0);
-      } else {
-        pageCanvasesRef.current = {};
-        setPages([loadedConfig]);
-        setActivePageIndex(0);
-      }
-      const loadedParam = fullMeta?.parametricState || EMPTY_PARAMETRIC_STATE;
-      parametricStateRef.current = loadedParam;
-      setParametricState(loadedParam);
-    });
-    if (success) {
-      renameActiveDocTab(file.name);
-      const json = JSON.stringify(canvas.toObject(SERIALIZE_PROPERTIES as any));
-      lastSavedSnapshotRef.current = json;
-      setIsDirty(false);
-      setHasCanvasObjects(canvas.getObjects().length > 0);
-      recordRecentFile(file.name, json);
-      pushHistory();
-      socketService.sendCanvasUpdate(canvas.toJSON(), 'sync');
-      setShowWelcomeScreen(false);
-      showToast(`Opened "${file.name}"`);
-    } else {
-      showToast(`Could not open "${file.name}" — unsupported or corrupted format`);
-    }
+    await openProjectFileObject(file);
     e.target.value = '';
   };
 
@@ -7604,11 +7662,30 @@ export default function App() {
         }
       }
 
-      disableObjectCaching(obj);
-      ensureObjectId(obj, current.fileName);
-      canvas.add(obj);
-      canvas.setActiveObject(obj);
-      setSelectedObject(obj);
+      const finalBr = obj.getBoundingRect();
+      if ((obj as any).__cdrImportWrapper && obj.type === 'group') {
+        const grp = obj as fabric.Group;
+        const children = grp.removeAll();
+        children.forEach((child) => {
+          disableObjectCaching(child);
+          ensureObjectId(child, current.fileName);
+          canvas.add(child);
+        });
+        if (children.length > 1) {
+          const sel = new fabric.ActiveSelection(children, { canvas });
+          canvas.setActiveObject(sel);
+          setSelectedObject(sel);
+        } else if (children[0]) {
+          canvas.setActiveObject(children[0]);
+          setSelectedObject(children[0]);
+        }
+      } else {
+        disableObjectCaching(obj);
+        ensureObjectId(obj, current.fileName);
+        canvas.add(obj);
+        canvas.setActiveObject(obj);
+        setSelectedObject(obj);
+      }
       setPendingImport(null);
       if (activeTool !== 'pick') {
         setActiveTool('pick');
@@ -7616,7 +7693,6 @@ export default function App() {
       canvas.requestRenderAll();
       pushHistory(`Import ${current.fileName}`);
       socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'add');
-      const finalBr = obj.getBoundingRect();
       showToast(`Imported "${current.fileName}" (${Math.round(finalBr.width)}×${Math.round(finalBr.height)} px)`);
     },
     [canvas, activeTool, pushHistory, showToast]
@@ -7658,6 +7734,13 @@ export default function App() {
           if (extracted) {
             queuePendingImportObject(extracted, file.name, 'vector');
           } else {
+            const cdrErr = (file as any).__cdrError as string | undefined;
+            if (cdrErr || lower.endsWith('.cdr') || lower.endsWith('.cmx')) {
+              showToast(
+                cdrErr || `Could not parse "${file.name}" into raw editable vector paths.`
+              );
+              return;
+            }
             const ok = await importFromJSON(file, canvas, (loadedConfig, fullMeta) => {
               if (fullMeta?.pages && fullMeta.pages.length > 0) {
                 pageCanvasesRef.current = fullMeta.pageCanvases || {};
@@ -7807,6 +7890,7 @@ export default function App() {
           setIsDirty(false);
           setHasCanvasObjects(canvas.getObjects().length > 0);
           setShowWelcomeScreen(false);
+          setShow3DModelingTab(false);
           pushHistory();
           showToast(`Opened recent file "${name}"`);
         } catch {}
@@ -8256,6 +8340,7 @@ export default function App() {
       setSelectedObject(null);
       setHasCanvasObjects(canvas.getObjects().length > 0);
       setShowWelcomeScreen(false);
+      setShow3DModelingTab(false);
       setIsDirty(true);
       showToast(`Merged ${mergedJsons.length} records into "${newTabName}" (${mergedJsons.length} pages)`);
     } catch {
@@ -8411,6 +8496,7 @@ export default function App() {
       setDocTabs([]);
       setActiveDocTab('');
       setDocumentName('');
+      setShow3DModelingTab(false);
       setShowWelcomeScreen(true);
     }
   }, [docTabs, activeDocTab, canvas, restoreTabSnapshot]);
@@ -8439,6 +8525,7 @@ export default function App() {
     setDocTabs([]);
     setActiveDocTab('');
     setDocumentName('');
+    setShow3DModelingTab(false);
     setShowWelcomeScreen(true);
   }, [canvas, pageConfig]);
 
@@ -8472,10 +8559,12 @@ export default function App() {
     setActiveDocTab(newName);
     setDocumentName(newName);
     setShowWelcomeScreen(false);
+    setShow3DModelingTab(false);
   };
 
   const handleSelectDocTab = (tab: string) => {
     setShowWelcomeScreen(false);
+    setShow3DModelingTab(false);
     if (tab === activeDocTab) return;
     if (activeDocTab) {
       saveCurrentTabSnapshot(activeDocTab);
@@ -8513,6 +8602,7 @@ export default function App() {
       setDocTabs([]);
       setActiveDocTab('');
       setDocumentName('');
+      setShow3DModelingTab(false);
       setShowWelcomeScreen(true);
     }
   };
@@ -8520,6 +8610,119 @@ export default function App() {
   const handleNewDocTab = () => {
     handleNewDocument();
   };
+
+  const dispatch3DActionToStudio = useCallback(
+    (
+      action: 'open' | 'section' | 'primitive' | 'modifier' | 'material' | 'extrude_2d',
+      payload?: string
+    ) => {
+      const handle = studio3DRef.current;
+      if (!handle) return false;
+      switch (action) {
+        case 'section':
+          if (payload === 'modeling' || payload === 'modifiers' || payload === 'materials') {
+            handle.setSection(payload);
+          }
+          break;
+        case 'primitive':
+          handle.setSection('modeling');
+          if (payload) handle.addPrimitive(payload as Primitive3DKind);
+          break;
+        case 'modifier':
+          handle.setSection('modifiers');
+          if (payload) handle.addModifier(payload as ModifierType);
+          break;
+        case 'material':
+          handle.setSection('materials');
+          if (payload) handle.applyMaterialPreset(payload as MaterialPresetId);
+          break;
+        case 'extrude_2d':
+          handle.setSection('modeling');
+          handle.extrudeFrom2D();
+          break;
+        case 'open':
+        default:
+          break;
+      }
+      return true;
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!hasOpened3DTab || !pending3DActionRef.current) return;
+    const queued = pending3DActionRef.current;
+    const id = window.requestAnimationFrame(() => {
+      if (dispatch3DActionToStudio(queued.action, queued.payload)) {
+        pending3DActionRef.current = null;
+      }
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [hasOpened3DTab, show3DModelingTab, dispatch3DActionToStudio]);
+
+  const handleOpen3DModeling = useCallback(() => {
+    setShowWelcomeScreen(false);
+    setHasOpened3DTab(true);
+    setShow3DModelingTab(true);
+  }, []);
+
+  const handle3DAction = useCallback(
+    (
+      action: 'open' | 'section' | 'primitive' | 'modifier' | 'material' | 'extrude_2d',
+      payload?: string
+    ) => {
+      if (
+        action === 'section' &&
+        (payload === 'modeling' || payload === 'modifiers' || payload === 'materials')
+      ) {
+        setInitial3DSection(payload);
+      } else if (action === 'primitive' || action === 'extrude_2d') {
+        setInitial3DSection('modeling');
+      } else if (action === 'modifier') {
+        setInitial3DSection('modifiers');
+      } else if (action === 'material') {
+        setInitial3DSection('materials');
+      }
+
+      setShowWelcomeScreen(false);
+      setHasOpened3DTab(true);
+      setShow3DModelingTab(true);
+
+      if (!dispatch3DActionToStudio(action, payload)) {
+        pending3DActionRef.current = { action, payload };
+      }
+    },
+    [dispatch3DActionToStudio]
+  );
+
+  const handleRender3DSnapshotTo2D = useCallback(
+    async (dataUrl: string) => {
+      if (!canvas) return;
+      try {
+        const img = await fabric.FabricImage.fromURL(dataUrl);
+        const maxW = Math.min(pageConfig.width * 0.72, 520);
+        const scale = img.width && img.width > maxW ? maxW / img.width : 0.65;
+        img.set({
+          left: Math.max(40, pageConfig.width / 2 - ((img.width || 400) * scale) / 2),
+          top: Math.max(40, pageConfig.height / 2 - ((img.height || 300) * scale) / 2),
+          scaleX: scale,
+          scaleY: scale,
+        });
+        ensureObjectId(img, '3D Studio Render');
+        canvas.add(img);
+        canvas.setActiveObject(img);
+        setSelectedObject(img);
+        canvas.requestRenderAll();
+        pushHistory('Insert 3D Studio Render');
+        setShow3DModelingTab(false);
+        setShowWelcomeScreen(false);
+        showToast('Sent 3D render to active 2D document');
+      } catch {
+        showToast('Could not insert 3D snapshot onto 2D canvas');
+      }
+    },
+    [canvas, pageConfig.width, pageConfig.height, pushHistory, showToast]
+  );
 
   // Docker toggle helper
   const handleToggleDocker = (dockerName: string) => {
@@ -8835,16 +9038,20 @@ export default function App() {
           setMetallicInitialPreset(presetId);
           setShowMetallicModal(true);
           if (activeObjs.length === 0) {
-            showToast('Select any Text or Object first to apply Metallic Effect');
+            showToast('Select any Text or Object first to apply Effect');
             return;
           }
-          const existing = readMetallicConfigFromObject(activeObjs[0]);
-          const nextCfg = { ...DEFAULT_METALLIC_CONFIG, ...existing, preset: presetId };
+          const existing = (activeObjs[0] as any)?.metallicEffectConfig;
+          const nextCfg =
+            existing && existing.preset === presetId
+              ? { ...getPresetDefaultConfig(presetId), ...existing }
+              : getPresetDefaultConfig(presetId);
           applyMetallicEffectToSelection(canvas, nextCfg);
           setSelectedObject(canvas.getActiveObject() || null);
-          pushHistory(`Metallic ${METALLIC_PRESETS[presetId].label}`);
+          const label = METALLIC_PRESETS[presetId]?.label || presetId;
+          pushHistory(`${label} Effect`);
           socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
-          showToast(`Applied ${METALLIC_PRESETS[presetId].label} metallic effect`);
+          showToast(`Applied ${label} effect`);
           break;
         }
 
@@ -9274,8 +9481,14 @@ export default function App() {
         onSelectDocTab={handleSelectDocTab}
         onCloseDocTab={handleCloseDocTab}
         onNewDocTab={handleNewDocTab}
-        onOpenWelcome={() => setShowWelcomeScreen(true)}
+        onOpenWelcome={() => {
+          setShow3DModelingTab(false);
+          setShowWelcomeScreen(true);
+        }}
         showWelcomeScreen={showWelcomeScreen}
+        show3DModelingTab={show3DModelingTab}
+        onOpen3DModeling={handleOpen3DModeling}
+        on3DAction={handle3DAction}
         onNewFromTemplate={() => setShowTemplateModal(true)}
         onOpenFromCloud={() => setShowCloudModal(true)}
         recentFiles={recentFiles}
@@ -9774,7 +9987,10 @@ export default function App() {
                   </button>
                   {docTabs.length > 0 && activeDocTab && (
                     <button
-                      onClick={() => setShowWelcomeScreen(false)}
+                      onClick={() => {
+                        setShow3DModelingTab(false);
+                        setShowWelcomeScreen(false);
+                      }}
                       className="px-4 py-2 bg-[#0078d7] hover:bg-[#0063b1] text-white text-xs font-semibold rounded transition cursor-pointer whitespace-nowrap"
                     >
                       Open {activeDocTab}
@@ -9795,6 +10011,7 @@ export default function App() {
                         !hasCanvasObjects &&
                         !isDirty;
                       if (isFreshInitial) {
+                        setShow3DModelingTab(false);
                         setShowWelcomeScreen(false);
                       } else {
                         handleNewDocument();
@@ -10023,6 +10240,7 @@ export default function App() {
                   <div className="flex items-center gap-3">
                     <button
                       onClick={() => {
+                        setShow3DModelingTab(false);
                         setShowWelcomeScreen(false);
                         setActiveDocker('ai_generate');
                       }}
@@ -10218,6 +10436,19 @@ export default function App() {
               )}
             </div>
           </div>
+        )}
+
+        {/* Dedicated 3D Modeling Studio Tab (1. Modeling, 2. Modifiers, 3. Materials) */}
+        {hasOpened3DTab && (
+          <Studio3DWorkspace
+            ref={studio3DRef}
+            visible={show3DModelingTab && !showWelcomeScreen}
+            theme={theme}
+            active2DObject={selectedObject}
+            onRenderSnapshotTo2D={handleRender3DSnapshotTo2D}
+            onToast={showToast}
+            initialSection={initial3DSection}
+          />
         )}
 
         {/* Collapsible Right Dockers System with Vertical Tab Strip (Matches image_e6758737.png) */}
@@ -10727,6 +10958,7 @@ export default function App() {
                       lastSavedSnapshotRef.current = JSON.stringify(doc.canvasData);
                       setIsDirty(false);
                       setHasCanvasObjects(canvas.getObjects().length > 0);
+                      setShow3DModelingTab(false);
                       setShowWelcomeScreen(false);
                       setShowCloudModal(false);
                       showToast(`Loaded "${doc.name}" from Cloud`);

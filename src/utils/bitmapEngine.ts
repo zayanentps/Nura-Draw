@@ -663,8 +663,9 @@ function quantizeImagePalette(
   const labels = new Int32Array(total).fill(-1);
   const kTarget = Math.max(2, Math.min(64, Math.round(targetColors)));
 
-  // Detect 3x3 interior pixels vs anti-aliased edge transition pixels so AA border grays don't steal palette slots
+  // Detect 3x3 interior pixels vs true 1px stroke extrema vs intermediate anti-aliased transition pixels
   const isEdgePx = new Uint8Array(total);
+  const isExtremumPx = new Uint8Array(total);
   let opaqueCount = 0;
   let interiorCount = 0;
 
@@ -679,7 +680,10 @@ function quantizeImagePalette(
       const r0 = data[pi],
         g0 = data[pi + 1],
         b0 = data[pi + 2];
+      const lum0 = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
       let maxDiff = 0;
+      let minNbLum = lum0;
+      let maxNbLum = lum0;
       const x0 = Math.max(0, x - 1);
       const x1 = Math.min(gw - 1, x + 1);
       for (let ny = y0; ny <= y1; ny++) {
@@ -688,15 +692,23 @@ function quantizeImagePalette(
           const ni = (ny * gw + nx) * 4;
           if (data[ni + 3] < 96) {
             maxDiff = 999;
+            maxNbLum = 255;
             break;
           }
           const d = Math.abs(data[ni] - r0) + Math.abs(data[ni + 1] - g0) + Math.abs(data[ni + 2] - b0);
           if (d > maxDiff) maxDiff = d;
+          const nLum = 0.299 * data[ni] + 0.587 * data[ni + 1] + 0.114 * data[ni + 2];
+          if (nLum < minNbLum) minNbLum = nLum;
+          if (nLum > maxNbLum) maxNbLum = nLum;
         }
         if (maxDiff >= 999) break;
       }
       if (maxDiff > 36) {
         isEdgePx[i] = 1;
+        // Thin 1px dark/bright strokes are local luminance extrema rather than intermediate AA fringe grays
+        if (lum0 <= minNbLum + 10 || lum0 >= maxNbLum - 10) {
+          isExtremumPx[i] = 1;
+        }
       } else {
         interiorCount++;
       }
@@ -720,7 +732,7 @@ function quantizeImagePalette(
   for (let i = 0; i < total; i++) {
     const pi = i * 4;
     if (data[pi + 3] < 96) continue;
-    if (interiorOnly && isEdgePx[i]) continue;
+    if (interiorOnly && isEdgePx[i] && !isExtremumPx[i]) continue;
     const r = data[pi],
       g = data[pi + 1],
       b = data[pi + 2];
@@ -729,10 +741,11 @@ function quantizeImagePalette(
       if (!exactMap.has(ek)) exactMap.set(ek, [r, g, b]);
     }
     const hk = ((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2);
-    binWeight[hk] += 1.0;
-    binR[hk] += r;
-    binG[hk] += g;
-    binB[hk] += b;
+    const w = isEdgePx[i] ? 0.65 : 1.0;
+    binWeight[hk] += w;
+    binR[hk] += r * w;
+    binG[hk] += g * w;
+    binB[hk] += b * w;
   }
 
   let centroids: Array<{ r: number; g: number; b: number }> = [];
@@ -2245,54 +2258,91 @@ function buildTopologySafePathForLoop(
   return { d: d + 'Z', nodes };
 }
 
-function traceCenterlineVector(
-  data: Uint8ClampedArray,
-  gw: number,
-  gh: number,
-  sw: number,
-  sh: number,
-  options: TraceOptions
-): TraceResult {
-  const lum = new Float32Array(gw * gh);
-  const sat = new Float32Array(gw * gh);
-  for (let i = 0; i < gw * gh; i++) {
-    const pi = i * 4;
-    if (data[pi + 3] < 40) {
-      lum[i] = 255;
-      sat[i] = 0;
-    } else {
-      const r = data[pi],
-        g = data[pi + 1],
-        b = data[pi + 2];
-      lum[i] = 0.299 * r + 0.587 * g + 0.114 * b;
-      const mx = Math.max(r, g, b);
-      const mn = Math.min(r, g, b);
-      sat[i] = mx > 0 ? (mx - mn) / mx : 0;
-    }
-  }
-
-  // Adaptive local + global ink detection prevents turning solid dark fills into hollow outline borders
-  const bin = new Uint8Array(gw * gh);
-  const lumThresh = 148 - (100 - options.detail) * 0.55;
-  const localContrastThresh = 22 - (options.detail / 100) * 10;
-
-  for (let y = 2; y < gh - 2; y++) {
-    for (let x = 2; x < gw - 2; x++) {
+function pruneSkeletonElbowsAndSpurs(bin: Uint8Array, gw: number, gh: number, maxSpurLen = 2): void {
+  // 1. Remove redundant 4-connected corner elbows along 1px diagonal staircases while keeping strict 8-connectivity
+  for (let y = 1; y < gh - 1; y++) {
+    for (let x = 1; x < gw - 1; x++) {
       const idx = y * gw + x;
-      const cLum = lum[idx];
-      // 5-tap wide local max background luminance checks thin faint strokes without outlining solid dark fills
-      const localBg =
-        (lum[idx - 2] + lum[idx + 2] + lum[idx - 2 * gw] + lum[idx + 2 * gw] + cLum) * 0.2;
-      if (
-        cLum < lumThresh ||
-        (localBg - cLum > localContrastThresh && cLum < 225) ||
-        (sat[idx] > 0.32 && cLum < 218)
-      ) {
-        bin[idx] = 1;
+      if (!bin[idx]) continue;
+      const n = bin[idx - gw];
+      const e = bin[idx + 1];
+      const s = bin[idx + gw];
+      const w = bin[idx - 1];
+      const nw = bin[idx - gw - 1];
+      const ne = bin[idx - gw + 1];
+      const se = bin[idx + gw + 1];
+      const sw = bin[idx + gw - 1];
+      const cnt = n + e + s + w + nw + ne + se + sw;
+      if (cnt !== 2 && cnt !== 3) continue;
+
+      const isPureElbow =
+        (n && e && !s && !w && !sw) ||
+        (e && s && !w && !n && !nw) ||
+        (s && w && !n && !e && !ne) ||
+        (w && n && !e && !s && !se);
+      if (isPureElbow) {
+        bin[idx] = 0;
       }
     }
   }
 
+  // 2. Prune 1..maxSpurLen pixel whiskers ending at deg==1 connected to deg>=3 junctions
+  if (maxSpurLen <= 0) return;
+  const dirs = [1, 1 + gw, gw, -1 + gw, -1, -1 - gw, -gw, 1 - gw];
+  const getNbs = (idx: number): number[] => {
+    const x = idx % gw;
+    const y = (idx - x) / gw;
+    const out: number[] = [];
+    for (let dy = -1; dy <= 1; dy++) {
+      const ny = y + dy;
+      if (ny < 0 || ny >= gh) continue;
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = x + dx;
+        if (nx < 0 || nx >= gw) continue;
+        const ni = ny * gw + nx;
+        if (bin[ni]) out.push(ni);
+      }
+    }
+    return out;
+  };
+  void dirs;
+
+  for (let y = 0; y < gh; y++) {
+    for (let x = 0; x < gw; x++) {
+      const start = y * gw + x;
+      if (!bin[start]) continue;
+      const nbs0 = getNbs(start);
+      if (nbs0.length !== 1) continue;
+
+      const trail: number[] = [start];
+      let prev = start;
+      let cur = nbs0[0];
+      let hitJunction = false;
+      for (let step = 0; step < maxSpurLen; step++) {
+        const cNbs = getNbs(cur);
+        if (cNbs.length >= 3) {
+          hitJunction = true;
+          break;
+        }
+        if (cNbs.length !== 2) break;
+        trail.push(cur);
+        const nxt = cNbs[0] === prev ? cNbs[1] : cNbs[0];
+        prev = cur;
+        cur = nxt;
+      }
+      if (hitJunction && trail.length <= maxSpurLen) {
+        for (const p of trail) bin[p] = 0;
+      }
+    }
+  }
+}
+
+function traceSkeletonMaskToChains(
+  bin: Uint8Array,
+  gw: number,
+  gh: number
+): Array<{ pts: TracePt[]; closed: boolean }> {
   // Zhang-Suen morphological thinning up to 64 passes so thicker HD strokes reduce to exact 1px centerlines
   let changed = true;
   let passLimit = 64;
@@ -2338,6 +2388,8 @@ function traceCenterlineVector(
       }
     }
   }
+
+  pruneSkeletonElbowsAndSpurs(bin, gw, gh, 2);
 
   const visitedEdge = new Set<string>();
   const dirs8 = [
@@ -2403,7 +2455,12 @@ function traceCenterlineVector(
           prevIdx = curIdx;
           curIdx = nextIdx;
         }
-        if (pts.length >= 3) chains.push({ pts, closed });
+        if (pts.length >= 2) {
+          const chord = Math.hypot(pts[pts.length - 1].x - pts[0].x, pts[pts.length - 1].y - pts[0].y);
+          if (pts.length >= 3 || chord >= 1.5) {
+            chains.push({ pts, closed });
+          }
+        }
       }
     }
   }
@@ -2438,6 +2495,62 @@ function traceCenterlineVector(
       if (pts.length >= 4) chains.push({ pts, closed: curIdx === startIdx });
     }
   }
+
+  return chains;
+}
+
+function traceCenterlineVector(
+  data: Uint8ClampedArray,
+  gw: number,
+  gh: number,
+  sw: number,
+  sh: number,
+  options: TraceOptions
+): TraceResult {
+  const lum = new Float32Array(gw * gh);
+  const sat = new Float32Array(gw * gh);
+  for (let i = 0; i < gw * gh; i++) {
+    const pi = i * 4;
+    if (data[pi + 3] < 40) {
+      lum[i] = 255;
+      sat[i] = 0;
+    } else {
+      const r = data[pi],
+        g = data[pi + 1],
+        b = data[pi + 2];
+      lum[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+      const mx = Math.max(r, g, b);
+      const mn = Math.min(r, g, b);
+      sat[i] = mx > 0 ? (mx - mn) / mx : 0;
+    }
+  }
+
+  // Adaptive local + global ink detection prevents turning solid dark fills into hollow outline borders
+  const bin = new Uint8Array(gw * gh);
+  const lumThresh = 148 - (100 - options.detail) * 0.55;
+  const localContrastThresh = 22 - (options.detail / 100) * 10;
+
+  for (let y = 0; y < gh; y++) {
+    const ym = Math.max(0, y - 2);
+    const yp = Math.min(gh - 1, y + 2);
+    for (let x = 0; x < gw; x++) {
+      const xm = Math.max(0, x - 2);
+      const xp = Math.min(gw - 1, x + 2);
+      const idx = y * gw + x;
+      const cLum = lum[idx];
+      const localBg =
+        (lum[y * gw + xm] + lum[y * gw + xp] + lum[ym * gw + x] + lum[yp * gw + x] + cLum) * 0.2;
+      if (
+        cLum < lumThresh ||
+        (localBg - cLum > localContrastThresh && cLum < 230) ||
+        (sat[idx] > 0.32 && cLum < 218)
+      ) {
+        bin[idx] = 1;
+      }
+    }
+  }
+
+  const chains = traceSkeletonMaskToChains(bin, gw, gh);
 
   const scaleX = sw / gw;
   const scaleY = sh / gh;
@@ -2476,6 +2589,351 @@ function traceCenterlineVector(
     height: sh,
     nodeCount,
     colorUsedCount: 1,
+  };
+}
+
+/**
+ * Pure RGBA line-art / CAD dieline vectorizer:
+ * Separates thin 1px CAD wireframe strokes (single crisp vector stroke paths) from bold filled glyphs/logos
+ * (solid evenodd topology-safe vector shapes) without blurring or losing single-pixel horizontal/vertical lines.
+ */
+export function traceRawRgbaLineArtToVector(
+  data: Uint8ClampedArray,
+  gw: number,
+  gh: number
+): TraceResult {
+  const total = gw * gh;
+  if (total === 0) {
+    return { paths: [], width: gw, height: gh, nodeCount: 0, colorUsedCount: 0 };
+  }
+
+  // Estimate border background RGB
+  let bgR = 255,
+    bgG = 255,
+    bgB = 255,
+    bgCount = 0;
+  let sumR = 0,
+    sumG = 0,
+    sumB = 0;
+  const sampleBg = (x: number, y: number) => {
+    const pi = (y * gw + x) * 4;
+    if (data[pi + 3] >= 200) {
+      sumR += data[pi];
+      sumG += data[pi + 1];
+      sumB += data[pi + 2];
+      bgCount++;
+    }
+  };
+  for (let x = 0; x < gw; x++) {
+    sampleBg(x, 0);
+    if (gh > 1) sampleBg(x, gh - 1);
+  }
+  for (let y = 1; y < gh - 1; y++) {
+    sampleBg(0, y);
+    if (gw > 1) sampleBg(gw - 1, y);
+  }
+  if (bgCount > 0) {
+    bgR = sumR / bgCount;
+    bgG = sumG / bgCount;
+    bgB = sumB / bgCount;
+  }
+  const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+
+  const lum = new Float32Array(total);
+  const fgMask = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    const pi = i * 4;
+    if (data[pi + 3] < 48) {
+      lum[i] = 255;
+    } else {
+      lum[i] = 0.299 * data[pi] + 0.587 * data[pi + 1] + 0.114 * data[pi + 2];
+    }
+  }
+
+  // Crisp adaptive ink mask capturing 1px anti-aliased CAD edges without blooming into pure white
+  for (let y = 0; y < gh; y++) {
+    const y0 = Math.max(0, y - 2);
+    const y1 = Math.min(gh - 1, y + 2);
+    for (let x = 0; x < gw; x++) {
+      const idx = y * gw + x;
+      const pi = idx * 4;
+      if (data[pi + 3] < 48) continue;
+      const cLum = lum[idx];
+      let localMax = cLum;
+      const x0 = Math.max(0, x - 2);
+      const x1 = Math.min(gw - 1, x + 2);
+      for (let ny = y0; ny <= y1; ny++) {
+        for (let nx = x0; nx <= x1; nx++) {
+          const nl = lum[ny * gw + nx];
+          if (nl > localMax) localMax = nl;
+        }
+      }
+      const distBg =
+        Math.abs(data[pi] - bgR) + Math.abs(data[pi + 1] - bgG) + Math.abs(data[pi + 2] - bgB);
+      if (
+        (bgLum >= 200 && (cLum < 192 || localMax - cLum >= 26)) ||
+        (bgLum < 200 && distBg >= 48) ||
+        distBg >= 72
+      ) {
+        fgMask[idx] = 1;
+      }
+    }
+  }
+
+  // Group into 8-connected components so diagonal 1px strokes never split
+  const compIds = new Int32Array(total).fill(-1);
+  const queue = new Int32Array(total);
+  const comps: Array<{
+    id: number;
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+    pixels: number[];
+    interiorCount: number;
+    inkHex: string;
+  }> = [];
+
+  for (let start = 0; start < total; start++) {
+    if (!fgMask[start] || compIds[start] >= 0) continue;
+    const cid = comps.length;
+    let head = 0;
+    let tail = 0;
+    compIds[start] = cid;
+    queue[tail++] = start;
+
+    let minX = start % gw,
+      maxX = minX,
+      minY = (start - minX) / gw,
+      maxY = minY;
+    let interiorCount = 0;
+    const pixels: number[] = [];
+
+    while (head < tail) {
+      const idx = queue[head++];
+      pixels.push(idx);
+      const x = idx % gw;
+      const y = (idx - x) / gw;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+
+      const n4 =
+        (x > 0 ? fgMask[idx - 1] : 0) +
+        (x + 1 < gw ? fgMask[idx + 1] : 0) +
+        (y > 0 ? fgMask[idx - gw] : 0) +
+        (y + 1 < gh ? fgMask[idx + gw] : 0);
+      if (n4 === 4) interiorCount++;
+
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= gh) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = x + dx;
+          if (nx < 0 || nx >= gw) continue;
+          const ni = ny * gw + nx;
+          if (fgMask[ni] && compIds[ni] < 0) {
+            compIds[ni] = cid;
+            queue[tail++] = ni;
+          }
+        }
+      }
+    }
+
+    // Ignore lone 1px speckles unless elongated (>= 2px)
+    const span = Math.max(maxX - minX + 1, maxY - minY + 1);
+    if (pixels.length < 2 && span < 2) continue;
+
+    // Sample strongest-contrast core pixels for accurate ink color
+    const sorted = [...pixels].sort((a, b) =>
+      bgLum >= 128 ? lum[a] - lum[b] : lum[b] - lum[a]
+    );
+    const takeN = Math.max(1, Math.min(sorted.length, Math.ceil(sorted.length * 0.35)));
+    let cr = 0,
+      cg = 0,
+      cb = 0;
+    for (let k = 0; k < takeN; k++) {
+      const pi = sorted[k] * 4;
+      cr += data[pi];
+      cg += data[pi + 1];
+      cb += data[pi + 2];
+    }
+    const inkHex = rgbToHex(cr / takeN, cg / takeN, cb / takeN);
+
+    comps.push({ id: cid, minX, minY, maxX, maxY, pixels, interiorCount, inkHex });
+  }
+
+  const f = (v: number) => v.toFixed(2);
+  const paths: TraceResult['paths'] = [];
+  const usedColors = new Set<string>();
+  let nodeCount = 0;
+
+  for (const comp of comps) {
+    const cw = comp.maxX - comp.minX + 1 + 2; // +1px padding all around
+    const ch = comp.maxY - comp.minY + 1 + 2;
+    const ox = comp.minX - 1;
+    const oy = comp.minY - 1;
+    const interiorRatio = comp.interiorCount / Math.max(1, comp.pixels.length);
+
+    const isFilledSolidShape =
+      comp.interiorCount >= 10 && interiorRatio >= 0.14 && comp.pixels.length >= 24;
+
+    if (isFilledSolidShape) {
+      // Trace topology-safe closed outline (preserving counter holes in P, R, O, A, etc.)
+      const localIds = new Int32Array(cw * ch).fill(-1);
+      for (const idx of comp.pixels) {
+        const lx = (idx % gw) - ox;
+        const ly = Math.floor(idx / gw) - oy;
+        localIds[ly * cw + lx] = 0;
+      }
+      const { loopsByComp, vertexDegree } = extractTopologyLoops(localIds, cw, ch, 1);
+      const rawLoops = loopsByComp[0] || [];
+      const arcCache = new Map<string, { startPt: TracePt; segs: FittedSeg[] }>();
+      let compD = '';
+      for (const vks of rawLoops) {
+        const { d, nodes } = buildTopologySafePathForLoop(
+          vks,
+          cw + 1,
+          vertexDegree,
+          arcCache,
+          1,
+          1,
+          82,
+          28
+        );
+        if (d) {
+          // Shift loop from local padded coords into full image coordinates cleanly
+          const shiftedD = d.replace(/([MLC])\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)(?:\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?))?/g, (_, cmd, x1, y1, x2, y2, x3, y3) => {
+            const sx1 = (parseFloat(x1) + ox).toFixed(2);
+            const sy1 = (parseFloat(y1) + oy).toFixed(2);
+            if (cmd === 'C' && x2 !== undefined) {
+              const sx2 = (parseFloat(x2) + ox).toFixed(2);
+              const sy2 = (parseFloat(y2) + oy).toFixed(2);
+              const sx3 = (parseFloat(x3) + ox).toFixed(2);
+              const sy3 = (parseFloat(y3) + oy).toFixed(2);
+              return `C${sx1} ${sy1} ${sx2} ${sy2} ${sx3} ${sy3}`;
+            }
+            return `${cmd}${sx1} ${sy1}`;
+          });
+          compD += shiftedD;
+          nodeCount += nodes;
+        }
+      }
+      if (compD) {
+        usedColors.add(comp.inkHex);
+        paths.push({ d: compD, fill: comp.inkHex, stroke: '', strokeWidth: 0 });
+      }
+    } else {
+      // Trace crisp single-stroke wireframe / CAD centerline path
+      const localBin = new Uint8Array(cw * ch);
+      for (const idx of comp.pixels) {
+        const lx = (idx % gw) - ox;
+        const ly = Math.floor(idx / gw) - oy;
+        localBin[ly * cw + lx] = 1;
+      }
+      const chains = traceSkeletonMaskToChains(localBin, cw, ch);
+      for (const chain of chains) {
+        const simp = rdpSimplify(chain.pts, 0.68, chain.closed);
+        if (simp.length < 2) continue;
+
+        // Split wireframe polyline cleanly at any corner >= ~30deg (cos(v1, v2) > -0.86)
+        const nPts = simp.length;
+        const cornerIndices: number[] = [];
+        const sIdx = chain.closed ? 0 : 1;
+        const eIdx = chain.closed ? nPts : nPts - 1;
+        for (let i = sIdx; i < eIdx; i++) {
+          const p0 = simp[(i - 1 + nPts) % nPts];
+          const p1 = simp[i];
+          const p2 = simp[(i + 1) % nPts];
+          const v1x = p0.x - p1.x,
+            v1y = p0.y - p1.y;
+          const v2x = p2.x - p1.x,
+            v2y = p2.y - p1.y;
+          const l1 = Math.hypot(v1x, v1y);
+          const l2 = Math.hypot(v2x, v2y);
+          if (l1 > 0.5 && l2 > 0.5) {
+            const cos = (v1x * v2x + v1y * v2y) / (l1 * l2);
+            if (cos > -0.86) cornerIndices.push(i);
+          }
+        }
+
+        const segsOut: FittedSeg[] = [];
+        let firstPt = simp[0];
+        if (!chain.closed) {
+          const cuts = [0, ...cornerIndices, nPts - 1];
+          for (let k = 0; k < cuts.length - 1; k++) {
+            const a = cuts[k];
+            const b = cuts[k + 1];
+            if (b <= a) continue;
+            const piece = simp.slice(a, b + 1);
+            if (piece.length <= 3) {
+              for (let pi = 1; pi < piece.length; pi++) {
+                segsOut.push({ type: 'L', x: piece[pi].x, y: piece[pi].y });
+              }
+            } else {
+              const fitted = fitChainToFittedSegs(piece, false, 88, 22);
+              segsOut.push(...fitted.segs);
+            }
+          }
+        } else if (cornerIndices.length === 0) {
+          const fitted = fitChainToFittedSegs(simp, true, 88, 24);
+          firstPt = fitted.startPt;
+          segsOut.push(...fitted.segs);
+        } else {
+          firstPt = simp[cornerIndices[0]];
+          for (let k = 0; k < cornerIndices.length; k++) {
+            const a = cornerIndices[k];
+            const b = cornerIndices[(k + 1) % cornerIndices.length];
+            const piece: TracePt[] = [];
+            let cur = a;
+            let guard = nPts + 2;
+            while (guard-- > 0) {
+              piece.push(simp[cur]);
+              if (cur === b && piece.length > 1) break;
+              cur = (cur + 1) % nPts;
+            }
+            if (piece.length <= 3) {
+              for (let pi = 1; pi < piece.length; pi++) {
+                segsOut.push({ type: 'L', x: piece[pi].x, y: piece[pi].y });
+              }
+            } else {
+              const fitted = fitChainToFittedSegs(piece, false, 88, 22);
+              segsOut.push(...fitted.segs);
+            }
+          }
+        }
+
+        if (segsOut.length === 0) continue;
+        let dStr = `M${f(firstPt.x + ox)} ${f(firstPt.y + oy)}`;
+        nodeCount++;
+        for (const s of segsOut) {
+          if (s.type === 'L') {
+            dStr += `L${f(s.x + ox)} ${f(s.y + oy)}`;
+          } else {
+            dStr += `C${f(s.x1 + ox)} ${f(s.y1 + oy)} ${f(s.x2 + ox)} ${f(s.y2 + oy)} ${f(s.x + ox)} ${f(s.y + oy)}`;
+          }
+          nodeCount++;
+        }
+        if (chain.closed) dStr += 'Z';
+        usedColors.add(comp.inkHex);
+        paths.push({
+          d: dStr,
+          fill: '',
+          stroke: comp.inkHex,
+          strokeWidth: 1.25,
+        });
+      }
+    }
+  }
+
+  return {
+    paths,
+    width: gw,
+    height: gh,
+    nodeCount,
+    colorUsedCount: usedColors.size,
   };
 }
 
