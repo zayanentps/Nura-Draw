@@ -35,11 +35,32 @@ import { ColorPalette } from './components/ColorPalette';
 import { DocumentPaletteBar } from './components/DocumentPaletteBar';
 import { PaletteEditorModal } from './components/PaletteEditorModal';
 import { StatusBar } from './components/StatusBar';
-import { DockersSidebar, DockerId } from './components/dockers/DockersSidebar';
+import {
+  DockersSidebar,
+  DockerId,
+  DEFAULT_OPEN_DOCKERS,
+  isValidDockerId,
+} from './components/dockers/DockersSidebar';
 import { ExportModal } from './components/ExportModal';
 import { SettingsModal } from './components/SettingsModal';
 import { PageSetupModal } from './components/PageSetupModal';
 import { importFromJSON, extractImportObjectFromFile, exportAsSVG, exportAsPNG, exportAsPDF, exportAsNDR, exportAsDWG } from './utils/exportUtils';
+import {
+  writeSelectionToSystemClipboard,
+  readExternalClipboardFromDataTransfer,
+  readExternalClipboardViaAsyncApi,
+  placeParsedClipboardContentOnCanvas,
+  type ParsedClipboardContent,
+} from './utils/clipboardBridge';
+import { syncObjectEndpointControls } from './utils/lineEndpointControls';
+import { PdfImportModal } from './components/PdfImportModal';
+import {
+  extractPdfImportPlacementObject,
+  inspectPdfFile,
+  isPdfFile,
+  type PdfDocumentInspectResult,
+  type PdfImportMode,
+} from './utils/pdfImportEngine';
 import {
   isDesktopApp,
   registerDesktopFileOpenHandler,
@@ -113,10 +134,15 @@ import {
 } from './utils/metallicEffect';
 import { Studio3DWorkspace, Studio3DWorkspaceHandle } from './components/Studio3DWorkspace';
 import type {
+  Camera3DPreset,
+  Material3DConfig,
   MaterialPresetId,
+  ModifierItem,
   ModifierType,
   Primitive3DKind,
-  Studio3DSection,
+  Ribbon3DPopoverId,
+  Studio3DRibbonState,
+  TransformGizmoMode,
 } from './types/three3d';
 import { ParametersManagerModal } from './components/ParametersManagerModal';
 import {
@@ -220,9 +246,19 @@ export default function App() {
   const [docTabs, setDocTabs] = useState<string[]>(['Untitled-1']);
   const [activeDocTab, setActiveDocTab] = useState<string>('Untitled-1');
   const [showWelcomeScreen, setShowWelcomeScreen] = useState<boolean>(true);
+  const [is3DTabOpen, setIs3DTabOpen] = useState<boolean>(true);
   const [show3DModelingTab, setShow3DModelingTab] = useState<boolean>(false);
   const [hasOpened3DTab, setHasOpened3DTab] = useState<boolean>(false);
-  const [initial3DSection, setInitial3DSection] = useState<Studio3DSection>('modeling');
+  const [active3DRibbonPopover, setActive3DRibbonPopover] = useState<Ribbon3DPopoverId>(null);
+  const [studio3DState, setStudio3DState] = useState<Studio3DRibbonState>({
+    sceneObjects: [],
+    selectedObjectId: null,
+    gizmoMode: 'translate',
+    transformSpace: 'world',
+    snapEnabled: false,
+    wireOverlay: false,
+    webglError: null,
+  });
   const studio3DRef = useRef<Studio3DWorkspaceHandle | null>(null);
   const pending3DActionRef = useRef<{
     action: 'open' | 'section' | 'primitive' | 'modifier' | 'material' | 'extrude_2d';
@@ -445,9 +481,87 @@ export default function App() {
     localStorage.setItem('nuradraw_workspace_bg', color);
   };
 
-  // Dockers state - defaults to 'objects' open as shown in TraceDraw image_2b0a935b.png
-  const [activeDocker, setActiveDocker] = useState<DockerId | null>('objects');
-  const activeDockers = activeDocker ? [activeDocker] : [];
+  // Dockers state - persisted list of pinned tabs in sidebar + currently expanded docker
+  const [openDockers, setOpenDockers] = useState<DockerId[]>(() => {
+    try {
+      const raw = localStorage.getItem('nuradraw_open_dockers');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter((id): id is DockerId => typeof id === 'string' && isValidDockerId(id));
+          if (valid.length > 0) return Array.from(new Set(valid));
+        }
+      }
+    } catch {
+      // Ignore malformed storage
+    }
+    return DEFAULT_OPEN_DOCKERS;
+  });
+
+  const [activeDocker, setActiveDocker] = useState<DockerId | null>(() => {
+    try {
+      const raw = localStorage.getItem('nuradraw_active_docker');
+      if (raw === '__collapsed__') return null;
+      if (raw && isValidDockerId(raw)) return raw;
+    } catch {
+      // Ignore storage error
+    }
+    return 'objects';
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('nuradraw_open_dockers', JSON.stringify(openDockers));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [openDockers]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('nuradraw_active_docker', activeDocker === null ? '__collapsed__' : activeDocker);
+    } catch {
+      // Ignore quota errors
+    }
+  }, [activeDocker]);
+
+  // Keep activeDocker in openDockers if somehow opened outside the add helper
+  useEffect(() => {
+    if (activeDocker && !openDockers.includes(activeDocker)) {
+      setOpenDockers((prev) => (prev.includes(activeDocker) ? prev : [...prev, activeDocker]));
+    }
+  }, [activeDocker, openDockers]);
+
+  const openOrFocusDocker = useCallback((id: DockerId) => {
+    setOpenDockers((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    setActiveDocker(id);
+  }, []);
+
+  const toggleDockerById = useCallback((id: DockerId) => {
+    setOpenDockers((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    setActiveDocker((prev) => (prev === id ? null : id));
+  }, []);
+
+  const closeDockerById = useCallback((id: DockerId) => {
+    setOpenDockers((prev) => {
+      const idx = prev.indexOf(id);
+      if (idx === -1) return prev;
+      const next = prev.filter((d) => d !== id);
+      setActiveDocker((cur) => {
+        if (cur !== id) return cur;
+        if (next.length === 0) return null;
+        return next[Math.min(idx, next.length - 1)];
+      });
+      return next;
+    });
+  }, []);
+
+  const resetDockers = useCallback(() => {
+    setOpenDockers(DEFAULT_OPEN_DOCKERS);
+    setActiveDocker('objects');
+  }, []);
+
+  const activeDockers = openDockers;
 
   // Export Modal
   const [showExportModal, setShowExportModal] = useState<boolean>(false);
@@ -558,6 +672,11 @@ export default function App() {
     };
   }, [canvas]);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const [pdfImportPrompt, setPdfImportPrompt] = useState<{
+    file: File;
+    inspect: PdfDocumentInspectResult;
+  } | null>(null);
+  const [isImportingPdf, setIsImportingPdf] = useState<boolean>(false);
 
   const showToast = useCallback((msg: string) => {
     setFileToast(msg);
@@ -798,7 +917,11 @@ export default function App() {
   const [isFocusMode, setIsFocusMode] = useState<boolean>(false);
   const preFocusViewRef = useRef<{ zoom: number; vpt: number[] } | null>(null);
   const clipboardRef = useRef<fabric.FabricObject | null>(null);
-  const [canPaste, setCanPaste] = useState<boolean>(false);
+  const lastCopiedClipIdRef = useRef<string | null>(null);
+  const lastNativePasteTimeRef = useRef<number>(0);
+  const lastNativeCopyTimeRef = useRef<number>(0);
+  const prepareImportFileRef = useRef<(file: File) => Promise<void>>(async () => {});
+  const [canPaste, setCanPaste] = useState<boolean>(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Edit Menu Modals state
@@ -1387,7 +1510,7 @@ export default function App() {
     }, 200);
   }, []);
 
-  // Copy object to clipboard (Ctrl+C)
+  // Copy object to internal + OS system clipboard (Ctrl+C)
   const handleCopy = useCallback(async () => {
     if (!canvas) return;
     const activeObj = canvas.getActiveObject();
@@ -1397,12 +1520,24 @@ export default function App() {
       const cloned = await activeObj.clone();
       clipboardRef.current = cloned;
       setCanPaste(true);
+
+      const clipId = `nd-clip-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      lastCopiedClipIdRef.current = clipId;
+
+      const sysRes = await writeSelectionToSystemClipboard(
+        canvas,
+        activeObj,
+        pageConfig,
+        clipId,
+        SERIALIZE_PROPERTIES
+      );
+      showToast(sysRes.ok ? 'Copied to clipboard' : 'Copied object internally');
     } catch (err) {
       console.error('Failed to copy object', err);
     }
-  }, [canvas]);
+  }, [canvas, pageConfig, showToast]);
 
-  // Cut object to clipboard (Ctrl+X)
+  // Cut object to internal + OS system clipboard (Ctrl+X)
   const handleCut = useCallback(async () => {
     if (!canvas) return;
     const activeObj = canvas.getActiveObject();
@@ -1412,6 +1547,16 @@ export default function App() {
       const cloned = await activeObj.clone();
       clipboardRef.current = cloned;
       setCanPaste(true);
+
+      const clipId = `nd-clip-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      lastCopiedClipIdRef.current = clipId;
+      await writeSelectionToSystemClipboard(
+        canvas,
+        activeObj,
+        pageConfig,
+        clipId,
+        SERIALIZE_PROPERTIES
+      );
 
       if (activeObj.type === 'activeselection') {
         const sel = activeObj as fabric.ActiveSelection;
@@ -1425,59 +1570,150 @@ export default function App() {
       }
       canvas.requestRenderAll();
       setSelectedObject(null);
-      socketService.sendCanvasUpdate(canvas.toJSON(), 'remove');
+      socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'remove');
       pushHistory('Cut');
+      showToast('Cut to clipboard');
     } catch (err) {
       console.error('Failed to cut object', err);
     }
-  }, [canvas, pushHistory]);
+  }, [canvas, pageConfig, pushHistory, showToast]);
 
-  // Paste object from clipboard (Ctrl+V)
-  const handlePaste = useCallback(async () => {
-    if (!canvas || !clipboardRef.current) return;
-    try {
-      const cloned = await clipboardRef.current.clone();
-      canvas.discardActiveObject();
+  const pasteInternalClipboard = useCallback(
+    async (centerInView: boolean) => {
+      if (!canvas || !clipboardRef.current) return false;
+      try {
+        const cloned = await clipboardRef.current.clone();
+        canvas.discardActiveObject();
 
-      cloned.set({
-        left: (cloned.left || 0) + 20,
-        top: (cloned.top || 0) + 20,
-        evented: true,
-      });
-
-      if (cloned.type === 'activeselection') {
-        const sel = cloned as fabric.ActiveSelection;
-        sel.canvas = canvas;
-        sel.forEachObject((obj) => {
-          ensureObjectId(obj);
-          if (powerClipEditingObj) {
-            (obj as any).isPowerClipContent = true;
-          }
-          canvas.add(obj);
-        });
-        sel.setCoords();
-      } else {
-        ensureObjectId(cloned);
-        if (powerClipEditingObj) {
-          (cloned as any).isPowerClipContent = true;
+        if (centerInView) {
+          const vpt = canvas.viewportTransform || [1, 0, 0, 1, 0, 0];
+          const viewCenterX = ((canvas.getWidth() || 800) / 2 - vpt[4]) / (vpt[0] || 1);
+          const viewCenterY = ((canvas.getHeight() || 600) / 2 - vpt[5]) / (vpt[3] || 1);
+          cloned.setCoords();
+          const br = cloned.getBoundingRect();
+          const curCx = br.left + br.width / 2;
+          const curCy = br.top + br.height / 2;
+          cloned.set({
+            left: (cloned.left || 0) + (viewCenterX - curCx),
+            top: (cloned.top || 0) + (viewCenterY - curCy),
+            evented: true,
+          });
+        } else {
+          cloned.set({
+            left: (cloned.left || 0) + 20,
+            top: (cloned.top || 0) + 20,
+            evented: true,
+          });
         }
-        canvas.add(cloned);
+
+        if (cloned.type === 'activeselection') {
+          const sel = cloned as fabric.ActiveSelection;
+          sel.canvas = canvas;
+          sel.forEachObject((obj) => {
+            ensureObjectId(obj);
+            if (powerClipEditingObj) {
+              (obj as any).isPowerClipContent = true;
+            }
+            syncObjectEndpointControls(obj);
+            canvas.add(obj);
+          });
+          sel.setCoords();
+        } else {
+          ensureObjectId(cloned);
+          if (powerClipEditingObj) {
+            (cloned as any).isPowerClipContent = true;
+          }
+          syncObjectEndpointControls(cloned);
+          canvas.add(cloned);
+        }
+
+        if (!centerInView && clipboardRef.current) {
+          clipboardRef.current.top = (clipboardRef.current.top || 0) + 20;
+          clipboardRef.current.left = (clipboardRef.current.left || 0) + 20;
+        }
+
+        canvas.setActiveObject(cloned);
+        canvas.requestRenderAll();
+        setSelectedObject(cloned);
+        if (!centerInView) {
+          recordRepeatable({ type: 'paste' }, 'Repeat Paste');
+        }
+        socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'add');
+        pushHistory(centerInView ? 'Paste in View' : 'Paste');
+        if (centerInView) {
+          showToast('Pasted object centered in current view');
+        }
+        return true;
+      } catch (err) {
+        console.error('Failed to paste internal clipboard object', err);
+        return false;
+      }
+    },
+    [canvas, pushHistory, powerClipEditingObj, recordRepeatable, showToast]
+  );
+
+  const applyParsedClipboardContent = useCallback(
+    async (parsed: ParsedClipboardContent, centerInView: boolean): Promise<boolean> => {
+      if (!canvas) return false;
+      if (parsed.kind === 'nuradraw-internal' && clipboardRef.current) {
+        return pasteInternalClipboard(centerInView);
       }
 
-      // Cascading offset for subsequent pastes
-      clipboardRef.current.top = (clipboardRef.current.top || 0) + 20;
-      clipboardRef.current.left = (clipboardRef.current.left || 0) + 20;
+      const effectiveParsed: ParsedClipboardContent =
+        parsed.kind === 'nuradraw-internal'
+          ? { kind: 'text', text: '' }
+          : parsed;
 
-      canvas.setActiveObject(cloned);
-      canvas.requestRenderAll();
-      setSelectedObject(cloned);
-      recordRepeatable({ type: 'paste' }, 'Repeat Paste');
-      socketService.sendCanvasUpdate(canvas.toJSON(), 'add');
-      pushHistory('Paste');
+      const res = await placeParsedClipboardContentOnCanvas(canvas, effectiveParsed, {
+        powerClipEditing: Boolean(powerClipEditingObj),
+        onImportFile: (file) => prepareImportFileRef.current(file),
+      });
+      if (!res.placed) return false;
+
+      if (effectiveParsed.kind !== 'import-file') {
+        const active = canvas.getActiveObject() || null;
+        setSelectedObject(active);
+        if (!centerInView) {
+          recordRepeatable({ type: 'paste' }, 'Repeat Paste');
+        }
+        socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'add');
+        pushHistory(centerInView ? 'Paste in View' : 'Paste');
+      }
+      if (res.label) {
+        showToast(res.label);
+      }
+      return true;
+    },
+    [canvas, pasteInternalClipboard, powerClipEditingObj, pushHistory, recordRepeatable, showToast]
+  );
+
+  // Paste object from OS clipboard or internal clipboard (Ctrl+V / Menu / Toolbar)
+  const handlePaste = useCallback(async () => {
+    if (!canvas) return;
+    try {
+      const { content, permissionBlocked } = await readExternalClipboardViaAsyncApi(
+        lastCopiedClipIdRef.current
+      );
+      if (content) {
+        const ok = await applyParsedClipboardContent(content, false);
+        if (ok) return;
+      }
+      if (clipboardRef.current) {
+        await pasteInternalClipboard(false);
+        return;
+      }
+      if (permissionBlocked) {
+        showToast('Browser blocked clipboard read — press Ctrl+V to paste external items');
+      } else {
+        showToast('Clipboard is empty');
+      }
     } catch (err) {
       console.error('Failed to paste object', err);
+      if (clipboardRef.current) {
+        await pasteInternalClipboard(false);
+      }
     }
-  }, [canvas, pushHistory, powerClipEditingObj, recordRepeatable]);
+  }, [canvas, applyParsedClipboardContent, pasteInternalClipboard, showToast]);
 
   // Duplicate object in place with Smart Offset (Ctrl+D)
   const handleDuplicate = useCallback(async () => {
@@ -3190,50 +3426,36 @@ export default function App() {
   }, [selectedObject]);
 
   const handleOpenProperties = useCallback(() => {
-    setActiveDocker('properties');
-  }, []);
+    openOrFocusDocker('properties');
+  }, [openOrFocusDocker]);
 
-  // Paste in View (Ctrl+Shift+V) — pastes centered in current viewport
+  // Paste in View (Ctrl+Shift+V) — pastes OS or internal clipboard centered in current viewport
   const handlePasteInView = useCallback(async () => {
-    if (!canvas || !clipboardRef.current) return;
+    if (!canvas) return;
     try {
-      const cloned = await clipboardRef.current.clone();
-      canvas.discardActiveObject();
-      const vpt = canvas.viewportTransform || [1, 0, 0, 1, 0, 0];
-      const viewCenterX = ((canvas.getWidth() || 800) / 2 - vpt[4]) / (vpt[0] || 1);
-      const viewCenterY = ((canvas.getHeight() || 600) / 2 - vpt[5]) / (vpt[3] || 1);
-      const bw = (cloned.width || 0) * (cloned.scaleX || 1);
-      const bh = (cloned.height || 0) * (cloned.scaleY || 1);
-
-      cloned.set({
-        left: cloned.originX === 'center' ? viewCenterX : viewCenterX - bw / 2,
-        top: cloned.originY === 'center' ? viewCenterY : viewCenterY - bh / 2,
-        evented: true,
-      });
-
-      if (cloned.type === 'activeselection') {
-        const sel = cloned as fabric.ActiveSelection;
-        sel.canvas = canvas;
-        sel.forEachObject((obj) => {
-          ensureObjectId(obj);
-          canvas.add(obj);
-        });
-        sel.setCoords();
-      } else {
-        ensureObjectId(cloned);
-        canvas.add(cloned);
+      const { content, permissionBlocked } = await readExternalClipboardViaAsyncApi(
+        lastCopiedClipIdRef.current
+      );
+      if (content) {
+        const ok = await applyParsedClipboardContent(content, true);
+        if (ok) return;
       }
-
-      canvas.setActiveObject(cloned);
-      canvas.requestRenderAll();
-      setSelectedObject(cloned);
-      socketService.sendCanvasUpdate(canvas.toJSON(), 'add');
-      pushHistory('Paste in View');
-      showToast('Pasted object centered in current view');
+      if (clipboardRef.current) {
+        await pasteInternalClipboard(true);
+        return;
+      }
+      if (permissionBlocked) {
+        showToast('Browser blocked clipboard read — press Ctrl+V to paste external items');
+      } else {
+        showToast('Clipboard is empty');
+      }
     } catch (err) {
       console.error('Failed to paste in view', err);
+      if (clipboardRef.current) {
+        await pasteInternalClipboard(true);
+      }
     }
-  }, [canvas, pushHistory, showToast]);
+  }, [canvas, applyParsedClipboardContent, pasteInternalClipboard, showToast]);
 
   // Apply Paste Special
   const handleApplyPasteSpecial = useCallback(async () => {
@@ -4203,6 +4425,16 @@ export default function App() {
           if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'R') {
             e.preventDefault();
           }
+          if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'P') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (typeof (activeObj as any).exitEditing === 'function') {
+              (activeObj as any).exitEditing();
+              canvas.requestRenderAll();
+            }
+            handleOpenPrintPreviewRef.current();
+            return;
+          }
           if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'L') {
             e.preventDefault();
             e.stopPropagation();
@@ -4388,27 +4620,36 @@ export default function App() {
         return;
       }
 
-      // Ctrl+C / Cmd+C = Copy
+      // Ctrl+C / Cmd+C = Copy (internal + OS clipboard)
       if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'C') {
         e.preventDefault();
-        handleCopy();
+        lastNativeCopyTimeRef.current = Date.now();
+        void handleCopy();
         return;
       }
 
-      // Ctrl+X / Cmd+X = Cut
+      // Ctrl+X / Cmd+X = Cut (internal + OS clipboard)
       if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'X') {
         e.preventDefault();
-        handleCut();
+        lastNativeCopyTimeRef.current = Date.now();
+        void handleCut();
         return;
       }
 
       // Ctrl+V = Paste / Ctrl+Shift+V = Paste in View
       if (isCtrlOrCmd && !e.altKey && keyUpper === 'V') {
-        e.preventDefault();
         if (e.shiftKey) {
-          handlePasteInView();
+          e.preventDefault();
+          void handlePasteInView();
         } else {
-          handlePaste();
+          // Do not preventDefault on Ctrl+V so the browser fires a native `paste` ClipboardEvent
+          // with full synchronous DataTransfer (screenshots, images, files, SVG, HTML, text) without prompts.
+          const prevTs = lastNativePasteTimeRef.current;
+          window.setTimeout(() => {
+            if (lastNativePasteTimeRef.current === prevTs) {
+              void handlePaste();
+            }
+          }, 60);
         }
         return;
       }
@@ -4621,7 +4862,7 @@ export default function App() {
       // Alt+F7 = Toggle Transform Docker (NuraDraw shortcut)
       if (e.altKey && !isCtrlOrCmd && (e.key === 'F7' || e.code === 'F7')) {
         e.preventDefault();
-        setActiveDocker((prev) => (prev === 'transform' ? null : 'transform'));
+        toggleDockerById('transform');
         return;
       }
 
@@ -4741,32 +4982,32 @@ export default function App() {
       // Window Dockers Shortcuts (Ctrl+Shift+A, Ctrl+T, Ctrl+F3, Ctrl+F5, Ctrl+F6, Ctrl+F11)
       if (isCtrlOrCmd && e.shiftKey && !e.altKey && (e.key === 'a' || e.key === 'A')) {
         e.preventDefault();
-        setActiveDocker((prev) => (prev === 'align' ? null : 'align'));
+        toggleDockerById('align');
         return;
       }
       if (isCtrlOrCmd && !e.shiftKey && !e.altKey && (e.key === 't' || e.key === 'T')) {
         e.preventDefault();
-        setActiveDocker((prev) => (prev === 'text' ? null : 'text'));
+        toggleDockerById('text');
         return;
       }
       if (isCtrlOrCmd && !e.shiftKey && !e.altKey && (e.key === 'F5' || e.code === 'F5')) {
         e.preventDefault();
-        setActiveDocker((prev) => (prev === 'object_styles' ? null : 'object_styles'));
+        toggleDockerById('object_styles');
         return;
       }
       if (isCtrlOrCmd && !e.shiftKey && !e.altKey && (e.key === 'F3' || e.code === 'F3')) {
         e.preventDefault();
-        setActiveDocker((prev) => (prev === 'symbols' ? null : 'symbols'));
+        toggleDockerById('symbols');
         return;
       }
       if (isCtrlOrCmd && !e.shiftKey && !e.altKey && (e.key === 'F11' || e.code === 'F11')) {
         e.preventDefault();
-        setActiveDocker((prev) => (prev === 'glyphs' ? null : 'glyphs'));
+        toggleDockerById('glyphs');
         return;
       }
       if (isCtrlOrCmd && !e.shiftKey && !e.altKey && (e.key === 'F6' || e.code === 'F6')) {
         e.preventDefault();
-        setActiveDocker((prev) => (prev === 'color_styles' ? null : 'color_styles'));
+        toggleDockerById('color_styles');
         return;
       }
 
@@ -4816,7 +5057,7 @@ export default function App() {
       if (!isCtrlOrCmd && !e.altKey && !e.shiftKey && (e.key === 'F1' || e.code === 'F1')) {
         e.preventDefault();
         e.stopPropagation();
-        setActiveDocker((prev) => (prev === 'hints' ? null : 'hints'));
+        toggleDockerById('hints');
         return;
       }
 
@@ -5090,6 +5331,93 @@ export default function App() {
     syncSelectedObjectProperties,
     recordRepeatable,
     pushHistory,
+    showToast,
+  ]);
+
+  // Native OS ClipboardEvent handlers (`paste`, `copy`, `cut`) for seamless cross-app Exchange
+  useEffect(() => {
+    const isEditableDomTarget = (target: EventTarget | null): boolean => {
+      const el = (target as HTMLElement | null) || (document.activeElement as HTMLElement | null);
+      if (!el) return false;
+      if (el.isContentEditable) return true;
+      if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
+      if (el.tagName === 'INPUT') {
+        const inputType = ((el as HTMLInputElement).type || 'text').toLowerCase();
+        return !['checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file'].includes(inputType);
+      }
+      return false;
+    };
+
+    const handleNativePaste = async (e: ClipboardEvent) => {
+      if (showWelcomeScreen || show3DModelingTab) return;
+      if (!canvas || !e.clipboardData) return;
+      if (isEditableDomTarget(e.target)) return;
+      const activeObj = canvas.getActiveObject() as any;
+      if (activeObj && activeObj.isEditing) return;
+
+      lastNativePasteTimeRef.current = Date.now();
+      e.preventDefault();
+
+      try {
+        const parsed = await readExternalClipboardFromDataTransfer(
+          e.clipboardData,
+          lastCopiedClipIdRef.current
+        );
+        if (parsed) {
+          const ok = await applyParsedClipboardContent(parsed, false);
+          if (ok) return;
+        }
+        if (clipboardRef.current) {
+          await pasteInternalClipboard(false);
+          return;
+        }
+        showToast('Clipboard has no supported drawing, image, or text');
+      } catch (err) {
+        console.error('Native paste error', err);
+        if (clipboardRef.current) {
+          await pasteInternalClipboard(false);
+        }
+      }
+    };
+
+    const handleNativeCopy = (e: ClipboardEvent) => {
+      if (showWelcomeScreen || show3DModelingTab) return;
+      if (!canvas) return;
+      if (isEditableDomTarget(e.target)) return;
+      const activeObj = canvas.getActiveObject() as any;
+      if (!activeObj || activeObj.isEditing) return;
+      if (Date.now() - lastNativeCopyTimeRef.current < 300) return;
+      e.preventDefault();
+      void handleCopy();
+    };
+
+    const handleNativeCut = (e: ClipboardEvent) => {
+      if (showWelcomeScreen || show3DModelingTab) return;
+      if (!canvas) return;
+      if (isEditableDomTarget(e.target)) return;
+      const activeObj = canvas.getActiveObject() as any;
+      if (!activeObj || activeObj.isEditing) return;
+      if (Date.now() - lastNativeCopyTimeRef.current < 300) return;
+      e.preventDefault();
+      void handleCut();
+    };
+
+    window.addEventListener('paste', handleNativePaste);
+    window.addEventListener('copy', handleNativeCopy);
+    window.addEventListener('cut', handleNativeCut);
+    return () => {
+      window.removeEventListener('paste', handleNativePaste);
+      window.removeEventListener('copy', handleNativeCopy);
+      window.removeEventListener('cut', handleNativeCut);
+    };
+  }, [
+    canvas,
+    showWelcomeScreen,
+    show3DModelingTab,
+    applyParsedClipboardContent,
+    pasteInternalClipboard,
+    handleCopy,
+    handleCut,
     showToast,
   ]);
 
@@ -7711,6 +8039,15 @@ export default function App() {
       const lower = file.name.toLowerCase();
 
       try {
+        if (await isPdfFile(file)) {
+          const inspect = await inspectPdfFile(file, 1);
+          if (inspect.errorMessage || inspect.numPages === 0) {
+            showToast(inspect.errorMessage || `Could not read PDF "${file.name}"`);
+            return;
+          }
+          setPdfImportPrompt({ file, inspect });
+          return;
+        }
         if (lower.endsWith('.svg')) {
           const svgText = await file.text();
           const result = await fabric.loadSVGFromString(svgText);
@@ -7786,6 +8123,36 @@ export default function App() {
     },
     [canvas, pageConfig.height, queuePendingImportObject, recordRecentFile, renameActiveDocTab, pushHistory, showToast]
   );
+
+  const handleConfirmPdfImport = useCallback(
+    async (opts: { mode: PdfImportMode; pageNumbers: number[]; dpi: number }) => {
+      if (!pdfImportPrompt) return;
+      setIsImportingPdf(true);
+      try {
+        const res = await extractPdfImportPlacementObject(pdfImportPrompt.file, opts);
+        if (!res.object) {
+          showToast(res.errorMessage || `Could not import "${pdfImportPrompt.file.name}"`);
+          return;
+        }
+        const fileName = pdfImportPrompt.file.name;
+        setPdfImportPrompt(null);
+        setShowWelcomeScreen(false);
+        setShow3DModelingTab(false);
+        queuePendingImportObject(res.object, fileName, 'vector');
+        if (res.usedFallbackBitmap && opts.mode === 'vector') {
+          showToast(`Imported "${fileName}" as high-resolution page render (scanned/complex PDF)`);
+        }
+      } catch (err) {
+        console.error('PDF import failed', err);
+        showToast('Failed to import PDF file');
+      } finally {
+        setIsImportingPdf(false);
+      }
+    },
+    [pdfImportPrompt, queuePendingImportObject, showToast]
+  );
+
+  prepareImportFileRef.current = prepareImportFile;
 
   // Import Image / SVG / NDR / Vector file into Interactive Import Placement mode
   const handleImportMediaFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -8390,7 +8757,9 @@ export default function App() {
         SERIALIZE_PROPERTIES,
         pageConfig
       );
-      const urls = await renderPageJsonsToDataUrls(mergedJsons, pageConfig, 1.5);
+      const maxDim = Math.max(pageConfig.width, pageConfig.height);
+      const printMult = maxDim > 4000 ? 1 : maxDim > 2200 ? 1.5 : 2.5;
+      const urls = await renderPageJsonsToDataUrls(mergedJsons, pageConfig, printMult);
       if (urls.length === 0) return;
       setPrintPreviewImages(urls);
       setPrintPreviewImpositionDefault(false);
@@ -8447,8 +8816,11 @@ export default function App() {
     const activeJson = JSON.stringify(canvas.toObject(SERIALIZE_PROPERTIES as any));
     pageCanvasesRef.current[activePageIndex] = activeJson;
 
+    const maxDim = Math.max(pageConfig.width, pageConfig.height);
+    const printMult = maxDim > 4000 ? 1 : maxDim > 2200 ? 1.5 : 2.5;
+
     if (pages.length <= 1) {
-      const url = renderLiveCanvasToPageDataUrl(canvas, pageConfig, 1.5);
+      const url = renderLiveCanvasToPageDataUrl(canvas, pageConfig, printMult);
       setPrintPreviewImages([url]);
       setPrintPreviewImpositionDefault(false);
       setShowPrintPreviewModal(true);
@@ -8457,7 +8829,12 @@ export default function App() {
 
     const emptyPageJson = JSON.stringify({ version: '7.0.0', objects: [] });
     const allJsons = pages.map((_, idx) => pageCanvasesRef.current[idx] || emptyPageJson);
-    const urls = await renderPageJsonsToDataUrls(allJsons, pageConfig, 1.5);
+    const urls = await renderPageJsonsToDataUrls(allJsons, pages, printMult);
+    urls[activePageIndex] = renderLiveCanvasToPageDataUrl(
+      canvas,
+      pages[activePageIndex] || pageConfig,
+      printMult
+    );
     setPrintPreviewImages(urls);
     setPrintPreviewImpositionDefault(false);
     setShowPrintPreviewModal(true);
@@ -8620,28 +8997,33 @@ export default function App() {
       if (!handle) return false;
       switch (action) {
         case 'section':
-          if (payload === 'modeling' || payload === 'modifiers' || payload === 'materials') {
-            handle.setSection(payload);
+          if (payload === 'modeling') {
+            setActive3DRibbonPopover('primitives');
+          } else if (payload === 'modifiers') {
+            setActive3DRibbonPopover('modifiers');
+          } else if (payload === 'materials') {
+            setActive3DRibbonPopover('materials');
           }
           break;
         case 'primitive':
-          handle.setSection('modeling');
           if (payload) handle.addPrimitive(payload as Primitive3DKind);
+          setActive3DRibbonPopover(null);
           break;
         case 'modifier':
-          handle.setSection('modifiers');
           if (payload) handle.addModifier(payload as ModifierType);
+          setActive3DRibbonPopover('modifiers');
           break;
         case 'material':
-          handle.setSection('materials');
           if (payload) handle.applyMaterialPreset(payload as MaterialPresetId);
+          setActive3DRibbonPopover('materials');
           break;
         case 'extrude_2d':
-          handle.setSection('modeling');
           handle.extrudeFrom2D();
+          setActive3DRibbonPopover(null);
           break;
         case 'open':
         default:
+          setActive3DRibbonPopover(null);
           break;
       }
       return true;
@@ -8661,9 +9043,19 @@ export default function App() {
   }, [hasOpened3DTab, show3DModelingTab, dispatch3DActionToStudio]);
 
   const handleOpen3DModeling = useCallback(() => {
+    setIs3DTabOpen(true);
     setShowWelcomeScreen(false);
     setHasOpened3DTab(true);
     setShow3DModelingTab(true);
+  }, []);
+
+  const handleClose3DModeling = useCallback(() => {
+    setIs3DTabOpen(false);
+    setShow3DModelingTab(false);
+    setActive3DRibbonPopover(null);
+    if (docTabsRef.current.length === 0) {
+      setShowWelcomeScreen(true);
+    }
   }, []);
 
   const handle3DAction = useCallback(
@@ -8671,19 +9063,7 @@ export default function App() {
       action: 'open' | 'section' | 'primitive' | 'modifier' | 'material' | 'extrude_2d',
       payload?: string
     ) => {
-      if (
-        action === 'section' &&
-        (payload === 'modeling' || payload === 'modifiers' || payload === 'materials')
-      ) {
-        setInitial3DSection(payload);
-      } else if (action === 'primitive' || action === 'extrude_2d') {
-        setInitial3DSection('modeling');
-      } else if (action === 'modifier') {
-        setInitial3DSection('modifiers');
-      } else if (action === 'material') {
-        setInitial3DSection('materials');
-      }
-
+      setIs3DTabOpen(true);
       setShowWelcomeScreen(false);
       setHasOpened3DTab(true);
       setShow3DModelingTab(true);
@@ -8724,10 +9104,11 @@ export default function App() {
     [canvas, pageConfig.width, pageConfig.height, pushHistory, showToast]
   );
 
-  // Docker toggle helper
+  // Docker toggle helper (adds tab if missing, brings to front if inactive, or collapses without removing tab)
   const handleToggleDocker = (dockerName: string) => {
-    const id = dockerName.toLowerCase() as DockerId;
-    setActiveDocker((prev) => (prev === id ? null : id));
+    const id = dockerName.toLowerCase();
+    if (!isValidDockerId(id)) return;
+    toggleDockerById(id);
   };
 
   // Complete NuraDraw Text Menu Actions
@@ -9368,28 +9749,56 @@ export default function App() {
       )}px`
     : '';
 
+  const isDarkTheme = theme === 'dark';
+  const toolWinShellCls = isDarkTheme
+    ? 'bg-[#4d5056] border-[#6a6e77] text-zinc-100'
+    : 'bg-[#f4f5f7] border-[#969aa1] text-zinc-900';
+  const toolWinHeaderCls = isDarkTheme
+    ? 'bg-[#44474d] border-[#646870] text-zinc-100'
+    : 'bg-[#e5e7eb] border-[#c4c8d0] text-zinc-900';
+  const toolWinFooterCls = isDarkTheme
+    ? 'bg-[#44474d] border-[#646870]'
+    : 'bg-[#e5e7eb] border-[#c4c8d0]';
+  const toolWinCloseBtnCls = isDarkTheme
+    ? 'p-1 rounded text-zinc-300 hover:text-white hover:bg-zinc-700 transition cursor-pointer'
+    : 'p-1 rounded text-zinc-600 hover:text-zinc-900 hover:bg-zinc-300 transition cursor-pointer';
+  const toolWinLabelCls = isDarkTheme ? 'text-zinc-300' : 'text-zinc-700';
+  const toolWinMutedCls = isDarkTheme ? 'text-zinc-400' : 'text-zinc-500';
+  const toolWinInputCls = isDarkTheme
+    ? 'bg-[#3e4147] border-[#686c75] text-zinc-100 placeholder:text-zinc-400 focus:border-[#0078d7]'
+    : 'bg-white border-[#adadad] text-zinc-900 placeholder:text-zinc-400 focus:border-[#0078d7]';
+  const toolWinCardCls = isDarkTheme
+    ? 'bg-[#41444a] border-[#646870] text-zinc-100'
+    : 'bg-white border-[#cfd3da] text-zinc-900';
+  const toolWinTabBarCls = isDarkTheme
+    ? 'bg-[#383b41] border border-[#5d616a]'
+    : 'bg-[#dfe2e6] border border-[#c4c8d0]';
+  const toolWinSecBtnCls = isDarkTheme
+    ? 'bg-[#5a5e66] border border-[#6e737d] hover:bg-[#666a73] text-zinc-100 cursor-pointer transition'
+    : 'bg-[#e1e1e1] border border-[#adadad] hover:bg-[#e5f1fb] hover:border-[#0078d7] text-zinc-900 cursor-pointer transition';
+
   return (
-    <div className={`flex flex-col h-screen w-screen overflow-hidden font-sans ${showPrintPreviewModal ? 'print:bg-white' : ''} ${theme === 'dark' ? 'bg-[#484b51]' : 'bg-[#e9eaed]'}`}>
+    <div className={`flex flex-col h-screen w-screen overflow-hidden font-sans ${showPrintPreviewModal ? 'print:bg-white print:h-auto print:w-auto print:overflow-visible print:block' : ''} ${theme === 'dark' ? 'bg-[#484b51]' : 'bg-[#e9eaed]'}`}>
       {/* Hidden file input for opening projects */}
       <input
         ref={fileInputRef}
         type="file"
-        accept=".cdr,.cmx,.ndr,.nuradraw,.json,.svg,.dwg,.dxf"
+        accept=".cdr,.cmx,.pdf,application/pdf,.ndr,.nuradraw,.json,.svg,.dwg,.dxf"
         onChange={handleOpenJSONFile}
         className="hidden"
       />
-      {/* Hidden file input for Importing Images / SVG / CDR / NDR / DWG / Files */}
+      {/* Hidden file input for Importing Images / PDF / SVG / CDR / NDR / DWG / Files */}
       <input
         ref={importInputRef}
         type="file"
-        accept="image/*,.cdr,.cmx,.svg,.ndr,.nuradraw,.json,.dwg,.dxf"
+        accept="image/*,.pdf,application/pdf,.cdr,.cmx,.svg,.ndr,.nuradraw,.json,.dwg,.dxf"
         onChange={handleImportMediaFile}
         className="hidden"
       />
 
       {/* Non-blocking File Action Toast */}
       {fileToast && (
-        <div className="fixed bottom-10 right-5 z-[80] bg-zinc-900/95 text-white text-xs px-3.5 py-2 rounded shadow-xl border border-sky-500/60 flex items-center gap-2 pointer-events-none">
+        <div className="fixed bottom-10 right-5 z-[80] bg-zinc-900/95 text-white text-xs px-3.5 py-2 rounded shadow-xl border border-sky-500/60 flex items-center gap-2 pointer-events-none print:hidden">
           <span className="w-2 h-2 rounded-full bg-emerald-400" />
           <span>{fileToast}</span>
         </div>
@@ -9486,9 +9895,46 @@ export default function App() {
           setShowWelcomeScreen(true);
         }}
         showWelcomeScreen={showWelcomeScreen}
+        is3DTabOpen={is3DTabOpen}
         show3DModelingTab={show3DModelingTab}
         onOpen3DModeling={handleOpen3DModeling}
+        onClose3DModeling={handleClose3DModeling}
         on3DAction={handle3DAction}
+        ribbon3DProps={{
+          state: studio3DState,
+          hasActive2DObject: Boolean(selectedObject),
+          activePopover: active3DRibbonPopover,
+          onChangePopover: setActive3DRibbonPopover,
+          onAddPrimitive: (kind: Primitive3DKind) => studio3DRef.current?.addPrimitive(kind),
+          onExtrudeFrom2D: () => studio3DRef.current?.extrudeFrom2D(),
+          onAddModifier: (type: ModifierType) => studio3DRef.current?.addModifier(type),
+          onUpdateModifier: (modifierId: string, patch: Partial<ModifierItem>) =>
+            studio3DRef.current?.updateModifier(modifierId, patch),
+          onMoveModifier: (modifierId: string, dir: -1 | 1) =>
+            studio3DRef.current?.moveModifier(modifierId, dir),
+          onRemoveModifier: (modifierId: string) =>
+            studio3DRef.current?.removeModifier(modifierId),
+          onApplyAllModifiers: () => studio3DRef.current?.applyAllModifiers(),
+          onApplyMaterialPreset: (presetId: MaterialPresetId) =>
+            studio3DRef.current?.applyMaterialPreset(presetId),
+          onUpdateMaterialConfig: (patch: Partial<Material3DConfig>) =>
+            studio3DRef.current?.updateMaterialConfig(patch),
+          onSetGizmoMode: (mode: TransformGizmoMode) => studio3DRef.current?.setGizmoMode(mode),
+          onToggleTransformSpace: () => studio3DRef.current?.toggleTransformSpace(),
+          onToggleSnap: () => studio3DRef.current?.toggleSnap(),
+          onToggleWireOverlay: () => studio3DRef.current?.toggleWireOverlay(),
+          onSetCameraPreset: (preset: Camera3DPreset) =>
+            studio3DRef.current?.setCameraPreset(preset),
+          onSelectObjectById: (id: string) => studio3DRef.current?.selectObjectById(id),
+          onDropToFloor: () => studio3DRef.current?.dropToFloor(),
+          onDuplicateSelected: () => studio3DRef.current?.duplicateSelected(),
+          onDeleteSelected: () => studio3DRef.current?.deleteSelected(),
+          onUpdateTransformNumeric: (kind: 'pos' | 'rot' | 'scale', axisIdx: 0 | 1 | 2, val: number) =>
+            studio3DRef.current?.updateTransformNumeric(kind, axisIdx, val),
+          onResetTransform: () => studio3DRef.current?.resetTransform(),
+          onSnapshotTo2D: () => studio3DRef.current?.snapshotTo2D(),
+          onExportModel: (fmt: 'obj' | 'stl' | 'png') => studio3DRef.current?.exportModel(fmt),
+        }}
         onNewFromTemplate={() => setShowTemplateModal(true)}
         onOpenFromCloud={() => setShowCloudModal(true)}
         recentFiles={recentFiles}
@@ -10144,7 +10590,7 @@ export default function App() {
                         theme === 'dark' ? 'text-zinc-300' : 'text-zinc-500'
                       }`}
                     >
-                      Browse .cdr, .ndr, .svg, or .json
+                      Browse .cdr, .pdf, .ndr, .svg, or .json
                     </div>
                   </button>
 
@@ -10242,7 +10688,7 @@ export default function App() {
                       onClick={() => {
                         setShow3DModelingTab(false);
                         setShowWelcomeScreen(false);
-                        setActiveDocker('ai_generate');
+                        openOrFocusDocker('ai_generate');
                       }}
                       className={`text-xs font-medium hover:underline cursor-pointer ${
                         theme === 'dark' ? 'text-sky-300' : 'text-[#0078d7]'
@@ -10438,7 +10884,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Dedicated 3D Modeling Studio Tab (1. Modeling, 2. Modifiers, 3. Materials) */}
+        {/* Dedicated 3D Modeling Studio Tab (1. Modeling, 2. Modifiers, 3. Materials in Top Ribbon) */}
         {hasOpened3DTab && (
           <Studio3DWorkspace
             ref={studio3DRef}
@@ -10447,7 +10893,7 @@ export default function App() {
             active2DObject={selectedObject}
             onRenderSnapshotTo2D={handleRender3DSnapshotTo2D}
             onToast={showToast}
-            initialSection={initial3DSection}
+            onStateChange={setStudio3DState}
           />
         )}
 
@@ -10471,8 +10917,12 @@ export default function App() {
           onExitGroupEdit={() => handleExitGroupEdit(false)}
           isGroupEditing={groupEditStack.length > 0}
           theme={theme}
+          openDockers={openDockers}
           activeDockerId={activeDocker}
-          onToggleDocker={(id) => setActiveDocker(id)}
+          onSelectDocker={(id) => setActiveDocker(id)}
+          onAddDocker={openOrFocusDocker}
+          onCloseDocker={closeDockerById}
+          onResetDockers={resetDockers}
           activeTool={activeTool}
           onRefresh={() => {
             if (canvas) {
@@ -10879,13 +11329,13 @@ export default function App() {
 
       {/* New from Template Modal */}
       {showTemplateModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[520px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">New from Template</h3>
-              <button onClick={() => setShowTemplateModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[520px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">New from Template</h3>
+              <button onClick={() => setShowTemplateModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
-            <div className="grid grid-cols-2 gap-2.5 my-4 max-h-72 overflow-y-auto">
+            <div className="p-4 grid grid-cols-2 gap-2.5 max-h-72 overflow-y-auto">
               {[
                 { name: 'A4 Poster Portrait', preset: 'A4', w: 794, h: 1123, units: 'mm' as const },
                 { name: 'Business Card (85×55mm)', preset: 'Custom', w: 321, h: 208, units: 'mm' as const },
@@ -10900,10 +11350,10 @@ export default function App() {
                     setShowTemplateModal(false);
                     showToast(`Created from template "${t.name}"`);
                   }}
-                  className="p-3 rounded border border-zinc-700 bg-zinc-800/70 hover:border-sky-500 text-left transition"
+                  className={`p-3 rounded border hover:border-[#0078d7] text-left transition cursor-pointer ${toolWinCardCls}`}
                 >
-                  <div className="font-semibold text-xs text-white">{t.name}</div>
-                  <div className="text-[11px] text-zinc-400 mt-0.5">{t.w} × {t.h} px ({t.units})</div>
+                  <div className="font-semibold text-xs">{t.name}</div>
+                  <div className={`text-[11px] mt-0.5 ${toolWinMutedCls}`}>{t.w} × {t.h} px ({t.units})</div>
                 </button>
               ))}
               {customTemplates.map((ct) => (
@@ -10918,15 +11368,19 @@ export default function App() {
                     setShowTemplateModal(false);
                     showToast(`Loaded custom template "${ct.name}"`);
                   }}
-                  className="p-3 rounded border border-emerald-700/60 bg-emerald-950/30 hover:border-emerald-400 text-left transition"
+                  className={`p-3 rounded border text-left transition cursor-pointer ${
+                    isDarkTheme
+                      ? 'border-emerald-700/60 bg-emerald-950/30 hover:border-emerald-400 text-emerald-200'
+                      : 'border-emerald-300 bg-emerald-50 hover:border-emerald-500 text-emerald-900'
+                  }`}
                 >
-                  <div className="font-semibold text-xs text-emerald-300">{ct.name}</div>
-                  <div className="text-[11px] text-zinc-400 mt-0.5">Saved User Template</div>
+                  <div className="font-semibold text-xs">{ct.name}</div>
+                  <div className={`text-[11px] mt-0.5 ${toolWinMutedCls}`}>Saved User Template</div>
                 </button>
               ))}
             </div>
-            <div className="flex justify-end">
-              <button onClick={() => setShowTemplateModal(false)} className="px-3 py-1 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">Close</button>
+            <div className={`px-4 py-2.5 border-t flex justify-end ${toolWinFooterCls}`}>
+              <button onClick={() => setShowTemplateModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Close</button>
             </div>
           </div>
         </div>
@@ -10934,15 +11388,15 @@ export default function App() {
 
       {/* Open from Cloud Workspace Modal */}
       {showCloudModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[460px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">Open from Cloud Workspace</h3>
-              <button onClick={() => setShowCloudModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[460px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">Open from Cloud Workspace</h3>
+              <button onClick={() => setShowCloudModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
-            <div className="my-4 space-y-2 max-h-64 overflow-y-auto">
+            <div className="p-4 space-y-2 max-h-64 overflow-y-auto">
               {cloudDocs.length === 0 ? (
-                <div className="text-xs text-zinc-400 italic py-6 text-center">
+                <div className={`text-xs italic py-6 text-center ${toolWinMutedCls}`}>
                   No cloud documents saved yet. Use File → Save to Cloud... first.
                 </div>
               ) : (
@@ -10963,24 +11417,24 @@ export default function App() {
                       setShowCloudModal(false);
                       showToast(`Loaded "${doc.name}" from Cloud`);
                     }}
-                    className="w-full p-2.5 rounded border border-zinc-700 bg-zinc-800/70 hover:border-sky-500 flex items-center justify-between text-left transition"
+                    className={`w-full p-2.5 rounded border hover:border-[#0078d7] flex items-center justify-between text-left transition cursor-pointer ${toolWinCardCls}`}
                   >
-                    <span className="font-semibold text-xs text-white">{doc.name}</span>
-                    <span className="text-[10px] text-zinc-400">{doc.savedAt}</span>
+                    <span className="font-semibold text-xs">{doc.name}</span>
+                    <span className={`text-[10px] ${toolWinMutedCls}`}>{doc.savedAt}</span>
                   </button>
                 ))
               )}
             </div>
-            <div className="flex justify-end gap-2">
+            <div className={`px-4 py-2.5 border-t flex justify-end gap-2 ${toolWinFooterCls}`}>
               <button
                 onClick={() => {
                   handleSaveToCloud();
                 }}
-                className="px-3 py-1 bg-sky-600 hover:bg-sky-500 rounded text-xs text-white font-medium"
+                className="px-3.5 py-1 bg-[#0078d7] hover:bg-[#0063b1] rounded text-xs text-white font-semibold cursor-pointer"
               >
                 Save Current to Cloud
               </button>
-              <button onClick={() => setShowCloudModal(false)} className="px-3 py-1 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">Close</button>
+              <button onClick={() => setShowCloudModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Close</button>
             </div>
           </div>
         </div>
@@ -11006,6 +11460,8 @@ export default function App() {
         onClose={() => setShowPrintPreviewModal(false)}
         documentName={documentName}
         pageConfig={pageConfig}
+        pages={pages}
+        activePageIndex={activePageIndex}
         pageImages={printPreviewImages}
         defaultImposition={printPreviewImpositionDefault}
         theme={theme}
@@ -11013,19 +11469,19 @@ export default function App() {
 
       {/* Copy Properties From Modal */}
       {showCopyPropsModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[380px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">Copy Properties From...</h3>
-              <button onClick={() => setShowCopyPropsModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[380px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">Copy Properties From...</h3>
+              <button onClick={() => setShowCopyPropsModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
-            <div className="my-4 space-y-3 text-xs">
+            <div className="p-4 space-y-3 text-xs">
               <div>
-                <label className="block text-zinc-400 mb-1">Source Object on Canvas</label>
+                <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Source Object on Canvas</label>
                 <select
                   value={copyPropsSourceId}
                   onChange={(e) => setCopyPropsSourceId(e.target.value)}
-                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                  className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                 >
                   {(canvas?.getObjects() || []).map((o, idx) => {
                     if (o === selectedObject || o.selectable === false) return null;
@@ -11040,22 +11496,22 @@ export default function App() {
               </div>
               <div className="space-y-2 pt-1">
                 <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={copyPropsStrokeWidth} onChange={(e) => setCopyPropsStrokeWidth(e.target.checked)} />
+                  <input type="checkbox" className="accent-[#0078d7]" checked={copyPropsStrokeWidth} onChange={(e) => setCopyPropsStrokeWidth(e.target.checked)} />
                   <span>Outline Pen (Width)</span>
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={copyPropsStrokeColor} onChange={(e) => setCopyPropsStrokeColor(e.target.checked)} />
+                  <input type="checkbox" className="accent-[#0078d7]" checked={copyPropsStrokeColor} onChange={(e) => setCopyPropsStrokeColor(e.target.checked)} />
                   <span>Outline Color</span>
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={copyPropsFill} onChange={(e) => setCopyPropsFill(e.target.checked)} />
+                  <input type="checkbox" className="accent-[#0078d7]" checked={copyPropsFill} onChange={(e) => setCopyPropsFill(e.target.checked)} />
                   <span>Fill</span>
                 </label>
               </div>
             </div>
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setShowCopyPropsModal(false)} className="px-3 py-1 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">Cancel</button>
-              <button onClick={handleApplyCopyProperties} className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold">OK</button>
+            <div className={`px-4 py-2.5 border-t flex justify-end gap-2 ${toolWinFooterCls}`}>
+              <button onClick={() => setShowCopyPropsModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Cancel</button>
+              <button onClick={handleApplyCopyProperties} className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold cursor-pointer">OK</button>
             </div>
           </div>
         </div>
@@ -11063,143 +11519,174 @@ export default function App() {
 
       {/* Paste Special Modal */}
       {showPasteSpecialModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[360px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">Paste Special</h3>
-              <button onClick={() => setShowPasteSpecialModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[360px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">Paste Special</h3>
+              <button onClick={() => setShowPasteSpecialModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
-            <div className="my-4 space-y-2.5 text-xs">
-              <label className="flex items-center gap-2.5 p-2 rounded border border-zinc-700 bg-zinc-800/70 cursor-pointer">
+            <div className="p-4 space-y-2.5 text-xs">
+              <label className={`flex items-center gap-2.5 p-2.5 rounded border cursor-pointer ${toolWinCardCls}`}>
                 <input
                   type="radio"
                   name="pasteSpecial"
+                  className="accent-[#0078d7]"
                   checked={pasteSpecialFormat === 'vector'}
                   onChange={() => setPasteSpecialFormat('vector')}
                 />
                 <div>
-                  <div className="font-semibold text-white">NuraDraw Vector Object</div>
-                  <div className="text-[11px] text-zinc-400">Paste full fill, outline, curves & attributes</div>
+                  <div className="font-semibold">NuraDraw Vector Object</div>
+                  <div className={`text-[11px] ${toolWinMutedCls}`}>Paste full fill, outline, curves &amp; attributes</div>
                 </div>
               </label>
-              <label className="flex items-center gap-2.5 p-2 rounded border border-zinc-700 bg-zinc-800/70 cursor-pointer">
+              <label className={`flex items-center gap-2.5 p-2.5 rounded border cursor-pointer ${toolWinCardCls}`}>
                 <input
                   type="radio"
                   name="pasteSpecial"
+                  className="accent-[#0078d7]"
                   checked={pasteSpecialFormat === 'outline'}
                   onChange={() => setPasteSpecialFormat('outline')}
                 />
                 <div>
-                  <div className="font-semibold text-white">Outline / Wireframe Only</div>
-                  <div className="text-[11px] text-zinc-400">Strip fill and preserve vector stroke path</div>
+                  <div className="font-semibold">Outline / Wireframe Only</div>
+                  <div className={`text-[11px] ${toolWinMutedCls}`}>Strip fill and preserve vector stroke path</div>
                 </div>
               </label>
-              <label className="flex items-center gap-2.5 p-2 rounded border border-zinc-700 bg-zinc-800/70 cursor-pointer">
+              <label className={`flex items-center gap-2.5 p-2.5 rounded border cursor-pointer ${toolWinCardCls}`}>
                 <input
                   type="radio"
                   name="pasteSpecial"
+                  className="accent-[#0078d7]"
                   checked={pasteSpecialFormat === 'text'}
                   onChange={() => setPasteSpecialFormat('text')}
                 />
                 <div>
-                  <div className="font-semibold text-white">Unformatted Text</div>
-                  <div className="text-[11px] text-zinc-400">Paste as editable plain Artistic Text</div>
+                  <div className="font-semibold">Unformatted Text</div>
+                  <div className={`text-[11px] ${toolWinMutedCls}`}>Paste as editable plain Artistic Text</div>
                 </div>
               </label>
             </div>
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setShowPasteSpecialModal(false)} className="px-3 py-1 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">Cancel</button>
-              <button onClick={handleApplyPasteSpecial} className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold">Paste</button>
+            <div className={`px-4 py-2.5 border-t flex justify-end gap-2 ${toolWinFooterCls}`}>
+              <button onClick={() => setShowPasteSpecialModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Cancel</button>
+              <button onClick={handleApplyPasteSpecial} className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold cursor-pointer">Paste</button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Find and Replace Modal (Ctrl+F) */}
+      {/* Find and Replace Window (Ctrl+F) */}
       {showFindReplaceModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[420px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">Find and Replace (Ctrl+F)</h3>
-              <button onClick={() => setShowFindReplaceModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[420px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">Find and Replace (Ctrl+F)</h3>
+              <button onClick={() => setShowFindReplaceModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
-            <div className="flex gap-1 mt-3 bg-zinc-900 p-1 rounded text-xs">
-              <button
-                onClick={() => setFindReplaceTab('text')}
-                className={`flex-1 py-1 rounded font-medium ${findReplaceTab === 'text' ? 'bg-[#0078d7] text-white' : 'text-zinc-400 hover:text-white'}`}
-              >
-                Replace Text
-              </button>
-              <button
-                onClick={() => setFindReplaceTab('color')}
-                className={`flex-1 py-1 rounded font-medium ${findReplaceTab === 'color' ? 'bg-[#0078d7] text-white' : 'text-zinc-400 hover:text-white'}`}
-              >
-                Replace Color
-              </button>
-            </div>
-            {findReplaceTab === 'text' ? (
-              <div className="my-4 space-y-3 text-xs">
-                <div>
-                  <label className="block text-zinc-400 mb-1">Find Text</label>
-                  <input
-                    type="text"
-                    value={findQuery}
-                    onChange={(e) => setFindQuery(e.target.value)}
-                    placeholder="Text to find..."
-                    className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-zinc-400 mb-1">Replace With</label>
-                  <input
-                    type="text"
-                    value={replaceQuery}
-                    onChange={(e) => setReplaceQuery(e.target.value)}
-                    placeholder="Replacement text..."
-                    className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
-                  />
-                </div>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={findCaseSensitive} onChange={(e) => setFindCaseSensitive(e.target.checked)} />
-                  <span>Match case</span>
-                </label>
+            <div className="p-4 space-y-3.5 text-xs">
+              <div className={`flex gap-1 p-1 rounded ${toolWinTabBarCls}`}>
+                <button
+                  type="button"
+                  onClick={() => setFindReplaceTab('text')}
+                  className={`flex-1 py-1.5 rounded-xs font-medium transition cursor-pointer ${
+                    findReplaceTab === 'text'
+                      ? 'bg-[#0078d7] text-white shadow-xs'
+                      : isDarkTheme
+                      ? 'text-zinc-300 hover:text-white hover:bg-[#494c54]'
+                      : 'text-zinc-700 hover:text-zinc-900 hover:bg-white/70'
+                  }`}
+                >
+                  Replace Text
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFindReplaceTab('color')}
+                  className={`flex-1 py-1.5 rounded-xs font-medium transition cursor-pointer ${
+                    findReplaceTab === 'color'
+                      ? 'bg-[#0078d7] text-white shadow-xs'
+                      : isDarkTheme
+                      ? 'text-zinc-300 hover:text-white hover:bg-[#494c54]'
+                      : 'text-zinc-700 hover:text-zinc-900 hover:bg-white/70'
+                  }`}
+                >
+                  Replace Color
+                </button>
               </div>
-            ) : (
-              <div className="my-4 space-y-3 text-xs">
-                <div className="grid grid-cols-2 gap-3">
+              {findReplaceTab === 'text' ? (
+                <div className="space-y-3">
                   <div>
-                    <label className="block text-zinc-400 mb-1">Find Color</label>
-                    <div className="flex items-center gap-2 bg-zinc-800 border border-zinc-600 rounded px-2 py-1">
-                      <input type="color" value={findColorHex} onChange={(e) => setFindColorHex(e.target.value)} className="w-6 h-6 bg-transparent border-0 cursor-pointer" />
-                      <input type="text" value={findColorHex} onChange={(e) => setFindColorHex(e.target.value)} className="w-full bg-transparent text-zinc-100 outline-none font-mono" />
+                    <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Find Text</label>
+                    <input
+                      type="text"
+                      autoFocus
+                      value={findQuery}
+                      onChange={(e) => setFindQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleFindNextMatch();
+                      }}
+                      placeholder="Text to find..."
+                      className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
+                    />
+                  </div>
+                  <div>
+                    <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Replace With</label>
+                    <input
+                      type="text"
+                      value={replaceQuery}
+                      onChange={(e) => setReplaceQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleFindNextMatch();
+                      }}
+                      placeholder="Replacement text..."
+                      className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer pt-0.5">
+                    <input
+                      type="checkbox"
+                      className="accent-[#0078d7]"
+                      checked={findCaseSensitive}
+                      onChange={(e) => setFindCaseSensitive(e.target.checked)}
+                    />
+                    <span>Match case</span>
+                  </label>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Find Color</label>
+                      <div className={`flex items-center gap-2 border rounded px-2 py-1 ${toolWinInputCls}`}>
+                        <input type="color" value={findColorHex} onChange={(e) => setFindColorHex(e.target.value)} className="w-6 h-6 bg-transparent border-0 cursor-pointer" />
+                        <input type="text" value={findColorHex} onChange={(e) => setFindColorHex(e.target.value)} className="w-full bg-transparent outline-none font-mono" />
+                      </div>
+                    </div>
+                    <div>
+                      <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Replace Color</label>
+                      <div className={`flex items-center gap-2 border rounded px-2 py-1 ${toolWinInputCls}`}>
+                        <input type="color" value={replaceColorHex} onChange={(e) => setReplaceColorHex(e.target.value)} className="w-6 h-6 bg-transparent border-0 cursor-pointer" />
+                        <input type="text" value={replaceColorHex} onChange={(e) => setReplaceColorHex(e.target.value)} className="w-full bg-transparent outline-none font-mono" />
+                      </div>
                     </div>
                   </div>
                   <div>
-                    <label className="block text-zinc-400 mb-1">Replace Color</label>
-                    <div className="flex items-center gap-2 bg-zinc-800 border border-zinc-600 rounded px-2 py-1">
-                      <input type="color" value={replaceColorHex} onChange={(e) => setReplaceColorHex(e.target.value)} className="w-6 h-6 bg-transparent border-0 cursor-pointer" />
-                      <input type="text" value={replaceColorHex} onChange={(e) => setReplaceColorHex(e.target.value)} className="w-full bg-transparent text-zinc-100 outline-none font-mono" />
-                    </div>
+                    <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Apply To</label>
+                    <select
+                      value={findColorScope}
+                      onChange={(e) => setFindColorScope(e.target.value as 'fill' | 'stroke' | 'both')}
+                      className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
+                    >
+                      <option value="fill">Fills Only</option>
+                      <option value="stroke">Outlines Only</option>
+                      <option value="both">Fills &amp; Outlines</option>
+                    </select>
                   </div>
                 </div>
-                <div>
-                  <label className="block text-zinc-400 mb-1">Apply To</label>
-                  <select
-                    value={findColorScope}
-                    onChange={(e) => setFindColorScope(e.target.value as 'fill' | 'stroke' | 'both')}
-                    className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none"
-                  >
-                    <option value="fill">Fills Only</option>
-                    <option value="stroke">Outlines Only</option>
-                    <option value="both">Fills &amp; Outlines</option>
-                  </select>
-                </div>
-              </div>
-            )}
-            <div className="flex justify-end gap-2">
-              <button onClick={handleFindNextMatch} className="px-3 py-1.5 bg-zinc-700 hover:bg-zinc-600 rounded text-xs font-medium">Find Next</button>
-              <button onClick={handleReplaceAllMatches} className="px-4 py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold">Replace All</button>
-              <button onClick={() => setShowFindReplaceModal(false)} className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 rounded text-xs">Close</button>
+              )}
+            </div>
+            <div className={`px-4 py-2.5 border-t flex justify-end gap-2 ${toolWinFooterCls}`}>
+              <button type="button" onClick={handleFindNextMatch} className={`px-3 py-1 rounded text-xs font-medium ${toolWinSecBtnCls}`}>Find Next</button>
+              <button type="button" onClick={handleReplaceAllMatches} className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold cursor-pointer">Replace All</button>
+              <button type="button" onClick={() => setShowFindReplaceModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Close</button>
             </div>
           </div>
         </div>
@@ -11207,37 +11694,37 @@ export default function App() {
 
       {/* Step and Repeat Modal (Ctrl+Shift+D) */}
       {showStepRepeatModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[380px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">Step and Repeat (Ctrl+Shift+D)</h3>
-              <button onClick={() => setShowStepRepeatModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[380px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">Step and Repeat (Ctrl+Shift+D)</h3>
+              <button onClick={() => setShowStepRepeatModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
-            <div className="my-4 grid grid-cols-2 gap-3 text-xs">
+            <div className="p-4 grid grid-cols-2 gap-3 text-xs">
               <div>
-                <label className="block text-zinc-400 mb-1">Horizontal Copies</label>
+                <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Horizontal Copies</label>
                 <input
                   type="number"
                   min={1}
                   max={20}
                   value={stepCols}
                   onChange={(e) => setStepCols(Number(e.target.value) || 1)}
-                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                  className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                 />
               </div>
               <div>
-                <label className="block text-zinc-400 mb-1">Vertical Copies</label>
+                <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Vertical Copies</label>
                 <input
                   type="number"
                   min={1}
                   max={20}
                   value={stepRows}
                   onChange={(e) => setStepRows(Number(e.target.value) || 1)}
-                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                  className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                 />
               </div>
               <div>
-                <label className="block text-zinc-400 mb-1">Horizontal Offset (px or unit)</label>
+                <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Horizontal Offset (px or unit)</label>
                 <input
                   type="text"
                   value={modalUnitDraft?.key === 'stepOffsetX' ? modalUnitDraft.value : String(stepOffsetX)}
@@ -11275,11 +11762,11 @@ export default function App() {
                     }
                   }}
                   title="Supports multi-unit input (e.g. 40, 1&quot;, 25.4mm)"
-                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500 font-mono"
+                  className={`w-full border rounded px-2.5 py-1.5 outline-none font-mono ${toolWinInputCls}`}
                 />
               </div>
               <div>
-                <label className="block text-zinc-400 mb-1">Vertical Offset (px or unit)</label>
+                <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Vertical Offset (px or unit)</label>
                 <input
                   type="text"
                   value={modalUnitDraft?.key === 'stepOffsetY' ? modalUnitDraft.value : String(stepOffsetY)}
@@ -11317,16 +11804,16 @@ export default function App() {
                     }
                   }}
                   title="Supports multi-unit input (e.g. 0, 1&quot;, 25.4mm)"
-                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500 font-mono"
+                  className={`w-full border rounded px-2.5 py-1.5 outline-none font-mono ${toolWinInputCls}`}
                 />
               </div>
             </div>
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setShowStepRepeatModal(false)} className="px-3 py-1.5 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">Cancel</button>
+            <div className={`px-4 py-2.5 border-t flex justify-end gap-2 ${toolWinFooterCls}`}>
+              <button onClick={() => setShowStepRepeatModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Cancel</button>
               <button
                 onClick={() => handleApplyStepAndRepeat()}
                 disabled={!selectedObject}
-                className="px-4 py-1.5 bg-[#0078d7] hover:bg-[#0063b1] disabled:opacity-40 text-white rounded text-xs font-semibold"
+                className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] disabled:opacity-40 text-white rounded text-xs font-semibold cursor-pointer"
               >
                 Apply
               </button>
@@ -11337,63 +11824,68 @@ export default function App() {
 
       {/* Multipage View Spread Strip Overlay */}
       {multipageView && (
-        <div className="fixed top-24 right-14 z-40 bg-[#4d5056]/95 border border-[#6b6f78] rounded-md shadow-2xl p-3 w-72 text-zinc-100 select-none">
-          <div className="flex items-center justify-between border-b border-zinc-700 pb-2 mb-2.5">
+        <div className={`fixed top-24 right-14 z-40 border rounded-md shadow-2xl w-72 select-none print:hidden overflow-hidden ${toolWinShellCls}`}>
+          <div className={`px-3 py-2 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
             <span className="text-xs font-semibold">Multipage View ({pages.length} {pages.length === 1 ? 'Page' : 'Pages'})</span>
-            <button onClick={() => setMultipageView(false)} className="text-zinc-400 hover:text-white text-xs px-1.5">✕</button>
+            <button onClick={() => setMultipageView(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
           </div>
-          <div className="grid grid-cols-2 gap-2 max-h-64 overflow-y-auto">
-            {pages.map((p, idx) => (
-              <button
-                key={`${p.name}-${idx}`}
-                onClick={() => handleSelectPage(idx)}
-                className={`p-2 rounded border text-left transition ${
-                  activePageIndex === idx
-                    ? 'border-[#0078d7] bg-[#0078d7]/20 text-white'
-                    : 'border-zinc-700 bg-zinc-800/70 hover:border-zinc-500'
-                }`}
-              >
-                <div className="w-full h-14 bg-white rounded-xs border border-zinc-400 mb-1.5 flex items-center justify-center text-[10px] text-zinc-500">
-                  {p.preset}
-                </div>
-                <div className="text-[11px] font-semibold truncate">{p.name || `Page ${idx + 1}`}</div>
-                <div className="text-[10px] text-zinc-400">{p.width}×{p.height}px</div>
-              </button>
-            ))}
+          <div className="p-3">
+            <div className="grid grid-cols-2 gap-2 max-h-64 overflow-y-auto">
+              {pages.map((p, idx) => (
+                <button
+                  key={`${p.name}-${idx}`}
+                  onClick={() => handleSelectPage(idx)}
+                  className={`p-2 rounded border text-left transition cursor-pointer ${
+                    activePageIndex === idx
+                      ? isDarkTheme
+                        ? 'border-[#0078d7] bg-[#0078d7]/25 text-white'
+                        : 'border-[#0078d7] bg-[#e5f1fb] text-zinc-900'
+                      : `${toolWinCardCls} hover:border-[#0078d7]`
+                  }`}
+                >
+                  <div className="w-full h-14 bg-white rounded-xs border border-zinc-400 mb-1.5 flex items-center justify-center text-[10px] text-zinc-500">
+                    {p.preset}
+                  </div>
+                  <div className="text-[11px] font-semibold truncate">{p.name || `Page ${idx + 1}`}</div>
+                  <div className={`text-[10px] ${toolWinMutedCls}`}>{p.width}×{p.height}px</div>
+                </button>
+              ))}
+            </div>
+            <button
+              onClick={handleAddPage}
+              className="mt-2.5 w-full py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-medium cursor-pointer"
+            >
+              + Add Page
+            </button>
           </div>
-          <button
-            onClick={handleAddPage}
-            className="mt-2.5 w-full py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-medium"
-          >
-            + Add Page
-          </button>
         </div>
       )}
 
       {/* Insert Page Modal */}
       {showInsertPageModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[380px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">Insert Page</h3>
-              <button onClick={() => setShowInsertPageModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[380px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">Insert Page</h3>
+              <button onClick={() => setShowInsertPageModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
-            <div className="my-4 space-y-3 text-xs">
+            <div className="p-4 space-y-3 text-xs">
               <div>
-                <label className="block text-zinc-400 mb-1">Number of Pages</label>
+                <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Number of Pages</label>
                 <input
                   type="number"
                   min={1}
                   max={50}
                   value={insertPageCount}
                   onChange={(e) => setInsertPageCount(Number(e.target.value) || 1)}
-                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                  className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                 />
               </div>
               <div className="flex items-center gap-4">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="radio"
+                    className="accent-[#0078d7]"
                     checked={insertPagePlacement === 'before'}
                     onChange={() => setInsertPagePlacement('before')}
                   />
@@ -11402,6 +11894,7 @@ export default function App() {
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="radio"
+                    className="accent-[#0078d7]"
                     checked={insertPagePlacement === 'after'}
                     onChange={() => setInsertPagePlacement('after')}
                   />
@@ -11409,20 +11902,20 @@ export default function App() {
                 </label>
               </div>
               <div>
-                <label className="block text-zinc-400 mb-1">Existing Page (1–{pages.length})</label>
+                <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Existing Page (1–{pages.length})</label>
                 <input
                   type="number"
                   min={1}
                   max={pages.length}
                   value={insertPageTarget}
                   onChange={(e) => setInsertPageTarget(Number(e.target.value) || 1)}
-                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                  className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                 />
               </div>
             </div>
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setShowInsertPageModal(false)} className="px-3 py-1.5 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">Cancel</button>
-              <button onClick={handleApplyInsertPages} className="px-4 py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold">OK</button>
+            <div className={`px-4 py-2.5 border-t flex justify-end gap-2 ${toolWinFooterCls}`}>
+              <button onClick={() => setShowInsertPageModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Cancel</button>
+              <button onClick={handleApplyInsertPages} className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold cursor-pointer">OK</button>
             </div>
           </div>
         </div>
@@ -11430,18 +11923,19 @@ export default function App() {
 
       {/* Duplicate Page Modal */}
       {showDuplicatePageModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[380px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">Duplicate Page ({pageConfig.name})</h3>
-              <button onClick={() => setShowDuplicatePageModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[380px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">Duplicate Page ({pageConfig.name})</h3>
+              <button onClick={() => setShowDuplicatePageModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
-            <div className="my-4 space-y-3 text-xs">
-              <div className="text-zinc-400">Insert Duplicate Page:</div>
+            <div className="p-4 space-y-3 text-xs">
+              <div className={toolWinLabelCls}>Insert Duplicate Page:</div>
               <div className="flex items-center gap-4">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="radio"
+                    className="accent-[#0078d7]"
                     checked={dupPagePlacement === 'before'}
                     onChange={() => setDupPagePlacement('before')}
                   />
@@ -11450,6 +11944,7 @@ export default function App() {
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="radio"
+                    className="accent-[#0078d7]"
                     checked={dupPagePlacement === 'after'}
                     onChange={() => setDupPagePlacement('after')}
                   />
@@ -11459,15 +11954,16 @@ export default function App() {
               <label className="flex items-center gap-2 cursor-pointer pt-1">
                 <input
                   type="checkbox"
+                  className="accent-[#0078d7]"
                   checked={dupCopyContents}
                   onChange={(e) => setDupCopyContents(e.target.checked)}
                 />
                 <span>Copy layers and their contents</span>
               </label>
             </div>
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setShowDuplicatePageModal(false)} className="px-3 py-1.5 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">Cancel</button>
-              <button onClick={handleApplyDuplicatePage} className="px-4 py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold">OK</button>
+            <div className={`px-4 py-2.5 border-t flex justify-end gap-2 ${toolWinFooterCls}`}>
+              <button onClick={() => setShowDuplicatePageModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Cancel</button>
+              <button onClick={handleApplyDuplicatePage} className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold cursor-pointer">OK</button>
             </div>
           </div>
         </div>
@@ -11475,14 +11971,14 @@ export default function App() {
 
       {/* Rename Page Modal */}
       {showRenamePageModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[360px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">Rename Page</h3>
-              <button onClick={() => setShowRenamePageModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[360px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">Rename Page</h3>
+              <button onClick={() => setShowRenamePageModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
-            <div className="my-4 text-xs">
-              <label className="block text-zinc-400 mb-1">Page Name</label>
+            <div className="p-4 text-xs">
+              <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Page Name</label>
               <input
                 type="text"
                 autoFocus
@@ -11491,12 +11987,12 @@ export default function App() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') handleApplyRenamePage();
                 }}
-                className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
               />
             </div>
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setShowRenamePageModal(false)} className="px-3 py-1.5 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">Cancel</button>
-              <button onClick={handleApplyRenamePage} className="px-4 py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold">OK</button>
+            <div className={`px-4 py-2.5 border-t flex justify-end gap-2 ${toolWinFooterCls}`}>
+              <button onClick={() => setShowRenamePageModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Cancel</button>
+              <button onClick={handleApplyRenamePage} className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold cursor-pointer">OK</button>
             </div>
           </div>
         </div>
@@ -11504,31 +12000,31 @@ export default function App() {
 
       {/* Delete Page Modal */}
       {showDeletePageModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[360px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">Delete Page</h3>
-              <button onClick={() => setShowDeletePageModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[360px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">Delete Page</h3>
+              <button onClick={() => setShowDeletePageModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
-            <div className="my-4 space-y-3 text-xs">
+            <div className="p-4 space-y-3 text-xs">
               <div>
-                <label className="block text-zinc-400 mb-1">Delete Page Number (1–{pages.length})</label>
+                <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Delete Page Number (1–{pages.length})</label>
                 <input
                   type="number"
                   min={1}
                   max={pages.length}
                   value={deletePageTarget}
                   onChange={(e) => setDeletePageTarget(Number(e.target.value) || 1)}
-                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                  className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                 />
               </div>
-              <p className="text-[11px] text-zinc-400">
-                Selected page: <span className="text-zinc-200 font-medium">{pages[Math.max(0, Math.min(pages.length - 1, deletePageTarget - 1))]?.name}</span>
+              <p className={`text-[11px] ${toolWinMutedCls}`}>
+                Selected page: <span className="font-semibold">{pages[Math.max(0, Math.min(pages.length - 1, deletePageTarget - 1))]?.name}</span>
               </p>
             </div>
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setShowDeletePageModal(false)} className="px-3 py-1.5 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">Cancel</button>
-              <button onClick={handleApplyDeletePage} className="px-4 py-1.5 bg-red-600 hover:bg-red-500 text-white rounded text-xs font-semibold">Delete</button>
+            <div className={`px-4 py-2.5 border-t flex justify-end gap-2 ${toolWinFooterCls}`}>
+              <button onClick={() => setShowDeletePageModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Cancel</button>
+              <button onClick={handleApplyDeletePage} className="px-4 py-1 bg-red-600 hover:bg-red-500 text-white rounded text-xs font-semibold cursor-pointer">Delete</button>
             </div>
           </div>
         </div>
@@ -11536,14 +12032,14 @@ export default function App() {
 
       {/* Go to Page Modal */}
       {showGoToPageModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[340px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">Go to Page</h3>
-              <button onClick={() => setShowGoToPageModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[340px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">Go to Page</h3>
+              <button onClick={() => setShowGoToPageModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
-            <div className="my-4 text-xs space-y-2">
-              <label className="block text-zinc-400">Page Number (1 to {pages.length})</label>
+            <div className="p-4 text-xs space-y-2">
+              <label className={`block font-medium ${toolWinLabelCls}`}>Page Number (1 to {pages.length})</label>
               <input
                 type="number"
                 autoFocus
@@ -11554,12 +12050,12 @@ export default function App() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') handleApplyGoToPage();
                 }}
-                className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
               />
             </div>
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setShowGoToPageModal(false)} className="px-3 py-1.5 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">Cancel</button>
-              <button onClick={handleApplyGoToPage} className="px-4 py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold">OK</button>
+            <div className={`px-4 py-2.5 border-t flex justify-end gap-2 ${toolWinFooterCls}`}>
+              <button onClick={() => setShowGoToPageModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Cancel</button>
+              <button onClick={handleApplyGoToPage} className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold cursor-pointer">OK</button>
             </div>
           </div>
         </div>
@@ -11567,42 +12063,42 @@ export default function App() {
 
       {/* Page Number Settings Modal */}
       {showPageNumSettingsModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[400px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">Page Number Settings</h3>
-              <button onClick={() => setShowPageNumSettingsModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[400px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">Page Number Settings</h3>
+              <button onClick={() => setShowPageNumSettingsModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
-            <div className="my-4 space-y-3 text-xs">
+            <div className="p-4 space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-zinc-400 mb-1">Start at Number</label>
+                  <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Start at Number</label>
                   <input
                     type="number"
                     min={1}
                     value={pageNumStartAt}
                     onChange={(e) => setPageNumStartAt(Number(e.target.value) || 1)}
-                    className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                    className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                   />
                 </div>
                 <div>
-                  <label className="block text-zinc-400 mb-1">Font Size (px)</label>
+                  <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Font Size (px)</label>
                   <input
                     type="number"
                     min={8}
                     max={96}
                     value={pageNumFontSize}
                     onChange={(e) => setPageNumFontSize(Number(e.target.value) || 14)}
-                    className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                    className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                   />
                 </div>
               </div>
               <div>
-                <label className="block text-zinc-400 mb-1">Style</label>
+                <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Style</label>
                 <select
                   value={pageNumStyle}
                   onChange={(e) => setPageNumStyle(e.target.value as any)}
-                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none"
+                  className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                 >
                   <option value="arabic">1, 2, 3, ...</option>
                   <option value="roman_lower">i, ii, iii, ...</option>
@@ -11612,21 +12108,21 @@ export default function App() {
                 </select>
               </div>
               <div>
-                <label className="block text-zinc-400 mb-1">Prefix (optional, e.g. &quot;Page &quot;)</label>
+                <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Prefix (optional, e.g. &quot;Page &quot;)</label>
                 <input
                   type="text"
                   value={pageNumPrefix}
                   onChange={(e) => setPageNumPrefix(e.target.value)}
                   placeholder="Page "
-                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                  className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                 />
               </div>
               <div>
-                <label className="block text-zinc-400 mb-1">Placement</label>
+                <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Placement</label>
                 <select
                   value={pageNumPosition}
                   onChange={(e) => setPageNumPosition(e.target.value as any)}
-                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none"
+                  className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                 >
                   <option value="bottom-center">Bottom Center</option>
                   <option value="bottom-right">Bottom Right</option>
@@ -11636,19 +12132,19 @@ export default function App() {
                   <option value="top-left">Top Left</option>
                 </select>
               </div>
-              <div className="bg-zinc-900/70 border border-zinc-700 rounded px-3 py-2 flex items-center justify-between">
-                <span className="text-zinc-400">Preview:</span>
-                <span className="font-mono text-zinc-100 font-semibold">{formatPageNumberText(activePageIndex + 1)}</span>
+              <div className={`border rounded px-3 py-2 flex items-center justify-between ${toolWinCardCls}`}>
+                <span className={toolWinMutedCls}>Preview:</span>
+                <span className="font-mono font-semibold">{formatPageNumberText(activePageIndex + 1)}</span>
               </div>
             </div>
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setShowPageNumSettingsModal(false)} className="px-3 py-1.5 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">Close</button>
+            <div className={`px-4 py-2.5 border-t flex justify-end gap-2 ${toolWinFooterCls}`}>
+              <button onClick={() => setShowPageNumSettingsModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Close</button>
               <button
                 onClick={() => {
                   setShowPageNumSettingsModal(false);
                   handleInsertPageNumber('all');
                 }}
-                className="px-4 py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold"
+                className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold cursor-pointer"
               >
                 Apply &amp; Insert
               </button>
@@ -11659,16 +12155,16 @@ export default function App() {
 
       {/* Border and Grommet Modal */}
       {showBorderGrommetModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[420px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">Border and Grommet</h3>
-              <button onClick={() => setShowBorderGrommetModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[420px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">Border and Grommet</h3>
+              <button onClick={() => setShowBorderGrommetModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
-            <div className="my-4 space-y-3 text-xs">
+            <div className="p-4 space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-zinc-400 mb-1">Border Margin (px or unit)</label>
+                  <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Border Margin (px or unit)</label>
                   <input
                     type="text"
                     value={modalUnitDraft?.key === 'bgMarginPx' ? modalUnitDraft.value : String(bgMarginPx)}
@@ -11706,11 +12202,11 @@ export default function App() {
                       }
                     }}
                     title="Supports multi-unit input (e.g. 18, 0.25&quot;, 6mm)"
-                    className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500 font-mono"
+                    className={`w-full border rounded px-2.5 py-1.5 outline-none font-mono ${toolWinInputCls}`}
                   />
                 </div>
                 <div>
-                  <label className="block text-zinc-400 mb-1">Border Width (px)</label>
+                  <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Border Width (px)</label>
                   <input
                     type="number"
                     min={0.5}
@@ -11718,33 +12214,33 @@ export default function App() {
                     step={0.5}
                     value={bgStrokeWidth}
                     onChange={(e) => setBgStrokeWidth(Number(e.target.value) || 1)}
-                    className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                    className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                   />
                 </div>
                 <div>
-                  <label className="block text-zinc-400 mb-1">Horizontal Grommets</label>
+                  <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Horizontal Grommets</label>
                   <input
                     type="number"
                     min={0}
                     max={20}
                     value={bgHorizGrommets}
                     onChange={(e) => setBgHorizGrommets(Number(e.target.value) || 0)}
-                    className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                    className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                   />
                 </div>
                 <div>
-                  <label className="block text-zinc-400 mb-1">Vertical Grommets</label>
+                  <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Vertical Grommets</label>
                   <input
                     type="number"
                     min={0}
                     max={20}
                     value={bgVertGrommets}
                     onChange={(e) => setBgVertGrommets(Number(e.target.value) || 0)}
-                    className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500"
+                    className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                   />
                 </div>
                 <div>
-                  <label className="block text-zinc-400 mb-1">Grommet Diameter (px or unit)</label>
+                  <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Grommet Diameter (px or unit)</label>
                   <input
                     type="text"
                     value={modalUnitDraft?.key === 'bgGrommetDiameter' ? modalUnitDraft.value : String(bgGrommetDiameter)}
@@ -11782,28 +12278,28 @@ export default function App() {
                       }
                     }}
                     title="Supports multi-unit input (e.g. 14, 0.25&quot;, 6mm)"
-                    className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500 font-mono"
+                    className={`w-full border rounded px-2.5 py-1.5 outline-none font-mono ${toolWinInputCls}`}
                   />
                 </div>
                 <div>
-                  <label className="block text-zinc-400 mb-1">Grommet Ring Color</label>
-                  <div className="flex items-center gap-2 bg-zinc-800 border border-zinc-600 rounded px-2 py-1">
+                  <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Grommet Ring Color</label>
+                  <div className={`flex items-center gap-2 border rounded px-2 py-1 ${toolWinInputCls}`}>
                     <input type="color" value={bgGrommetColor} onChange={(e) => setBgGrommetColor(e.target.value)} className="w-5 h-5 bg-transparent border-0 cursor-pointer" />
-                    <input type="text" value={bgGrommetColor} onChange={(e) => setBgGrommetColor(e.target.value)} className="w-full bg-transparent text-zinc-100 outline-none font-mono" />
+                    <input type="text" value={bgGrommetColor} onChange={(e) => setBgGrommetColor(e.target.value)} className="w-full bg-transparent outline-none font-mono" />
                   </div>
                 </div>
               </div>
               <div>
-                <label className="block text-zinc-400 mb-1">Border Stroke Color</label>
-                <div className="flex items-center gap-2 bg-zinc-800 border border-zinc-600 rounded px-2 py-1">
+                <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Border Stroke Color</label>
+                <div className={`flex items-center gap-2 border rounded px-2 py-1 ${toolWinInputCls}`}>
                   <input type="color" value={bgStrokeColor} onChange={(e) => setBgStrokeColor(e.target.value)} className="w-5 h-5 bg-transparent border-0 cursor-pointer" />
-                  <input type="text" value={bgStrokeColor} onChange={(e) => setBgStrokeColor(e.target.value)} className="w-full bg-transparent text-zinc-100 outline-none font-mono" />
+                  <input type="text" value={bgStrokeColor} onChange={(e) => setBgStrokeColor(e.target.value)} className="w-full bg-transparent outline-none font-mono" />
                 </div>
               </div>
             </div>
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setShowBorderGrommetModal(false)} className="px-3 py-1.5 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">Cancel</button>
-              <button onClick={handleApplyBorderAndGrommet} className="px-4 py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold">Apply</button>
+            <div className={`px-4 py-2.5 border-t flex justify-end gap-2 ${toolWinFooterCls}`}>
+              <button onClick={() => setShowBorderGrommetModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Cancel</button>
+              <button onClick={handleApplyBorderAndGrommet} className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold cursor-pointer">Apply</button>
             </div>
           </div>
         </div>
@@ -11811,19 +12307,19 @@ export default function App() {
 
       {/* Convert to Bitmap Modal */}
       {showConvertBitmapModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[390px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">Convert to Bitmap</h3>
-              <button onClick={() => setShowConvertBitmapModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[390px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">Convert to Bitmap</h3>
+              <button onClick={() => setShowConvertBitmapModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
-            <div className="my-4 space-y-3 text-xs">
+            <div className="p-4 space-y-3 text-xs">
               <div>
-                <label className="block text-zinc-400 mb-1">Resolution (DPI)</label>
+                <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Resolution (DPI)</label>
                 <select
                   value={bitmapDpi}
                   onChange={(e) => setBitmapDpi(Number(e.target.value) || 300)}
-                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none"
+                  className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                 >
                   <option value={72}>72 dpi (Web / Screen)</option>
                   <option value={96}>96 dpi (Standard)</option>
@@ -11834,11 +12330,11 @@ export default function App() {
                 </select>
               </div>
               <div>
-                <label className="block text-zinc-400 mb-1">Color Mode</label>
+                <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Color Mode</label>
                 <select
                   value={bitmapColorMode}
                   onChange={(e) => setBitmapColorMode(e.target.value as any)}
-                  className="w-full bg-zinc-800 border border-zinc-600 rounded px-2.5 py-1.5 text-zinc-100 outline-none"
+                  className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
                 >
                   <option value="rgb">RGB Color (24-bit)</option>
                   <option value="cmyk">CMYK Color (32-bit)</option>
@@ -11850,6 +12346,7 @@ export default function App() {
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
+                    className="accent-[#0078d7]"
                     checked={bitmapAntiAlias}
                     onChange={(e) => setBitmapAntiAlias(e.target.checked)}
                   />
@@ -11858,6 +12355,7 @@ export default function App() {
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
+                    className="accent-[#0078d7]"
                     checked={bitmapTransparentBg}
                     onChange={(e) => setBitmapTransparentBg(e.target.checked)}
                   />
@@ -11865,9 +12363,9 @@ export default function App() {
                 </label>
               </div>
             </div>
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setShowConvertBitmapModal(false)} className="px-3 py-1.5 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">Cancel</button>
-              <button onClick={handleApplyConvertToBitmap} className="px-4 py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold">OK</button>
+            <div className={`px-4 py-2.5 border-t flex justify-end gap-2 ${toolWinFooterCls}`}>
+              <button onClick={() => setShowConvertBitmapModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Cancel</button>
+              <button onClick={handleApplyConvertToBitmap} className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold cursor-pointer">OK</button>
             </div>
           </div>
         </div>
@@ -11875,15 +12373,17 @@ export default function App() {
 
       {/* Straighten Image Modal */}
       {showStraightenModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[520px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">Straighten Image</h3>
-              <button onClick={() => setShowStraightenModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[520px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">Straighten Image</h3>
+              <button onClick={() => setShowStraightenModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
-            <div className="my-4 space-y-4 text-xs">
+            <div className="p-4 space-y-4 text-xs">
               {/* Interactive Horizon Preview */}
-              <div className="relative h-56 bg-zinc-900 border border-zinc-700 rounded overflow-hidden flex items-center justify-center">
+              <div className={`relative h-56 border rounded overflow-hidden flex items-center justify-center ${
+                isDarkTheme ? 'bg-zinc-900 border-zinc-700' : 'bg-[#dfe2e6] border-[#c4c8d0]'
+              }`}>
                 {straightenPreviewUrl ? (
                   <img
                     src={straightenPreviewUrl}
@@ -11894,7 +12394,7 @@ export default function App() {
                     }}
                   />
                 ) : (
-                  <span className="text-zinc-500">No preview available</span>
+                  <span className={toolWinMutedCls}>No preview available</span>
                 )}
                 {straightenShowGrid && (
                   <div
@@ -11910,7 +12410,7 @@ export default function App() {
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <label className="text-zinc-400">Rotate Angle (-45° to +45°)</label>
+                  <label className={toolWinLabelCls}>Rotate Angle (-45° to +45°)</label>
                   <div className="flex items-center gap-1.5">
                     <input
                       type="number"
@@ -11919,9 +12419,9 @@ export default function App() {
                       step={0.1}
                       value={straightenAngle}
                       onChange={(e) => setStraightenAngle(Math.max(-45, Math.min(45, Number(e.target.value) || 0)))}
-                      className="w-20 bg-zinc-800 border border-zinc-600 rounded px-2 py-1 text-right font-mono text-zinc-100 outline-none focus:border-sky-500"
+                      className={`w-20 border rounded px-2 py-1 text-right font-mono outline-none ${toolWinInputCls}`}
                     />
-                    <span className="text-zinc-400">°</span>
+                    <span className={toolWinMutedCls}>°</span>
                   </div>
                 </div>
                 <input
@@ -11938,6 +12438,7 @@ export default function App() {
                     <label className="flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
+                        className="accent-[#0078d7]"
                         checked={straightenAutoCrop}
                         onChange={(e) => setStraightenAutoCrop(e.target.checked)}
                       />
@@ -11946,6 +12447,7 @@ export default function App() {
                     <label className="flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
+                        className="accent-[#0078d7]"
                         checked={straightenShowGrid}
                         onChange={(e) => setStraightenShowGrid(e.target.checked)}
                       />
@@ -11954,16 +12456,16 @@ export default function App() {
                   </div>
                   <button
                     onClick={() => setStraightenAngle(0)}
-                    className="px-2.5 py-1 bg-zinc-800 hover:bg-zinc-700 border border-zinc-600 rounded text-[11px]"
+                    className={`px-2.5 py-1 rounded text-[11px] ${toolWinSecBtnCls}`}
                   >
                     Reset 0°
                   </button>
                 </div>
               </div>
             </div>
-            <div className="flex justify-end gap-2">
-              <button onClick={() => setShowStraightenModal(false)} className="px-3 py-1.5 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">Cancel</button>
-              <button onClick={handleApplyStraightenImage} className="px-4 py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold">OK</button>
+            <div className={`px-4 py-2.5 border-t flex justify-end gap-2 ${toolWinFooterCls}`}>
+              <button onClick={() => setShowStraightenModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Cancel</button>
+              <button onClick={handleApplyStraightenImage} className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold cursor-pointer">OK</button>
             </div>
           </div>
         </div>
@@ -11971,17 +12473,19 @@ export default function App() {
 
       {/* Image Adjustment Lab Modal */}
       {showAdjLabModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
-          <div className="bg-[#4d5056] border border-[#686c75] rounded-lg p-5 w-[680px] shadow-2xl text-zinc-200">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-700">
-              <h3 className="font-semibold text-sm">Image Adjustment Lab</h3>
-              <button onClick={() => setShowAdjLabModal(false)} className="text-zinc-400 hover:text-white text-xs px-2 py-0.5">✕</button>
+        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
+          <div className={`border rounded-md w-[680px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
+            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
+              <h3 className="font-semibold text-xs">Image Adjustment Lab</h3>
+              <button onClick={() => setShowAdjLabModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
             </div>
 
-            <div className="grid grid-cols-12 gap-4 my-4 text-xs">
+            <div className="p-4 grid grid-cols-12 gap-4 text-xs">
               {/* Preview Pane */}
               <div className="col-span-6 flex flex-col gap-2">
-                <div className="h-64 bg-zinc-900 border border-zinc-700 rounded flex items-center justify-center overflow-hidden p-2 relative">
+                <div className={`h-64 border rounded flex items-center justify-center overflow-hidden p-2 relative ${
+                  isDarkTheme ? 'bg-zinc-900 border-zinc-700' : 'bg-[#dfe2e6] border-[#c4c8d0]'
+                }`}>
                   {adjPreviewUrl ? (
                     <img
                       src={adjPreviewUrl}
@@ -11996,9 +12500,9 @@ export default function App() {
                       }
                     />
                   ) : (
-                    <span className="text-zinc-500">No preview available</span>
+                    <span className={toolWinMutedCls}>No preview available</span>
                   )}
-                  <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/70 text-[10px] text-zinc-300">
+                  <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/70 text-[10px] text-white">
                     {adjShowOriginal ? 'Original' : 'Adjusted'}
                   </span>
                 </div>
@@ -12008,7 +12512,7 @@ export default function App() {
                     onMouseUp={() => setAdjShowOriginal(false)}
                     onMouseLeave={() => setAdjShowOriginal(false)}
                     onClick={() => setAdjShowOriginal((p) => !p)}
-                    className="flex-1 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-600 rounded font-medium"
+                    className={`flex-1 py-1.5 rounded font-medium ${toolWinSecBtnCls}`}
                   >
                     {adjShowOriginal ? 'Showing Original (Click to Toggle)' : 'Before / After'}
                   </button>
@@ -12022,7 +12526,7 @@ export default function App() {
                       setAdjTint(0);
                       setAdjGamma(1.0);
                     }}
-                    className="px-3 py-1.5 bg-emerald-700/80 hover:bg-emerald-600 text-white rounded font-medium"
+                    className="px-3 py-1.5 bg-emerald-700/90 hover:bg-emerald-600 text-white rounded font-medium cursor-pointer"
                   >
                     Auto Adjust
                   </button>
@@ -12042,8 +12546,8 @@ export default function App() {
                 ].map((ctrl) => (
                   <div key={ctrl.label}>
                     <div className="flex items-center justify-between text-[11px] mb-0.5">
-                      <span className="text-zinc-300">{ctrl.label}</span>
-                      <span className="font-mono text-zinc-400">
+                      <span className={toolWinLabelCls}>{ctrl.label}</span>
+                      <span className={`font-mono ${toolWinMutedCls}`}>
                         {ctrl.step < 1 ? ctrl.val.toFixed(2) : ctrl.val}
                       </span>
                     </div>
@@ -12061,7 +12565,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-2 border-t border-zinc-700">
+            <div className={`px-4 py-2.5 border-t flex items-center justify-between ${toolWinFooterCls}`}>
               <button
                 onClick={() => {
                   setAdjTemperature(0);
@@ -12073,18 +12577,31 @@ export default function App() {
                   setAdjGamma(1.0);
                   setAdjShowOriginal(false);
                 }}
-                className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-600 rounded text-xs"
+                className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}
               >
                 Reset to Original
               </button>
               <div className="flex gap-2">
-                <button onClick={() => setShowAdjLabModal(false)} className="px-3 py-1.5 bg-zinc-700 hover:bg-zinc-600 rounded text-xs">Cancel</button>
-                <button onClick={handleApplyImageAdjustmentLab} className="px-4 py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold">OK</button>
+                <button onClick={() => setShowAdjLabModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Cancel</button>
+                <button onClick={handleApplyImageAdjustmentLab} className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold cursor-pointer">OK</button>
               </div>
             </div>
           </div>
         </div>
       )}
+
+      {/* Import PDF Options Dialog */}
+      <PdfImportModal
+        open={Boolean(pdfImportPrompt)}
+        theme={theme}
+        file={pdfImportPrompt?.file || null}
+        inspect={pdfImportPrompt?.inspect || null}
+        isImporting={isImportingPdf}
+        onCancel={() => {
+          if (!isImportingPdf) setPdfImportPrompt(null);
+        }}
+        onConfirm={handleConfirmPdfImport}
+      />
 
       {/* Full-Screen Preview Overlay (F9 / Preview Selected Only) */}
       {fullScreenPreviewUrl && (

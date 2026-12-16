@@ -174,6 +174,7 @@ import {
 } from 'lucide-react';
 import { PRIMITIVE_CATALOG, MODIFIER_CATALOG } from '../utils/threeModifiers';
 import { MATERIAL_PRESETS, MATERIAL_PRESET_ORDER } from '../utils/threeMaterials';
+import { Nura3DRibbon, Nura3DRibbonProps } from './Nura3DRibbon';
 import { formatDurationHMS, TimerStatus } from './ProjectTimerWindow';
 import {
   PageConfig,
@@ -526,13 +527,16 @@ interface NuraTopPanelProps {
     patch: Partial<BlockShadowParams> & { remove?: boolean },
     commit?: boolean
   ) => void;
-  // 3D Modeling Studio tab & menu actions
+  // 3D Modeling Studio tab, menu & top-ribbon integration
+  is3DTabOpen?: boolean;
   show3DModelingTab?: boolean;
   onOpen3DModeling?: () => void;
+  onClose3DModeling?: () => void;
   on3DAction?: (
     action: 'open' | 'section' | 'primitive' | 'modifier' | 'material' | 'extrude_2d',
     payload?: string
   ) => void;
+  ribbon3DProps?: Omit<Nura3DRibbonProps, 'theme'>;
 }
 
 const STROKE_WIDTHS = [
@@ -774,9 +778,12 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   onUpdateExtrude,
   onUpdateEnvelope,
   onUpdateBlockShadow,
+  is3DTabOpen = true,
   show3DModelingTab = false,
   onOpen3DModeling,
+  onClose3DModeling,
   on3DAction,
+  ribbon3DProps,
 }) => {
   const [activeMenu, setActiveMenu] = useState<string | null>(null);
   const [activeFileSubmenu, setActiveFileSubmenu] = useState<string | null>(null);
@@ -1100,7 +1107,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
 
   return (
     <div
-      className={`border-b select-none transition-colors ${isDark ? 'bg-[#484b51] border-[#646870] text-zinc-100' : 'bg-[#ebecee] border-[#b5b8bd] text-zinc-900'}`}
+      className={`border-b select-none transition-colors print:hidden ${isDark ? 'bg-[#484b51] border-[#646870] text-zinc-100' : 'bg-[#ebecee] border-[#b5b8bd] text-zinc-900'}`}
       style={{ fontFamily: 'Segoe UI, Tahoma, sans-serif' }}
     >
       {/* =========================================================================
@@ -7885,6 +7892,10 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
         </div>
       </div>
 
+      {show3DModelingTab && !showWelcomeScreen && ribbon3DProps ? (
+        <Nura3DRibbon theme={theme} {...ribbon3DProps} />
+      ) : (
+        <>
       {/* =========================================================================
           ROW 2: NuraDraw Standard Command Bar (Exact Icons from Screenshot)
           ========================================================================= */}
@@ -7924,7 +7935,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
         </button>
 
         {/* Print */}
-        <button onClick={() => window.print()} title="Print Document (Ctrl+P)" className="p-1 hover:bg-[#dbe0e6] rounded-xs border border-transparent hover:border-zinc-300">
+        <button onClick={() => (onPrint || (() => window.print()))()} title="Print Document (Ctrl+P)" className="p-1 hover:bg-[#dbe0e6] rounded-xs border border-transparent hover:border-zinc-300">
           <IconPrinter className="w-4 h-4" />
         </button>
 
@@ -12689,6 +12700,8 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* =========================================================================
           ROW 4: Document Tab Bar (Exact match with image_2b0a935b.png)
@@ -12716,25 +12729,42 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
           <span className="text-[11px] font-medium">Home</span>
         </button>
 
-        {/* 3D Modeling Tab */}
-        <button
-          onClick={onOpen3DModeling}
-          title="3D Modeling Studio (Modeling, Modifiers & Materials)"
-          className={`flex items-center gap-1.5 px-2.5 py-1 text-xs border-r transition cursor-pointer ${
-            isDark ? 'border-[#646870]' : 'border-[#cbced4]'
-          } ${
-            show3DModelingTab && !showWelcomeScreen
-              ? isDark
-                ? 'bg-[#5c6068] font-semibold text-sky-300 border-t-2 border-t-sky-400'
-                : 'bg-[#cfe4fc] font-semibold text-zinc-950 border-t-2 border-t-sky-600'
-              : isDark
-              ? 'text-zinc-200 hover:bg-[#575b63]'
-              : 'text-zinc-700 hover:bg-zinc-200'
-          }`}
-        >
-          <Box className="w-3.5 h-3.5 shrink-0 text-sky-500" />
-          <span className="text-[11px] font-medium">3D Modeling</span>
-        </button>
+        {/* Closeable 3D Modeling Tab */}
+        {is3DTabOpen && (
+          <div
+            onClick={onOpen3DModeling}
+            title="3D Modeling Studio (Modeling, Modifiers & Materials)"
+            className={`flex items-center gap-1.5 px-2.5 py-1 text-xs border-r transition cursor-pointer ${
+              isDark ? 'border-[#646870]' : 'border-[#cbced4]'
+            } ${
+              show3DModelingTab && !showWelcomeScreen
+                ? isDark
+                  ? 'bg-[#5c6068] font-semibold text-sky-300 border-t-2 border-t-sky-400'
+                  : 'bg-[#cfe4fc] font-semibold text-zinc-950 border-t-2 border-t-sky-600'
+                : isDark
+                ? 'text-zinc-200 hover:bg-[#575b63]'
+                : 'text-zinc-700 hover:bg-zinc-200'
+            }`}
+          >
+            <Box className="w-3.5 h-3.5 shrink-0 text-sky-500" />
+            <span className="text-[11px] font-medium whitespace-nowrap">3D Modeling</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onClose3DModeling?.();
+              }}
+              className={`ml-0.5 rounded p-0.5 transition cursor-pointer ${
+                isDark
+                  ? 'text-zinc-300 hover:text-red-400 hover:bg-red-500/20'
+                  : 'text-zinc-500 hover:text-red-600 hover:bg-red-500/15'
+              }`}
+              title="Close 3D Modeling Tab"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
 
         {/* Document Tabs */}
         {docTabs.map((tab) => {

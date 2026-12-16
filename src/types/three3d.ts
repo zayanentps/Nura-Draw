@@ -2,7 +2,7 @@ export type Studio3DSection = 'modeling' | 'modifiers' | 'materials';
 
 export type TransformGizmoMode = 'select' | 'translate' | 'rotate' | 'scale';
 
-export type Camera3DPreset = 'persp' | 'front' | 'top' | 'right' | 'iso';
+export type Camera3DPreset = 'persp' | 'front' | 'top' | 'right' | 'iso' | 'focus';
 
 export type Primitive3DKind =
   | 'cube'
@@ -117,4 +117,22 @@ export interface SceneObjectSummary {
   materialConfig: Material3DConfig;
   vertexCount: number;
   triangleCount: number;
+}
+
+export type Ribbon3DPopoverId =
+  | 'primitives'
+  | 'extrude'
+  | 'modifiers'
+  | 'coords'
+  | 'materials'
+  | null;
+
+export interface Studio3DRibbonState {
+  sceneObjects: SceneObjectSummary[];
+  selectedObjectId: string | null;
+  gizmoMode: TransformGizmoMode;
+  transformSpace: 'world' | 'local';
+  snapEnabled: boolean;
+  wireOverlay: boolean;
+  webglError: string | null;
 }

@@ -464,20 +464,30 @@ export function renderLiveCanvasToPageDataUrl(
  */
 export async function renderPageJsonsToDataUrls(
   pageJsons: string[],
-  pageConfig: PageConfig,
+  pageConfig: PageConfig | PageConfig[],
   multiplier = 1.5
 ): Promise<string[]> {
+  const configs = Array.isArray(pageConfig) ? pageConfig : [pageConfig];
+  const fallbackCfg = configs[0];
   const el = typeof document !== 'undefined' ? document.createElement('canvas') : undefined;
   const offscreen = new fabric.StaticCanvas(el, {
-    width: pageConfig.width,
-    height: pageConfig.height,
+    width: fallbackCfg.width,
+    height: fallbackCfg.height,
     enableRetinaScaling: false,
   });
   const urls: string[] = [];
-  const bgHex = pageConfig.backgroundColor || '#ffffff';
 
   try {
-    for (const rawJson of pageJsons) {
+    for (let i = 0; i < pageJsons.length; i++) {
+      const rawJson = pageJsons[i];
+      const pg = configs[i] || fallbackCfg;
+      const bgHex = pg.backgroundColor || '#ffffff';
+
+      offscreen.clear();
+      offscreen.setDimensions(
+        { width: Math.max(1, pg.width), height: Math.max(1, pg.height) },
+        { backstoreOnly: false }
+      );
       await offscreen.loadFromJSON(JSON.parse(rawJson));
       offscreen.setViewportTransform([1, 0, 0, 1, 0, 0]);
       offscreen.set('backgroundColor', bgHex);
@@ -492,8 +502,8 @@ export async function renderPageJsonsToDataUrls(
         multiplier,
         left: 0,
         top: 0,
-        width: pageConfig.width,
-        height: pageConfig.height,
+        width: pg.width,
+        height: pg.height,
         enableRetinaScaling: false,
         filter: (o) => !(o as any).isGuideline && !(o as any).excludeFromExport,
       });
@@ -505,3 +515,4 @@ export async function renderPageJsonsToDataUrls(
 
   return urls;
 }
+

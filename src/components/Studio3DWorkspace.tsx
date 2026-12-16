@@ -13,33 +13,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js';
 import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js';
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
-import {
-  Box,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  Download,
-  Eye,
-  EyeOff,
-  Focus,
-  Layers,
-  Magnet,
-  Move,
-  Palette,
-  Plus,
-  RotateCcw,
-  RotateCw,
-  Scale,
-  Sliders,
-  Sparkles,
-  Trash2,
-  Wand2,
-  MousePointer,
-  Camera,
-  ArrowUp,
-  ArrowDown,
-  Check,
-} from 'lucide-react';
+import { Box } from 'lucide-react';
 import { ThemeMode } from '../types';
 import {
   Camera3DPreset,
@@ -49,8 +23,8 @@ import {
   ModifierType,
   Primitive3DKind,
   SceneObjectSummary,
+  Studio3DRibbonState,
   Studio3DSection,
-  TexturePatternId,
   TransformGizmoMode,
 } from '../types/three3d';
 import {
@@ -66,7 +40,6 @@ import {
 import {
   DEFAULT_MATERIAL_CONFIG,
   MATERIAL_PRESETS,
-  MATERIAL_PRESET_ORDER,
   buildPhysicalMaterialFromConfig,
   disposeCachedProceduralTextures,
 } from '../utils/threeMaterials';
@@ -75,9 +48,26 @@ export interface Studio3DWorkspaceHandle {
   setSection: (section: Studio3DSection) => void;
   addPrimitive: (kind: Primitive3DKind) => void;
   addModifier: (type: ModifierType) => void;
+  updateModifier: (modifierId: string, patch: Partial<ModifierItem>) => void;
+  moveModifier: (modifierId: string, dir: -1 | 1) => void;
+  removeModifier: (modifierId: string) => void;
+  applyAllModifiers: () => void;
   applyMaterialPreset: (presetId: MaterialPresetId) => void;
+  updateMaterialConfig: (patch: Partial<Material3DConfig>) => void;
   extrudeFrom2D: () => void;
   setCameraPreset: (preset: Camera3DPreset) => void;
+  setGizmoMode: (mode: TransformGizmoMode) => void;
+  toggleTransformSpace: () => void;
+  toggleSnap: () => void;
+  toggleWireOverlay: () => void;
+  selectObjectById: (id: string) => void;
+  dropToFloor: () => void;
+  duplicateSelected: () => void;
+  deleteSelected: () => void;
+  updateTransformNumeric: (kind: 'pos' | 'rot' | 'scale', axisIdx: 0 | 1 | 2, val: number) => void;
+  resetTransform: () => void;
+  snapshotTo2D: () => void;
+  exportModel: (fmt: 'obj' | 'stl' | 'png') => void;
 }
 
 interface Studio3DWorkspaceProps {
@@ -86,7 +76,7 @@ interface Studio3DWorkspaceProps {
   active2DObject?: any | null;
   onRenderSnapshotTo2D?: (dataUrl: string) => void;
   onToast?: (msg: string) => void;
-  initialSection?: Studio3DSection;
+  onStateChange?: (state: Studio3DRibbonState) => void;
 }
 
 // Reusable module-scoped math helpers (zero GC inside animation/damp loops)
@@ -178,7 +168,7 @@ function getFirstEditableMesh(obj: THREE.Object3D | null): THREE.Mesh | null {
 }
 
 export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWorkspaceProps>(
-  ({ visible, theme = 'dark', active2DObject, onRenderSnapshotTo2D, onToast, initialSection }, ref) => {
+  ({ visible, theme = 'dark', active2DObject, onRenderSnapshotTo2D, onToast, onStateChange }, ref) => {
     const isDark = theme === 'dark';
 
     const mountRef = useRef<HTMLDivElement | null>(null);
@@ -188,11 +178,9 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
     isDarkRef.current = isDark;
     const onToastRef = useRef(onToast);
     onToastRef.current = onToast;
+    const onStateChangeRef = useRef(onStateChange);
+    onStateChangeRef.current = onStateChange;
 
-    const [activeSection, setActiveSection] = useState<Studio3DSection>(
-      initialSection || 'modeling'
-    );
-    const [dockCollapsed, setDockCollapsed] = useState<boolean>(false);
     const [gizmoMode, setGizmoMode] = useState<TransformGizmoMode>('translate');
     const [transformSpace, setTransformSpace] = useState<'world' | 'local'>('world');
     const [snapEnabled, setSnapEnabled] = useState<boolean>(false);
@@ -201,7 +189,26 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
 
     const [sceneObjects, setSceneObjects] = useState<SceneObjectSummary[]>([]);
     const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
-    const [pendingModifierType, setPendingModifierType] = useState<ModifierType>('subdivision');
+
+    useEffect(() => {
+      onStateChangeRef.current?.({
+        sceneObjects,
+        selectedObjectId,
+        gizmoMode,
+        transformSpace,
+        snapEnabled,
+        wireOverlay,
+        webglError,
+      });
+    }, [
+      sceneObjects,
+      selectedObjectId,
+      gizmoMode,
+      transformSpace,
+      snapEnabled,
+      wireOverlay,
+      webglError,
+    ]);
 
     // Mutable Three.js engine state inside refs so React state updates never rebuild the WebGL context
     const engineRef = useRef<{
@@ -959,7 +966,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       eng.requestRender();
     }, [wireOverlay]);
 
-    // Keyboard shortcuts inside 3D Modeling tab (G Move, R Rotate, S Scale, H Hide Dock, Delete)
+    // Keyboard shortcuts inside 3D Modeling tab (Q Select, G Move, R Rotate, S Scale, Delete)
     useEffect(() => {
       if (!visible) return;
       const onKeyDown = (e: KeyboardEvent) => {
@@ -974,8 +981,6 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           setGizmoMode('scale');
         } else if (k === 'q') {
           setGizmoMode('select');
-        } else if (k === 'h') {
-          setDockCollapsed((prev) => !prev);
         } else if (e.key === 'Delete' || e.key === 'Backspace') {
           const eng = engineRef.current;
           if (eng?.selectedObj) {
@@ -1008,7 +1013,6 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           : [];
         const nextMod = createDefaultModifier(type);
         rebuildObjectWithModifiers(eng.selectedObj, [...cur, nextMod]);
-        setActiveSection('modifiers');
         onToastRef.current?.(`Added ${MODIFIER_CATALOG.find((m) => m.type === type)?.label || type} modifier`);
       },
       [rebuildObjectWithModifiers]
@@ -1024,26 +1028,10 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         const preset = MATERIAL_PRESETS[presetId];
         if (!preset) return;
         applyMaterialConfigToObject(eng.selectedObj, { ...preset.config });
-        setActiveSection('materials');
         onToastRef.current?.(`Applied ${preset.label} material`);
       },
       [applyMaterialConfigToObject]
     );
-
-    useImperativeHandle(
-      ref,
-      () => ({
-        setSection: (section) => setActiveSection(section),
-        addPrimitive: (kind) => spawnPrimitive(kind),
-        addModifier: (type) => addModifierToSelected(type),
-        applyMaterialPreset: (presetId) => applyPresetToSelected(presetId),
-        extrudeFrom2D: () => extrudeFrom2D(),
-        setCameraPreset: (preset) => setCameraPreset(preset),
-      }),
-      [spawnPrimitive, addModifierToSelected, applyPresetToSelected, extrudeFrom2D, setCameraPreset]
-    );
-
-    const selectedSummary = sceneObjects.find((s) => s.id === selectedObjectId) || null;
 
     const handleDuplicateSelected = () => {
       const eng = engineRef.current;
@@ -1209,13 +1197,108 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       }
     };
 
-    const panelBg = isDark
-      ? 'bg-[#21252e]/95 border-[#3b4252] text-zinc-100'
-      : 'bg-[#f8fafc]/95 border-[#cbd5e1] text-slate-900';
+    useImperativeHandle(
+      ref,
+      () => ({
+        setSection: () => {},
+        addPrimitive: (kind) => spawnPrimitive(kind),
+        addModifier: (type) => addModifierToSelected(type),
+        updateModifier: (modifierId, patch) => {
+          const eng = engineRef.current;
+          if (!eng?.selectedObj) return;
+          const cur: ModifierItem[] = Array.isArray(eng.selectedObj.userData.modifiers)
+            ? eng.selectedObj.userData.modifiers
+            : [];
+          const next = cur.map((m) => (m.id === modifierId ? { ...m, ...patch } : m));
+          rebuildObjectWithModifiers(eng.selectedObj, next);
+        },
+        moveModifier: (modifierId, dir) => {
+          const eng = engineRef.current;
+          if (!eng?.selectedObj) return;
+          const cur: ModifierItem[] = Array.isArray(eng.selectedObj.userData.modifiers)
+            ? [...eng.selectedObj.userData.modifiers]
+            : [];
+          const idx = cur.findIndex((m) => m.id === modifierId);
+          const targetIdx = idx + dir;
+          if (idx < 0 || targetIdx < 0 || targetIdx >= cur.length) return;
+          const [moved] = cur.splice(idx, 1);
+          cur.splice(targetIdx, 0, moved);
+          rebuildObjectWithModifiers(eng.selectedObj, cur);
+        },
+        removeModifier: (modifierId) => {
+          const eng = engineRef.current;
+          if (!eng?.selectedObj) return;
+          const cur: ModifierItem[] = Array.isArray(eng.selectedObj.userData.modifiers)
+            ? eng.selectedObj.userData.modifiers
+            : [];
+          rebuildObjectWithModifiers(
+            eng.selectedObj,
+            cur.filter((m) => m.id !== modifierId)
+          );
+        },
+        applyAllModifiers: () => handleApplyModifierStack(),
+        applyMaterialPreset: (presetId) => applyPresetToSelected(presetId),
+        updateMaterialConfig: (patch) => {
+          const eng = engineRef.current;
+          if (!eng?.selectedObj) return;
+          const cur: Material3DConfig =
+            eng.selectedObj.userData.materialConfig || { ...DEFAULT_MATERIAL_CONFIG };
+          applyMaterialConfigToObject(eng.selectedObj, { ...cur, ...patch });
+        },
+        extrudeFrom2D: () => extrudeFrom2D(),
+        setCameraPreset: (preset) => setCameraPreset(preset),
+        setGizmoMode: (mode) => setGizmoMode(mode),
+        toggleTransformSpace: () => setTransformSpace((s) => (s === 'world' ? 'local' : 'world')),
+        toggleSnap: () => setSnapEnabled((s) => !s),
+        toggleWireOverlay: () => setWireOverlay((w) => !w),
+        selectObjectById: (id) => {
+          const eng = engineRef.current;
+          if (!eng) return;
+          const match = eng.userRoot.children.find(
+            (c) => (c.userData.studioId || c.uuid) === id
+          );
+          selectSceneObject(match || null);
+        },
+        dropToFloor: () => {
+          const eng = engineRef.current;
+          if (!eng?.selectedObj) return;
+          placeObjectOnGround(eng.selectedObj);
+          syncSceneSummary();
+          eng.requestRender();
+        },
+        duplicateSelected: () => handleDuplicateSelected(),
+        deleteSelected: () => handleDeleteSelected(),
+        updateTransformNumeric: (kind, axisIdx, val) =>
+          handleUpdateTransformNumeric(kind, axisIdx, val),
+        resetTransform: () => {
+          const eng = engineRef.current;
+          if (!eng?.selectedObj) return;
+          eng.selectedObj.position.set(0, 0, 0);
+          eng.selectedObj.rotation.set(0, 0, 0);
+          eng.selectedObj.scale.set(1, 1, 1);
+          placeObjectOnGround(eng.selectedObj);
+          syncSceneSummary();
+          eng.requestRender();
+        },
+        snapshotTo2D: () => handleSnapshotTo2D(),
+        exportModel: (fmt) => handleExportModel(fmt),
+      }),
+      [
+        spawnPrimitive,
+        addModifierToSelected,
+        rebuildObjectWithModifiers,
+        applyPresetToSelected,
+        applyMaterialConfigToObject,
+        extrudeFrom2D,
+        setCameraPreset,
+        selectSceneObject,
+        syncSceneSummary,
+      ]
+    );
 
-    const subSurface = isDark
-      ? 'bg-[#2c313d] border-[#434c5e] text-zinc-100'
-      : 'bg-white border-slate-300 text-slate-800';
+    const panelBg = isDark
+      ? 'bg-[#21252e] border-[#3b4252] text-zinc-100'
+      : 'bg-[#f8fafc] border-[#cbd5e1] text-slate-900';
 
     return (
       <div
@@ -1223,7 +1306,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           visible ? 'block' : 'hidden'
         } ${isDark ? 'bg-[#1e222b]' : 'bg-[#e5e9f0]'}`}
       >
-        {/* Dedicated Isolated Three.js WebGL Mount */}
+        {/* Full-Viewport Unobstructed Three.js WebGL Canvas */}
         <div ref={mountRef} className="w-full h-full" />
 
         {/* Graceful Fallback if WebGL Unavailable */}
@@ -1238,1046 +1321,6 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
             </div>
           </div>
         )}
-
-        {/* Minimal Top-Left Viewport Tools Strip */}
-        <div
-          className={`absolute top-3 left-3 z-10 flex flex-wrap items-center gap-1 px-2 py-1.5 rounded-md border shadow-md text-[11px] ${panelBg}`}
-        >
-          <div className="flex items-center gap-1 pr-2 mr-1 border-r border-slate-500/30 font-semibold whitespace-nowrap">
-            <Box className="w-3.5 h-3.5 text-sky-500" />
-            <span>3D Studio</span>
-          </div>
-
-          {(
-            [
-              { id: 'select', label: 'Select', icon: MousePointer, tip: 'Select (Q)' },
-              { id: 'translate', label: 'Move', icon: Move, tip: 'Move Gizmo (G)' },
-              { id: 'rotate', label: 'Rotate', icon: RotateCw, tip: 'Rotate Gizmo (R)' },
-              { id: 'scale', label: 'Scale', icon: Scale, tip: 'Scale Gizmo (S)' },
-            ] as const
-          ).map((tool) => {
-            const Icon = tool.icon;
-            const active = gizmoMode === tool.id;
-            return (
-              <button
-                key={tool.id}
-                type="button"
-                onClick={() => setGizmoMode(tool.id)}
-                title={tool.tip}
-                className={`px-2 py-1 rounded flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-[#0078d7] text-white font-semibold'
-                    : isDark
-                    ? 'hover:bg-white/10 text-zinc-200'
-                    : 'hover:bg-slate-200 text-slate-700'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{tool.label}</span>
-              </button>
-            );
-          })}
-
-          <div className="h-4 w-px bg-slate-500/30 mx-0.5" />
-
-          <button
-            type="button"
-            onClick={() => setTransformSpace((s) => (s === 'world' ? 'local' : 'world'))}
-            title="Toggle World / Local Transform Space"
-            className={`px-2 py-1 rounded transition cursor-pointer whitespace-nowrap ${
-              isDark ? 'hover:bg-white/10' : 'hover:bg-slate-200'
-            }`}
-          >
-            {transformSpace === 'world' ? 'World' : 'Local'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSnapEnabled((s) => !s)}
-            title="Toggle Transform Grid Snap (0.25u / 15°)"
-            className={`px-2 py-1 rounded flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
-              snapEnabled
-                ? 'bg-emerald-600 text-white'
-                : isDark
-                ? 'hover:bg-white/10'
-                : 'hover:bg-slate-200'
-            }`}
-          >
-            <Magnet className="w-3 h-3" />
-            <span>Snap</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setWireOverlay((w) => !w)}
-            title="Toggle Wireframe Shading"
-            className={`px-2 py-1 rounded transition cursor-pointer whitespace-nowrap ${
-              wireOverlay
-                ? 'bg-amber-600 text-white'
-                : isDark
-                ? 'hover:bg-white/10'
-                : 'hover:bg-slate-200'
-            }`}
-          >
-            Wireframe
-          </button>
-
-          <div className="h-4 w-px bg-slate-500/30 mx-0.5" />
-
-          {/* Camera Views */}
-          {(
-            [
-              { id: 'persp', label: 'Persp' },
-              { id: 'front', label: 'Front' },
-              { id: 'top', label: 'Top' },
-              { id: 'right', label: 'Side' },
-            ] as const
-          ).map((cam) => (
-            <button
-              key={cam.id}
-              type="button"
-              onClick={() => setCameraPreset(cam.id)}
-              className={`px-1.5 py-1 rounded transition cursor-pointer whitespace-nowrap ${
-                isDark ? 'hover:bg-white/10 text-zinc-300' : 'hover:bg-slate-200 text-slate-700'
-              }`}
-            >
-              {cam.label}
-            </button>
-          ))}
-
-          <button
-            type="button"
-            onClick={() => setCameraPreset('focus')}
-            title="Focus Camera on Selected Object"
-            className={`px-1.5 py-1 rounded flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
-              isDark ? 'hover:bg-white/10' : 'hover:bg-slate-200'
-            }`}
-          >
-            <Focus className="w-3 h-3" />
-            <span>Fit</span>
-          </button>
-        </div>
-
-        {/* Top-Right Compact Scene Outliner Selector + Render/Export Actions */}
-        <div
-          className={`absolute top-3 right-3 z-10 flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border shadow-md text-[11px] ${panelBg}`}
-        >
-          <Layers className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-          <select
-            value={selectedObjectId || ''}
-            onChange={(e) => {
-              const eng = engineRef.current;
-              if (!eng) return;
-              const match = eng.userRoot.children.find(
-                (c) => (c.userData.studioId || c.uuid) === e.target.value
-              );
-              selectSceneObject(match || null);
-            }}
-            className={`px-2 py-0.5 rounded border text-[11px] max-w-[155px] outline-none ${subSurface}`}
-            title="Active 3D Scene Object"
-          >
-            <option value="">No Selection ({sceneObjects.length})</option>
-            {sceneObjects.map((obj) => (
-              <option key={obj.id} value={obj.id}>
-                {obj.name}
-              </option>
-            ))}
-          </select>
-
-          {selectedSummary && (
-            <span className="text-[10px] opacity-70 tabular-nums whitespace-nowrap hidden sm:inline">
-              {selectedSummary.triangleCount} tris
-            </span>
-          )}
-
-          <div className="h-4 w-px bg-slate-500/30 mx-0.5" />
-
-          {onRenderSnapshotTo2D && (
-            <button
-              type="button"
-              onClick={handleSnapshotTo2D}
-              title="Render current 3D Viewport as an image onto your 2D NuraDraw Page"
-              className="px-2 py-1 rounded bg-[#0078d7] hover:bg-[#0063b1] text-white font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Camera className="w-3 h-3" />
-              <span>Send to 2D</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => handleExportModel('obj')}
-            title="Export Selected/Scene as .OBJ"
-            className={`px-2 py-1 rounded border flex items-center gap-1 cursor-pointer whitespace-nowrap ${subSurface}`}
-          >
-            <Download className="w-3 h-3" />
-            <span>.OBJ</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleExportModel('stl')}
-            title="Export Selected/Scene as .STL"
-            className={`px-2 py-1 rounded border flex items-center gap-1 cursor-pointer whitespace-nowrap ${subSurface}`}
-          >
-            <span>.STL</span>
-          </button>
-        </div>
-
-        {/* Unified Collapsible Bottom Studio Control Dock (Zero Center Occlusion) */}
-        <div
-          className="absolute bottom-3 left-1/2 z-20 -translate-x-1/2 w-[min(940px,96vw)] flex flex-col items-center pointer-events-none"
-        >
-          {/* Collapse / Expand Toggle Handle */}
-          <button
-            type="button"
-            onClick={() => setDockCollapsed((c) => !c)}
-            className={`pointer-events-auto mb-1 px-3 py-1 rounded-t-md border text-[11px] font-medium flex items-center gap-1.5 shadow cursor-pointer ${panelBg}`}
-            title="Toggle 3D Controls (H)"
-          >
-            {dockCollapsed ? (
-              <>
-                <ChevronUp className="w-3.5 h-3.5" />
-                <span>Show Controls (H)</span>
-              </>
-            ) : (
-              <>
-                <ChevronDown className="w-3.5 h-3.5" />
-                <span>Hide Controls (H)</span>
-              </>
-            )}
-          </button>
-
-          {!dockCollapsed && (
-            <div
-              className={`pointer-events-auto w-full rounded-lg border shadow-2xl overflow-hidden text-xs ${panelBg}`}
-            >
-              {/* Primary 3 Ordered Tabs: 1st Modeling · 2nd Modifier · 3rd Materials */}
-              <div
-                className={`flex items-center justify-between px-3 py-1.5 border-b ${
-                  isDark ? 'bg-[#181b22] border-[#333947]' : 'bg-slate-100 border-slate-300'
-                }`}
-              >
-                <div className="flex items-center gap-1">
-                  {(
-                    [
-                      { id: 'modeling', label: '1. Modeling', icon: Box },
-                      { id: 'modifiers', label: '2. Modifiers', icon: Sliders },
-                      { id: 'materials', label: '3. Materials', icon: Palette },
-                    ] as const
-                  ).map((tab) => {
-                    const Icon = tab.icon;
-                    const isTabActive = activeSection === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => setActiveSection(tab.id)}
-                        className={`px-3 py-1.5 rounded flex items-center gap-1.5 text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
-                          isTabActive
-                            ? 'bg-[#0078d7] text-white shadow-xs'
-                            : isDark
-                            ? 'text-zinc-300 hover:bg-white/10'
-                            : 'text-slate-700 hover:bg-slate-200'
-                        }`}
-                      >
-                        <Icon className="w-3.5 h-3.5" />
-                        <span>{tab.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Selected Object Quick Actions */}
-                <div className="flex items-center gap-1.5">
-                  {selectedSummary ? (
-                    <>
-                      <span className="text-[11px] opacity-75 truncate max-w-[140px]">
-                        {selectedSummary.name}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const eng = engineRef.current;
-                          if (eng?.selectedObj) {
-                            placeObjectOnGround(eng.selectedObj);
-                            syncSceneSummary();
-                            eng.requestRender();
-                          }
-                        }}
-                        title="Snap object bottom flush onto floor plane"
-                        className={`px-2 py-1 rounded border text-[11px] cursor-pointer whitespace-nowrap ${subSurface}`}
-                      >
-                        Drop to Floor
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleDuplicateSelected}
-                        title="Duplicate Selected Object"
-                        className={`p-1.5 rounded border cursor-pointer ${subSurface}`}
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleDeleteSelected}
-                        title="Delete Selected Object (Del)"
-                        className="p-1.5 rounded border border-red-500/40 text-red-400 hover:bg-red-500/20 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </>
-                  ) : (
-                    <span className="text-[11px] opacity-65">Click any 3D mesh or add a primitive</span>
-                  )}
-                </div>
-              </div>
-
-              {/* Tab Content Body */}
-              <div className="p-3 max-h-[225px] overflow-y-auto">
-                {/* =====================================================
-                    1ST TAB: MODELING (Primitives, Assemblies, 2D Extrude, Transform)
-                   ===================================================== */}
-                {activeSection === 'modeling' && (
-                  <div className="grid grid-cols-1 md:grid-cols-[1.4fr_1fr] gap-3">
-                    {/* Add Meshes & 2D Extrude */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-semibold opacity-80">
-                          Create Primitives &amp; Composite Assemblies
-                        </span>
-                        <button
-                          type="button"
-                          onClick={extrudeFrom2D}
-                          className={`px-2.5 py-1 rounded text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer ${
-                            active2DObject
-                              ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                              : isDark
-                              ? 'bg-[#343b4a] text-zinc-300 hover:bg-[#3f4759]'
-                              : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
-                          }`}
-                          title="Convert currently selected shape/path from your 2D NuraDraw page into a 3D beveled extrusion"
-                        >
-                          <Wand2 className="w-3 h-3" />
-                          <span>Extrude 2D Selection</span>
-                        </button>
-                      </div>
-
-                      <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
-                        {PRIMITIVE_CATALOG.map((item) => (
-                          <button
-                            key={item.kind}
-                            type="button"
-                            onClick={() => spawnPrimitive(item.kind)}
-                            className={`px-2 py-1.5 rounded border text-[11px] font-medium text-left flex items-center gap-1.5 transition cursor-pointer truncate ${subSurface} ${
-                              isDark ? 'hover:border-sky-400 hover:bg-[#353c4c]' : 'hover:border-[#0078d7] hover:bg-sky-50'
-                            }`}
-                          >
-                            <Plus className="w-3 h-3 text-sky-500 shrink-0" />
-                            <span className="truncate">{item.label}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Numeric Transform Inspector */}
-                    <div
-                      className={`rounded border p-2.5 space-y-2 ${
-                        isDark ? 'bg-[#191d25] border-[#353c4b]' : 'bg-slate-50 border-slate-300'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-semibold opacity-85">
-                          Transform Properties
-                        </span>
-                        {selectedSummary && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const eng = engineRef.current;
-                              if (!eng?.selectedObj) return;
-                              eng.selectedObj.position.set(0, 0, 0);
-                              eng.selectedObj.rotation.set(0, 0, 0);
-                              eng.selectedObj.scale.set(1, 1, 1);
-                              placeObjectOnGround(eng.selectedObj);
-                              syncSceneSummary();
-                              eng.requestRender();
-                            }}
-                            className="text-[10.5px] text-sky-500 hover:underline flex items-center gap-1 cursor-pointer"
-                          >
-                            <RotateCcw className="w-3 h-3" />
-                            <span>Reset</span>
-                          </button>
-                        )}
-                      </div>
-
-                      {selectedSummary ? (
-                        <div className="space-y-1.5 text-[11px] tabular-nums">
-                          {(
-                            [
-                              { label: 'Position', kind: 'pos', vals: selectedSummary.position, step: 0.1 },
-                              { label: 'Rotate °', kind: 'rot', vals: selectedSummary.rotationDeg, step: 5 },
-                              { label: 'Scale', kind: 'scale', vals: selectedSummary.scale, step: 0.1 },
-                            ] as const
-                          ).map((row) => (
-                            <div
-                              key={row.kind}
-                              className="grid grid-cols-[58px_1fr_1fr_1fr] items-center gap-1.5"
-                            >
-                              <span className="opacity-75">{row.label}</span>
-                              {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
-                                <label key={axis} className="flex items-center gap-1">
-                                  <span
-                                    className={`text-[10px] font-bold ${
-                                      idx === 0
-                                        ? 'text-red-400'
-                                        : idx === 1
-                                        ? 'text-emerald-400'
-                                        : 'text-sky-400'
-                                    }`}
-                                  >
-                                    {axis}
-                                  </span>
-                                  <input
-                                    type="number"
-                                    step={row.step}
-                                    value={row.vals[idx]}
-                                    onChange={(e) =>
-                                      handleUpdateTransformNumeric(
-                                        row.kind,
-                                        idx as 0 | 1 | 2,
-                                        parseFloat(e.target.value)
-                                      )
-                                    }
-                                    className={`w-full px-1.5 py-0.5 rounded border text-[11px] tabular-nums outline-none ${subSurface}`}
-                                  />
-                                </label>
-                              ))}
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="text-[11px] opacity-65 py-4 text-center">
-                          Select any object in the 3D scene to edit transform coordinates.
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* =====================================================
-                    2ND TAB: MODIFIERS (Non-destructive Geometry Stack)
-                   ===================================================== */}
-                {activeSection === 'modifiers' && (
-                  <div className="space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <select
-                          value={pendingModifierType}
-                          onChange={(e) => setPendingModifierType(e.target.value as ModifierType)}
-                          className={`px-2.5 py-1 rounded border text-xs outline-none ${subSurface}`}
-                        >
-                          {MODIFIER_CATALOG.map((m) => (
-                            <option key={m.type} value={m.type}>
-                              {m.label} — {m.summary}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          onClick={() => addModifierToSelected(pendingModifierType)}
-                          disabled={!selectedSummary}
-                          className={`px-3 py-1 rounded font-semibold flex items-center gap-1 text-xs cursor-pointer ${
-                            selectedSummary
-                              ? 'bg-[#0078d7] hover:bg-[#0063b1] text-white'
-                              : 'bg-slate-500/40 text-slate-300 cursor-not-allowed'
-                          }`}
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Add Modifier</span>
-                        </button>
-                      </div>
-
-                      {selectedSummary && selectedSummary.modifiers.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={handleApplyModifierStack}
-                          className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
-                          title="Bake modifier stack permanently into base mesh"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Apply All ({selectedSummary.modifiers.length})</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {!selectedSummary ? (
-                      <div className="text-[11px] opacity-70 py-5 text-center">
-                        Select a 3D mesh in the viewport to attach Subdivision, Bevel, Solidify, Mirror, Array, Twist, Bend, Taper, Displace, or Wireframe Cage modifiers.
-                      </div>
-                    ) : selectedSummary.modifiers.length === 0 ? (
-                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-0.5">
-                        {MODIFIER_CATALOG.map((m) => (
-                          <button
-                            key={m.type}
-                            type="button"
-                            onClick={() => addModifierToSelected(m.type)}
-                            className={`px-2 py-1.5 rounded border text-left transition cursor-pointer ${subSurface} ${
-                              isDark ? 'hover:border-sky-400' : 'hover:border-[#0078d7]'
-                            }`}
-                          >
-                            <div className="text-[11px] font-semibold">+ {m.label}</div>
-                            <div className="text-[10px] opacity-65 truncate">{m.summary}</div>
-                          </button>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="space-y-1.5">
-                        {selectedSummary.modifiers.map((mod, idx) => {
-                          const eng = engineRef.current;
-                          const updateMod = (patch: Partial<ModifierItem>) => {
-                            if (!eng?.selectedObj) return;
-                            const nextList = selectedSummary.modifiers.map((item) =>
-                              item.id === mod.id ? { ...item, ...patch } : item
-                            );
-                            rebuildObjectWithModifiers(eng.selectedObj, nextList);
-                          };
-                          const moveMod = (dir: -1 | 1) => {
-                            if (!eng?.selectedObj) return;
-                            const targetIdx = idx + dir;
-                            if (targetIdx < 0 || targetIdx >= selectedSummary.modifiers.length) return;
-                            const copy = [...selectedSummary.modifiers];
-                            const [moved] = copy.splice(idx, 1);
-                            copy.splice(targetIdx, 0, moved);
-                            rebuildObjectWithModifiers(eng.selectedObj, copy);
-                          };
-                          const removeMod = () => {
-                            if (!eng?.selectedObj) return;
-                            const nextList = selectedSummary.modifiers.filter((m) => m.id !== mod.id);
-                            rebuildObjectWithModifiers(eng.selectedObj, nextList);
-                          };
-
-                          const meta = MODIFIER_CATALOG.find((c) => c.type === mod.type);
-                          return (
-                            <div
-                              key={mod.id}
-                              className={`rounded border px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 ${subSurface}`}
-                            >
-                              <div className="flex items-center gap-2 min-w-[130px]">
-                                <button
-                                  type="button"
-                                  onClick={() => updateMod({ enabled: !mod.enabled })}
-                                  title={mod.enabled ? 'Disable Modifier' : 'Enable Modifier'}
-                                  className="p-0.5 opacity-80 hover:opacity-100 cursor-pointer"
-                                >
-                                  {mod.enabled ? (
-                                    <Eye className="w-3.5 h-3.5 text-sky-400" />
-                                  ) : (
-                                    <EyeOff className="w-3.5 h-3.5 text-zinc-400" />
-                                  )}
-                                </button>
-                                <span className="font-semibold text-[11px]">
-                                  {meta?.label || mod.type}
-                                </span>
-                              </div>
-
-                              {/* Modifier-Specific Controls */}
-                              <div className="flex flex-wrap items-center gap-3 flex-1 text-[11px] tabular-nums">
-                                {mod.type === 'subdivision' && (
-                                  <>
-                                    <label className="flex items-center gap-1.5">
-                                      <span className="opacity-75">Levels</span>
-                                      <select
-                                        value={mod.levels ?? 1}
-                                        onChange={(e) => updateMod({ levels: Number(e.target.value) })}
-                                        className={`px-1.5 py-0.5 rounded border ${subSurface}`}
-                                      >
-                                        <option value={1}>1 (4x faces)</option>
-                                        <option value={2}>2 (16x faces)</option>
-                                      </select>
-                                    </label>
-                                    <label className="flex items-center gap-1.5">
-                                      <span className="opacity-75">Smooth</span>
-                                      <input
-                                        type="range"
-                                        min={0}
-                                        max={1}
-                                        step={0.05}
-                                        value={mod.smoothness ?? 0.75}
-                                        onChange={(e) => updateMod({ smoothness: Number(e.target.value) })}
-                                        className="w-24 accent-[#0078d7]"
-                                      />
-                                      <span>{Math.round((mod.smoothness ?? 0.75) * 100)}%</span>
-                                    </label>
-                                  </>
-                                )}
-
-                                {mod.type === 'bevel' && (
-                                  <label className="flex items-center gap-1.5">
-                                    <span className="opacity-75">Bevel Amount</span>
-                                    <input
-                                      type="range"
-                                      min={0.01}
-                                      max={0.25}
-                                      step={0.01}
-                                      value={mod.bevelAmount ?? 0.08}
-                                      onChange={(e) => updateMod({ bevelAmount: Number(e.target.value) })}
-                                      className="w-28 accent-[#0078d7]"
-                                    />
-                                    <span>{(mod.bevelAmount ?? 0.08).toFixed(2)}</span>
-                                  </label>
-                                )}
-
-                                {mod.type === 'solidify' && (
-                                  <label className="flex items-center gap-1.5">
-                                    <span className="opacity-75">Thickness</span>
-                                    <input
-                                      type="range"
-                                      min={0.02}
-                                      max={0.35}
-                                      step={0.01}
-                                      value={mod.thickness ?? 0.14}
-                                      onChange={(e) => updateMod({ thickness: Number(e.target.value) })}
-                                      className="w-28 accent-[#0078d7]"
-                                    />
-                                    <span>{(mod.thickness ?? 0.14).toFixed(2)}</span>
-                                  </label>
-                                )}
-
-                                {mod.type === 'mirror' && (
-                                  <>
-                                    <label className="flex items-center gap-1">
-                                      <span className="opacity-75">Axis</span>
-                                      <select
-                                        value={mod.axis ?? 'x'}
-                                        onChange={(e) => updateMod({ axis: e.target.value as 'x' | 'y' | 'z' })}
-                                        className={`px-1.5 py-0.5 rounded border uppercase ${subSurface}`}
-                                      >
-                                        <option value="x">X</option>
-                                        <option value="y">Y</option>
-                                        <option value="z">Z</option>
-                                      </select>
-                                    </label>
-                                    <label className="flex items-center gap-1.5">
-                                      <span className="opacity-75">Offset</span>
-                                      <input
-                                        type="range"
-                                        min={-2}
-                                        max={2}
-                                        step={0.05}
-                                        value={mod.mirrorOffset ?? 0.9}
-                                        onChange={(e) => updateMod({ mirrorOffset: Number(e.target.value) })}
-                                        className="w-24 accent-[#0078d7]"
-                                      />
-                                      <span>{(mod.mirrorOffset ?? 0.9).toFixed(2)}</span>
-                                    </label>
-                                  </>
-                                )}
-
-                                {mod.type === 'array' && (
-                                  <>
-                                    <label className="flex items-center gap-1">
-                                      <span className="opacity-75">Mode</span>
-                                      <select
-                                        value={mod.arrayMode ?? 'linear'}
-                                        onChange={(e) =>
-                                          updateMod({ arrayMode: e.target.value as 'linear' | 'radial' })
-                                        }
-                                        className={`px-1.5 py-0.5 rounded border ${subSurface}`}
-                                      >
-                                        <option value="linear">Linear</option>
-                                        <option value="radial">Radial</option>
-                                      </select>
-                                    </label>
-                                    <label className="flex items-center gap-1.5">
-                                      <span className="opacity-75">Count</span>
-                                      <input
-                                        type="range"
-                                        min={2}
-                                        max={10}
-                                        step={1}
-                                        value={mod.count ?? 3}
-                                        onChange={(e) => updateMod({ count: Number(e.target.value) })}
-                                        className="w-20 accent-[#0078d7]"
-                                      />
-                                      <span>{mod.count ?? 3}</span>
-                                    </label>
-                                    <label className="flex items-center gap-1.5">
-                                      <span className="opacity-75">Spacing</span>
-                                      <input
-                                        type="range"
-                                        min={0.4}
-                                        max={3.2}
-                                        step={0.1}
-                                        value={mod.spacing ?? 1.8}
-                                        onChange={(e) => updateMod({ spacing: Number(e.target.value) })}
-                                        className="w-20 accent-[#0078d7]"
-                                      />
-                                      <span>{(mod.spacing ?? 1.8).toFixed(1)}</span>
-                                    </label>
-                                  </>
-                                )}
-
-                                {(mod.type === 'twist' || mod.type === 'bend') && (
-                                  <>
-                                    <label className="flex items-center gap-1">
-                                      <span className="opacity-75">Axis</span>
-                                      <select
-                                        value={mod.axis ?? (mod.type === 'twist' ? 'y' : 'x')}
-                                        onChange={(e) => updateMod({ axis: e.target.value as 'x' | 'y' | 'z' })}
-                                        className={`px-1.5 py-0.5 rounded border uppercase ${subSurface}`}
-                                      >
-                                        <option value="x">X</option>
-                                        {mod.type === 'twist' && <option value="y">Y</option>}
-                                        <option value="z">Z</option>
-                                      </select>
-                                    </label>
-                                    <label className="flex items-center gap-1.5">
-                                      <span className="opacity-75">Angle</span>
-                                      <input
-                                        type="range"
-                                        min={mod.type === 'twist' ? -360 : -150}
-                                        max={mod.type === 'twist' ? 360 : 150}
-                                        step={5}
-                                        value={mod.angleDeg ?? (mod.type === 'twist' ? 90 : 55)}
-                                        onChange={(e) => updateMod({ angleDeg: Number(e.target.value) })}
-                                        className="w-28 accent-[#0078d7]"
-                                      />
-                                      <span>{mod.angleDeg ?? (mod.type === 'twist' ? 90 : 55)}°</span>
-                                    </label>
-                                  </>
-                                )}
-
-                                {mod.type === 'taper' && (
-                                  <label className="flex items-center gap-1.5">
-                                    <span className="opacity-75">Factor</span>
-                                    <input
-                                      type="range"
-                                      min={-0.75}
-                                      max={1.4}
-                                      step={0.05}
-                                      value={mod.taperFactor ?? 0.45}
-                                      onChange={(e) => updateMod({ taperFactor: Number(e.target.value) })}
-                                      className="w-28 accent-[#0078d7]"
-                                    />
-                                    <span>{(mod.taperFactor ?? 0.45).toFixed(2)}</span>
-                                  </label>
-                                )}
-
-                                {mod.type === 'displace' && (
-                                  <>
-                                    <label className="flex items-center gap-1.5">
-                                      <span className="opacity-75">Amplitude</span>
-                                      <input
-                                        type="range"
-                                        min={0.01}
-                                        max={0.4}
-                                        step={0.01}
-                                        value={mod.amplitude ?? 0.12}
-                                        onChange={(e) => updateMod({ amplitude: Number(e.target.value) })}
-                                        className="w-20 accent-[#0078d7]"
-                                      />
-                                      <span>{(mod.amplitude ?? 0.12).toFixed(2)}</span>
-                                    </label>
-                                    <label className="flex items-center gap-1.5">
-                                      <span className="opacity-75">Freq</span>
-                                      <input
-                                        type="range"
-                                        min={1}
-                                        max={12}
-                                        step={0.5}
-                                        value={mod.frequency ?? 4}
-                                        onChange={(e) => updateMod({ frequency: Number(e.target.value) })}
-                                        className="w-20 accent-[#0078d7]"
-                                      />
-                                      <span>{mod.frequency ?? 4}</span>
-                                    </label>
-                                  </>
-                                )}
-
-                                {mod.type === 'wireframe' && (
-                                  <>
-                                    <label className="flex items-center gap-1.5">
-                                      <span className="opacity-75">Strut Radius</span>
-                                      <input
-                                        type="range"
-                                        min={0.01}
-                                        max={0.06}
-                                        step={0.002}
-                                        value={mod.strutRadius ?? 0.024}
-                                        onChange={(e) => updateMod({ strutRadius: Number(e.target.value) })}
-                                        className="w-24 accent-[#0078d7]"
-                                      />
-                                      <span>{(mod.strutRadius ?? 0.024).toFixed(3)}</span>
-                                    </label>
-                                  </>
-                                )}
-                              </div>
-
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => moveMod(-1)}
-                                  disabled={idx === 0}
-                                  className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-30 cursor-pointer"
-                                  title="Move Modifier Up"
-                                >
-                                  <ArrowUp className="w-3 h-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => moveMod(1)}
-                                  disabled={idx === selectedSummary.modifiers.length - 1}
-                                  className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-30 cursor-pointer"
-                                  title="Move Modifier Down"
-                                >
-                                  <ArrowDown className="w-3 h-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={removeMod}
-                                  className="p-1 rounded text-red-400 hover:bg-red-500/15 cursor-pointer"
-                                  title="Remove Modifier"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* =====================================================
-                    3RD TAB: MATERIALS (PBR Presets, Textures, Sliders)
-                   ===================================================== */}
-                {activeSection === 'materials' && (
-                  <div className="grid grid-cols-1 md:grid-cols-[1.2fr_1.4fr] gap-3">
-                    {/* Curated Material Presets Grid */}
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] font-semibold opacity-80 flex items-center gap-1.5">
-                        <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                        <span>PBR Material Presets</span>
-                      </div>
-                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
-                        {MATERIAL_PRESET_ORDER.map((pid) => {
-                          const p = MATERIAL_PRESETS[pid];
-                          const active = selectedSummary?.materialConfig.presetId === pid;
-                          return (
-                            <button
-                              key={pid}
-                              type="button"
-                              onClick={() => applyPresetToSelected(pid)}
-                              className={`p-1.5 rounded border text-[10.5px] flex flex-col items-center gap-1 transition cursor-pointer ${
-                                active
-                                  ? 'border-[#0078d7] ring-1 ring-[#0078d7] bg-[#0078d7]/15 font-semibold'
-                                  : subSurface
-                              }`}
-                            >
-                              <span
-                                className="w-full h-4 rounded-xs border border-black/25 shadow-inner"
-                                style={{ background: p.swatchCss }}
-                              />
-                              <span className="truncate w-full text-center">{p.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* PBR Parameters & Procedural Texture Controls */}
-                    {selectedSummary ? (
-                      <div
-                        className={`rounded border p-2.5 grid grid-cols-2 gap-x-4 gap-y-2 text-[11px] tabular-nums ${
-                          isDark ? 'bg-[#191d25] border-[#353c4b]' : 'bg-slate-50 border-slate-300'
-                        }`}
-                      >
-                        {(() => {
-                          const cfg = selectedSummary.materialConfig;
-                          const patchMat = (patch: Partial<Material3DConfig>) => {
-                            const eng = engineRef.current;
-                            if (!eng?.selectedObj) return;
-                            applyMaterialConfigToObject(eng.selectedObj, { ...cfg, ...patch });
-                          };
-
-                          return (
-                            <>
-                              <label className="flex items-center justify-between gap-2">
-                                <span className="opacity-80">Albedo Color</span>
-                                <input
-                                  type="color"
-                                  value={cfg.color}
-                                  onChange={(e) => patchMat({ color: e.target.value })}
-                                  className="w-8 h-5 rounded cursor-pointer border-0 bg-transparent"
-                                />
-                              </label>
-
-                              <label className="flex items-center justify-between gap-2">
-                                <span className="opacity-80">Emissive</span>
-                                <input
-                                  type="color"
-                                  value={cfg.emissive}
-                                  onChange={(e) => patchMat({ emissive: e.target.value })}
-                                  className="w-8 h-5 rounded cursor-pointer border-0 bg-transparent"
-                                />
-                              </label>
-
-                              <label className="flex items-center justify-between gap-2">
-                                <span className="opacity-80 w-16">Metalness</span>
-                                <input
-                                  type="range"
-                                  min={0}
-                                  max={1}
-                                  step={0.02}
-                                  value={cfg.metalness}
-                                  onChange={(e) => patchMat({ metalness: Number(e.target.value) })}
-                                  className="flex-1 accent-[#0078d7]"
-                                />
-                                <span className="w-8 text-right">{cfg.metalness.toFixed(2)}</span>
-                              </label>
-
-                              <label className="flex items-center justify-between gap-2">
-                                <span className="opacity-80 w-16">Roughness</span>
-                                <input
-                                  type="range"
-                                  min={0.02}
-                                  max={1}
-                                  step={0.02}
-                                  value={cfg.roughness}
-                                  onChange={(e) => patchMat({ roughness: Number(e.target.value) })}
-                                  className="flex-1 accent-[#0078d7]"
-                                />
-                                <span className="w-8 text-right">{cfg.roughness.toFixed(2)}</span>
-                              </label>
-
-                              <label className="flex items-center justify-between gap-2">
-                                <span className="opacity-80 w-16">Clearcoat</span>
-                                <input
-                                  type="range"
-                                  min={0}
-                                  max={1}
-                                  step={0.05}
-                                  value={cfg.clearcoat}
-                                  onChange={(e) => patchMat({ clearcoat: Number(e.target.value) })}
-                                  className="flex-1 accent-[#0078d7]"
-                                />
-                                <span className="w-8 text-right">{cfg.clearcoat.toFixed(2)}</span>
-                              </label>
-
-                              <label className="flex items-center justify-between gap-2">
-                                <span className="opacity-80 w-16">Glass</span>
-                                <input
-                                  type="range"
-                                  min={0}
-                                  max={1}
-                                  step={0.05}
-                                  value={cfg.transmission}
-                                  onChange={(e) =>
-                                    patchMat({
-                                      transmission: Number(e.target.value),
-                                      opacity:
-                                        Number(e.target.value) > 0.1
-                                          ? Math.min(cfg.opacity, 0.85)
-                                          : 1,
-                                    })
-                                  }
-                                  className="flex-1 accent-[#0078d7]"
-                                />
-                                <span className="w-8 text-right">{cfg.transmission.toFixed(2)}</span>
-                              </label>
-
-                              <label className="flex items-center justify-between gap-2">
-                                <span className="opacity-80 w-16">Glow</span>
-                                <input
-                                  type="range"
-                                  min={0}
-                                  max={3}
-                                  step={0.1}
-                                  value={cfg.emissiveIntensity}
-                                  onChange={(e) =>
-                                    patchMat({ emissiveIntensity: Number(e.target.value) })
-                                  }
-                                  className="flex-1 accent-[#0078d7]"
-                                />
-                                <span className="w-8 text-right">
-                                  {cfg.emissiveIntensity.toFixed(1)}
-                                </span>
-                              </label>
-
-                              <label className="flex items-center justify-between gap-2">
-                                <span className="opacity-80 w-16">Texture</span>
-                                <select
-                                  value={cfg.pattern}
-                                  onChange={(e) =>
-                                    patchMat({ pattern: e.target.value as TexturePatternId })
-                                  }
-                                  className={`flex-1 px-1.5 py-0.5 rounded border text-[11px] outline-none ${subSurface}`}
-                                >
-                                  <option value="none">Solid Surface</option>
-                                  <option value="brushed_metal">Brushed Metal</option>
-                                  <option value="carbon_weave">Carbon Weave</option>
-                                  <option value="checker">Checker Grid</option>
-                                  <option value="wood_grain">Wood Grain</option>
-                                  <option value="marble">Marble Vein</option>
-                                </select>
-                              </label>
-
-                              <div className="col-span-2 flex items-center justify-between pt-0.5">
-                                <div className="flex items-center gap-3">
-                                  <label className="flex items-center gap-1 cursor-pointer">
-                                    <input
-                                      type="checkbox"
-                                      checked={cfg.flatShading}
-                                      onChange={(e) => patchMat({ flatShading: e.target.checked })}
-                                      className="accent-[#0078d7]"
-                                    />
-                                    <span>Flat Facets</span>
-                                  </label>
-                                  <label className="flex items-center gap-1 cursor-pointer">
-                                    <input
-                                      type="checkbox"
-                                      checked={cfg.doubleSided}
-                                      onChange={(e) => patchMat({ doubleSided: e.target.checked })}
-                                      className="accent-[#0078d7]"
-                                    />
-                                    <span>Double-Sided</span>
-                                  </label>
-                                </div>
-                                {cfg.pattern !== 'none' && (
-                                  <label className="flex items-center gap-1.5">
-                                    <span className="opacity-75">Tile</span>
-                                    <input
-                                      type="range"
-                                      min={1}
-                                      max={8}
-                                      step={1}
-                                      value={cfg.patternScale}
-                                      onChange={(e) =>
-                                        patchMat({ patternScale: Number(e.target.value) })
-                                      }
-                                      className="w-16 accent-[#0078d7]"
-                                    />
-                                    <span>{cfg.patternScale}x</span>
-                                  </label>
-                                )}
-                              </div>
-                            </>
-                          );
-                        })()}
-                      </div>
-                    ) : (
-                      <div className="flex items-center justify-center text-[11px] opacity-65">
-                        Select any 3D object to customize its PBR surface material &amp; texture.
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
       </div>
     );
   }

@@ -150,7 +150,7 @@ export const ProjectTimerWindow: React.FC<ProjectTimerWindowProps> = ({
   return (
     <div
       style={{ left: `${position.x}px`, top: `${position.y}px` }}
-      className={`fixed z-[95] w-[308px] rounded-sm border shadow-2xl select-none font-sans overflow-hidden ${shellCls}`}
+      className={`fixed z-[95] w-[308px] rounded-sm border shadow-2xl select-none font-sans overflow-hidden print:hidden ${shellCls}`}
     >
       {/* Draggable Title Bar */}
       <div

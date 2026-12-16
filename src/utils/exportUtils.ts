@@ -4,6 +4,11 @@ import { PageConfig, ParametricState } from '../types';
 import { disableObjectCaching } from './canvasHelpers';
 import { parseCdrFile } from './cdrEngine';
 import { tryNativeDesktopSave } from './desktopBridge';
+import {
+  extractPdfImportPlacementObject,
+  importPdfPages,
+  isPdfFile,
+} from './pdfImportEngine';
 
 export interface NuraExportFormat {
   id: string;
@@ -223,7 +228,7 @@ export async function saveBlobToChosenLocation(
 
 const PX_TO_PT = 72 / 96; // Convert 96-DPI CSS pixels to 72-DPI PDF points
 
-function withIdentityViewport<T>(canvas: fabric.Canvas, fn: () => T): T {
+export function withIdentityViewport<T>(canvas: fabric.Canvas, fn: () => T): T {
   const prevVpt = canvas.viewportTransform ? [...canvas.viewportTransform] : [1, 0, 0, 1, 0, 0];
   canvas.setViewportTransform([1, 0, 0, 1, 0, 0]);
   canvas.forEachObject((o) => o.setCoords());
@@ -2180,6 +2185,79 @@ export async function importFromJSON(
   onPageConfigLoaded?: (config: PageConfig, fullMeta?: FullNdrLoadMeta) => void
 ): Promise<boolean> {
   try {
+    if (await isPdfFile(file)) {
+      const fallbackCfg: PageConfig = {
+        name: 'Page 1',
+        width: canvas.getWidth() || 794,
+        height: canvas.getHeight() || 1123,
+        preset: 'A4',
+        orientation: 'portrait',
+        units: 'mm',
+        backgroundColor: '#ffffff',
+        bleed: 0,
+        showBleed: false,
+        showPageBorder: true,
+        dpi: 96,
+      };
+      delete (canvas as any).__lastCdrError;
+      const pdfRes = await importPdfPages(file, { mode: 'vector', dpi: 200 });
+      if (pdfRes.errorMessage || pdfRes.pages.length === 0) {
+        (canvas as any).__lastCdrError =
+          pdfRes.errorMessage || `Could not open PDF "${file.name}".`;
+        return false;
+      }
+
+      const loadedPages: PageConfig[] = pdfRes.pages.map((pg, idx) => ({
+        ...fallbackCfg,
+        name: pg.name || `Page ${idx + 1}`,
+        width: pg.widthPx || fallbackCfg.width,
+        height: pg.heightPx || fallbackCfg.height,
+        preset: 'Custom',
+        orientation:
+          (pg.widthPx || fallbackCfg.width) > (pg.heightPx || fallbackCfg.height)
+            ? 'landscape'
+            : 'portrait',
+      }));
+
+      const pageCanvases: Record<number, string> = {};
+      pdfRes.pages.forEach((pg, idx) => {
+        pageCanvases[idx] = JSON.stringify({
+          version: '7.4.0',
+          objects: pg.objects.map((o) =>
+            o.toObject([
+              'id',
+              'name',
+              'isPowerClip',
+              'customType',
+              'isCombinedContentGroup',
+              'isCurve',
+              'strokeUniform',
+              'fillRule',
+              'subTargetCheck',
+              'cdrLayerName',
+              'cdrLayerIndex',
+            ] as any)
+          ),
+        });
+      });
+
+      if (onPageConfigLoaded) {
+        onPageConfigLoaded(loadedPages[0], {
+          pages: loadedPages,
+          activePageIndex: 0,
+          pageCanvases,
+        });
+      }
+
+      canvas.clear();
+      pdfRes.pages[0].objects.forEach((o) => {
+        disableObjectCaching(o);
+        canvas.add(o);
+      });
+      canvas.renderAll();
+      return true;
+    }
+
     const lowerName = file.name.toLowerCase();
     const headerBuf = await file.slice(0, 8).arrayBuffer();
     const hdr = new Uint8Array(headerBuf);
@@ -2445,6 +2523,21 @@ export async function extractImportObjectFromFile(
   pageHeight = 792
 ): Promise<fabric.FabricObject | null> {
   try {
+    if (await isPdfFile(file)) {
+      const pdfRes = await extractPdfImportPlacementObject(file, {
+        mode: 'vector',
+        pageNumbers: [1],
+        dpi: 200,
+      });
+      if (pdfRes.object) {
+        return pdfRes.object;
+      }
+      if (pdfRes.errorMessage) {
+        (file as any).__cdrError = pdfRes.errorMessage;
+      }
+      return null;
+    }
+
     const lowerName = file.name.toLowerCase();
     const headerBuf = await file.slice(0, 8).arrayBuffer();
     const hdr = new Uint8Array(headerBuf);

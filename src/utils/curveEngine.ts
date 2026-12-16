@@ -65,7 +65,24 @@ export function sceneToPathCoord(
   sy: number
 ): { x: number; y: number } {
   const offset = pathObj.pathOffset || { x: 0, y: 0 };
-  const inv = fabric.util.invertTransform(pathObj.calcTransformMatrix());
+  const mat = pathObj.calcTransformMatrix();
+  const det = mat[0] * mat[3] - mat[1] * mat[2];
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-8) {
+    const safeScaleX = Math.abs(pathObj.scaleX || 0) < 1e-4 ? (pathObj.scaleX < 0 ? -1 : 1) : pathObj.scaleX;
+    const safeScaleY = Math.abs(pathObj.scaleY || 0) < 1e-4 ? (pathObj.scaleY < 0 ? -1 : 1) : pathObj.scaleY;
+    if (safeScaleX !== pathObj.scaleX || safeScaleY !== pathObj.scaleY) {
+      pathObj.set({ scaleX: safeScaleX, scaleY: safeScaleY });
+    }
+    const safeMat = pathObj.calcTransformMatrix();
+    const safeDet = safeMat[0] * safeMat[3] - safeMat[1] * safeMat[2];
+    if (!Number.isFinite(safeDet) || Math.abs(safeDet) < 1e-8) {
+      return { x: sx + offset.x, y: sy + offset.y };
+    }
+    const inv = fabric.util.invertTransform(safeMat);
+    const local = transformPt(sx, sy, inv);
+    return { x: local.x + offset.x, y: local.y + offset.y };
+  }
+  const inv = fabric.util.invertTransform(mat);
   const local = transformPt(sx, sy, inv);
   return { x: local.x + offset.x, y: local.y + offset.y };
 }

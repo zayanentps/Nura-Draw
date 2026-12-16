@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { jsPDF } from 'jspdf';
-import { Grid2X2, LayoutTemplate, Printer, FileDown, ChevronLeft, ChevronRight, X, Scissors } from 'lucide-react';
+import { Grid2X2, LayoutTemplate, Printer, FileDown, ChevronLeft, ChevronRight, X, Scissors, AlertTriangle } from 'lucide-react';
 import { PageConfig, ThemeMode } from '../types';
 
 export interface PrintPreviewModalProps {
@@ -8,12 +9,16 @@ export interface PrintPreviewModalProps {
   onClose: () => void;
   documentName: string;
   pageConfig: PageConfig;
+  pages?: PageConfig[];
+  activePageIndex?: number;
   pageImages: string[];
   defaultImposition?: boolean;
   theme?: ThemeMode;
 }
 
 type SheetPresetId = 'a4_portrait' | 'a4_landscape' | 'letter_portrait' | 'a3_portrait' | 'doc_size';
+type PrintScaleMode = 'actual' | 'fit' | 'custom';
+type PrintRangeMode = 'all' | 'current' | 'custom';
 
 const SHEET_PRESETS_MM: Record<Exclude<SheetPresetId, 'doc_size'>, { label: string; wMm: number; hMm: number }> = {
   a4_portrait: { label: 'A4 Portrait (210 × 297 mm)', wMm: 210, hMm: 297 },
@@ -24,51 +29,182 @@ const SHEET_PRESETS_MM: Record<Exclude<SheetPresetId, 'doc_size'>, { label: stri
 
 const PX_PER_MM = 96 / 25.4;
 
+/**
+ * Parses a human page range like "2", "2-4", "1, 3-5" into valid 0-based indices.
+ * Preserves user-specified order while deduplicating repeated pages.
+ */
+export function parsePrintPageRange(rangeText: string, totalPages: number): number[] {
+  const maxPage = Math.max(1, totalPages);
+  const seen = new Set<number>();
+  const out: number[] = [];
+
+  const tokens = (rangeText || '')
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  for (const token of tokens) {
+    const dashMatch = token.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (dashMatch) {
+      let a = Math.max(1, Math.min(maxPage, parseInt(dashMatch[1], 10)));
+      let b = Math.max(1, Math.min(maxPage, parseInt(dashMatch[2], 10)));
+      const step = a <= b ? 1 : -1;
+      for (let p = a; step > 0 ? p <= b : p >= b; p += step) {
+        const idx = p - 1;
+        if (!seen.has(idx)) {
+          seen.add(idx);
+          out.push(idx);
+        }
+      }
+      continue;
+    }
+
+    const singleMatch = token.match(/^(\d+)$/);
+    if (singleMatch) {
+      const p = Math.max(1, Math.min(maxPage, parseInt(singleMatch[1], 10)));
+      const idx = p - 1;
+      if (!seen.has(idx)) {
+        seen.add(idx);
+        out.push(idx);
+      }
+    }
+  }
+
+  return out;
+}
+
 export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   isOpen,
   onClose,
   documentName,
   pageConfig,
+  pages,
+  activePageIndex = 0,
   pageImages,
   defaultImposition = false,
   theme = 'light',
 }) => {
   const isDark = theme === 'dark';
   const [impositionEnabled, setImpositionEnabled] = useState<boolean>(defaultImposition);
-  const [sheetPreset, setSheetPreset] = useState<SheetPresetId>('a4_portrait');
+  const [singleSheetPreset, setSingleSheetPreset] = useState<SheetPresetId>('doc_size');
+  const [impositionSheetPreset, setImpositionSheetPreset] = useState<SheetPresetId>('a4_portrait');
+  const [printScaleMode, setPrintScaleMode] = useState<PrintScaleMode>('actual');
+  const [customScalePct, setCustomScalePct] = useState<number>(100);
+  const [printRangeMode, setPrintRangeMode] = useState<PrintRangeMode>('all');
+  const [customRangeText, setCustomRangeText] = useState<string>('1');
   const [cols, setCols] = useState<number>(2);
   const [rows, setRows] = useState<number>(5);
   const [marginMm, setMarginMm] = useState<number>(8);
   const [gutterXMm, setGutterXMm] = useState<number>(4);
   const [gutterYMm, setGutterYMm] = useState<number>(4);
   const [cropMarks, setCropMarks] = useState<boolean>(true);
-  const [scaleToFit, setScaleToFit] = useState<boolean>(true);
   const [activeSheetIdx, setActiveSheetIdx] = useState<number>(0);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [printSheetsDataUrls, setPrintSheetsDataUrls] = useState<string[]>([]);
+  const savedTitleRef = useRef<string | null>(null);
+
+  const safeActivePageIdx = Math.max(0, Math.min(Math.max(0, pageImages.length - 1), activePageIndex));
+
+  const sheetPreset = impositionEnabled ? impositionSheetPreset : singleSheetPreset;
+  const setSheetPreset = (next: SheetPresetId) => {
+    if (impositionEnabled) {
+      setImpositionSheetPreset(next);
+    } else {
+      setSingleSheetPreset(next);
+    }
+  };
 
   useEffect(() => {
-    if (!isOpen) return;
+    const restoreAfterPrint = () => {
+      document.body.classList.remove('nura-printing-active');
+      if (savedTitleRef.current !== null) {
+        document.title = savedTitleRef.current;
+        savedTitleRef.current = null;
+      }
+    };
+    window.addEventListener('afterprint', restoreAfterPrint);
+    return () => {
+      window.removeEventListener('afterprint', restoreAfterPrint);
+      restoreAfterPrint();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      document.body.classList.remove('nura-printing-active');
+      if (savedTitleRef.current !== null) {
+        document.title = savedTitleRef.current;
+        savedTitleRef.current = null;
+      }
+      setPrintSheetsDataUrls([]);
+      return;
+    }
+
+    const total = pageImages.length;
+    const clampedActive = Math.max(0, Math.min(Math.max(0, total - 1), activePageIndex));
     setImpositionEnabled(defaultImposition);
-    setActiveSheetIdx(0);
+    setSingleSheetPreset('doc_size');
+    setPrintScaleMode('actual');
+    setCustomScalePct(100);
     setPrintSheetsDataUrls([]);
-  }, [isOpen, defaultImposition, pageImages.length]);
+
+    if (total > 1 && !defaultImposition && clampedActive > 0) {
+      setPrintRangeMode('current');
+      setCustomRangeText(String(clampedActive + 1));
+      setActiveSheetIdx(0);
+    } else {
+      setPrintRangeMode('all');
+      setCustomRangeText(total > 1 ? `1-${total}` : '1');
+      setActiveSheetIdx(0);
+    }
+  }, [isOpen, defaultImposition, pageImages.length, activePageIndex]);
+
+  const selectedPageEntries = useMemo(() => {
+    const count = pageImages.length;
+    if (count === 0) return [];
+    let indices: number[];
+    if (count === 1 || printRangeMode === 'all') {
+      indices = Array.from({ length: count }, (_, i) => i);
+    } else if (printRangeMode === 'current') {
+      indices = [safeActivePageIdx];
+    } else {
+      const parsed = parsePrintPageRange(customRangeText, count);
+      indices = parsed.length > 0 ? parsed : [safeActivePageIdx];
+    }
+
+    return indices.map((idx) => ({
+      pageIndex: idx,
+      pageNumber: idx + 1,
+      src: pageImages[idx],
+      config: pages?.[idx] || pageConfig,
+    }));
+  }, [pageImages, printRangeMode, safeActivePageIdx, customRangeText, pages, pageConfig]);
+
+  const activeReferenceConfig = useMemo(() => {
+    const previewEntry =
+      selectedPageEntries[Math.min(selectedPageEntries.length - 1, Math.max(0, activeSheetIdx))] ||
+      selectedPageEntries[0];
+    return previewEntry?.config || pageConfig;
+  }, [selectedPageEntries, activeSheetIdx, pageConfig]);
+
+  const docWMm = Math.max(5, activeReferenceConfig.width / PX_PER_MM);
+  const docHMm = Math.max(5, activeReferenceConfig.height / PX_PER_MM);
 
   const sheetDimsMm = useMemo(() => {
-    if (!impositionEnabled || sheetPreset === 'doc_size') {
+    if (sheetPreset === 'doc_size') {
       return {
-        wMm: Math.max(20, pageConfig.width / PX_PER_MM),
-        hMm: Math.max(20, pageConfig.height / PX_PER_MM),
+        wMm: docWMm,
+        hMm: docHMm,
       };
     }
     return SHEET_PRESETS_MM[sheetPreset];
-  }, [impositionEnabled, sheetPreset, pageConfig.width, pageConfig.height]);
+  }, [sheetPreset, docWMm, docHMm]);
 
   const effectiveCols = impositionEnabled ? Math.max(1, Math.min(10, cols)) : 1;
   const effectiveRows = impositionEnabled ? Math.max(1, Math.min(10, rows)) : 1;
   const slotsPerSheet = effectiveCols * effectiveRows;
-  const totalPages = Math.max(1, pageImages.length);
-  const totalSheets = Math.max(1, Math.ceil(totalPages / slotsPerSheet));
+  const totalSelectedPages = Math.max(1, selectedPageEntries.length);
+  const totalSheets = Math.max(1, Math.ceil(totalSelectedPages / slotsPerSheet));
 
   useEffect(() => {
     if (activeSheetIdx >= totalSheets) {
@@ -83,19 +219,23 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     const gx = impositionEnabled ? Math.max(0, gutterXMm) : 0;
     const gy = impositionEnabled ? Math.max(0, gutterYMm) : 0;
 
-    const availW = Math.max(10, sw - m * 2 - gx * (effectiveCols - 1));
-    const availH = Math.max(10, sh - m * 2 - gy * (effectiveRows - 1));
+    const availW = Math.max(5, sw - m * 2 - gx * (effectiveCols - 1));
+    const availH = Math.max(5, sh - m * 2 - gy * (effectiveRows - 1));
     const cellW = availW / effectiveCols;
     const cellH = availH / effectiveRows;
 
-    const docWMm = Math.max(5, pageConfig.width / PX_PER_MM);
-    const docHMm = Math.max(5, pageConfig.height / PX_PER_MM);
-    const ratio = scaleToFit
-      ? Math.min(cellW / docWMm, cellH / docHMm)
-      : Math.min(1, Math.min(cellW / docWMm, cellH / docHMm));
+    let ratio = 1;
+    if (printScaleMode === 'fit') {
+      ratio = Math.min(cellW / docWMm, cellH / docHMm);
+    } else if (printScaleMode === 'custom') {
+      ratio = Math.max(0.05, Math.min(10, (Number(customScalePct) || 100) / 100));
+    } else {
+      ratio = 1;
+    }
 
-    const itemW = impositionEnabled ? docWMm * ratio : sw;
-    const itemH = impositionEnabled ? docHMm * ratio : sh;
+    const itemW = docWMm * ratio;
+    const itemH = docHMm * ratio;
+    const overflowsCell = itemW > cellW + 0.15 || itemH > cellH + 0.15;
 
     const slots: Array<{
       slotIdx: number;
@@ -107,8 +247,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
     for (let r = 0; r < effectiveRows; r++) {
       for (let c = 0; c < effectiveCols; c++) {
-        const cx = impositionEnabled ? m + c * (cellW + gx) + (cellW - itemW) * 0.5 : 0;
-        const cy = impositionEnabled ? m + r * (cellH + gy) + (cellH - itemH) * 0.5 : 0;
+        const cx = m + c * (cellW + gx) + (cellW - itemW) * 0.5;
+        const cy = m + r * (cellH + gy) + (cellH - itemH) * 0.5;
         slots.push({
           slotIdx: r * effectiveCols + c,
           xMm: cx,
@@ -119,7 +259,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       }
     }
 
-    return { sw, sh, slots };
+    return { sw, sh, cellW, cellH, itemW, itemH, ratio, overflowsCell, slots };
   }, [
     sheetDimsMm,
     impositionEnabled,
@@ -128,67 +268,98 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     gutterYMm,
     effectiveCols,
     effectiveRows,
-    pageConfig.width,
-    pageConfig.height,
-    scaleToFit,
+    docWMm,
+    docHMm,
+    printScaleMode,
+    customScalePct,
   ]);
+
+  useEffect(() => {
+    setPrintSheetsDataUrls([]);
+  }, [layoutGeometry, impositionEnabled, cropMarks, selectedPageEntries]);
 
   if (!isOpen) return null;
 
+  const customParsedCount = parsePrintPageRange(customRangeText, pageImages.length).length;
   const currentSheetStart = activeSheetIdx * slotsPerSheet;
-  const currentSheetImages = pageImages.slice(currentSheetStart, currentSheetStart + slotsPerSheet);
+  const currentSheetEntries = selectedPageEntries.slice(currentSheetStart, currentSheetStart + slotsPerSheet);
 
   const applyAutoFitColsRows = () => {
-    const preset = sheetPreset === 'doc_size' ? 'a4_portrait' : sheetPreset;
-    if (sheetPreset === 'doc_size') setSheetPreset('a4_portrait');
+    const preset = impositionSheetPreset === 'doc_size' ? 'a4_portrait' : impositionSheetPreset;
+    if (impositionSheetPreset === 'doc_size') setImpositionSheetPreset('a4_portrait');
     const target = SHEET_PRESETS_MM[preset];
-    const docW = Math.max(10, pageConfig.width / PX_PER_MM);
-    const docH = Math.max(10, pageConfig.height / PX_PER_MM);
-    const fitC = Math.max(1, Math.min(10, Math.floor((target.wMm - marginMm * 2 + gutterXMm) / (docW + gutterXMm))));
-    const fitR = Math.max(1, Math.min(10, Math.floor((target.hMm - marginMm * 2 + gutterYMm) / (docH + gutterYMm))));
+    const fitC = Math.max(1, Math.min(10, Math.floor((target.wMm - marginMm * 2 + gutterXMm) / (docWMm + gutterXMm))));
+    const fitR = Math.max(1, Math.min(10, Math.floor((target.hMm - marginMm * 2 + gutterYMm) / (docHMm + gutterYMm))));
     setCols(fitC);
     setRows(fitR);
     setImpositionEnabled(true);
   };
 
-  const renderAllImposedSheets = async (): Promise<string[]> => {
-    const loadedImgs = await Promise.all(
-      pageImages.map(
-        (src) =>
-          new Promise<HTMLImageElement>((resolve, reject) => {
+  const renderSelectedSheets = async (onlySheetIdx?: number): Promise<string[]> => {
+    const loadedEntries = await Promise.all(
+      selectedPageEntries.map(
+        (entry) =>
+          new Promise<{ img: HTMLImageElement; entry: typeof entry }>((resolve, reject) => {
             const img = new Image();
-            img.onload = () => resolve(img);
+            img.onload = () => resolve({ img, entry });
             img.onerror = reject;
-            img.src = src;
+            img.src = entry.src;
           })
       )
     );
 
-    const dpiScale = 150 / 25.4; // crisp 150 DPI sheet canvas
-    const pxW = Math.round(layoutGeometry.sw * dpiScale);
-    const pxH = Math.round(layoutGeometry.sh * dpiScale);
+    const rawDpiScale = 200 / 25.4;
+    const maxSheetMm = Math.max(layoutGeometry.sw, layoutGeometry.sh);
+    const dpiScale = maxSheetMm * rawDpiScale > 6000 ? 6000 / maxSheetMm : rawDpiScale;
+    const pxW = Math.max(1, Math.round(layoutGeometry.sw * dpiScale));
+    const pxH = Math.max(1, Math.round(layoutGeometry.sh * dpiScale));
     const sheetUrls: string[] = [];
 
-    for (let s = 0; s < totalSheets; s++) {
+    const sheetIndices =
+      typeof onlySheetIdx === 'number' && onlySheetIdx >= 0 && onlySheetIdx < totalSheets
+        ? [onlySheetIdx]
+        : Array.from({ length: totalSheets }, (_, i) => i);
+
+    for (const s of sheetIndices) {
       const c = document.createElement('canvas');
       c.width = pxW;
       c.height = pxH;
       const ctx = c.getContext('2d');
       if (!ctx) continue;
 
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, pxW, pxH);
 
       const start = s * slotsPerSheet;
       for (let i = 0; i < slotsPerSheet; i++) {
-        const img = loadedImgs[start + i];
-        if (!img) break;
+        const loaded = loadedEntries[start + i];
+        if (!loaded) break;
         const slot = layoutGeometry.slots[i];
-        const x = slot.xMm * dpiScale;
-        const y = slot.yMm * dpiScale;
-        const w = slot.wMm * dpiScale;
-        const h = slot.hMm * dpiScale;
-        ctx.drawImage(img, x, y, w, h);
+
+        let x = slot.xMm * dpiScale;
+        let y = slot.yMm * dpiScale;
+        let w = slot.wMm * dpiScale;
+        let h = slot.hMm * dpiScale;
+
+        // If pages in a single-page job have mixed sizes, fit/scale each entry proportionally to its own config
+        if (!impositionEnabled && pages && pages.length > 1) {
+          const entryWMm = Math.max(5, loaded.entry.config.width / PX_PER_MM);
+          const entryHMm = Math.max(5, loaded.entry.config.height / PX_PER_MM);
+          let entryRatio = layoutGeometry.ratio;
+          if (printScaleMode === 'fit') {
+            entryRatio = Math.min(layoutGeometry.sw / entryWMm, layoutGeometry.sh / entryHMm);
+          }
+          const ewMm = entryWMm * entryRatio;
+          const ehMm = entryHMm * entryRatio;
+          x = ((layoutGeometry.sw - ewMm) * 0.5) * dpiScale;
+          y = ((layoutGeometry.sh - ehMm) * 0.5) * dpiScale;
+          w = ewMm * dpiScale;
+          h = ehMm * dpiScale;
+        }
+
+        ctx.drawImage(loaded.img, x, y, w, h);
 
         if (impositionEnabled && cropMarks) {
           ctx.strokeStyle = '#334155';
@@ -219,10 +390,10 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   };
 
   const handlePublishImposedPdf = async () => {
-    if (isExporting) return;
+    if (isExporting || selectedPageEntries.length === 0) return;
     setIsExporting(true);
     try {
-      const sheets = await renderAllImposedSheets();
+      const sheets = await renderSelectedSheets();
       const swPt = (layoutGeometry.sw / 25.4) * 72;
       const shPt = (layoutGeometry.sh / 25.4) * 72;
       const orientation = swPt > shPt ? 'landscape' : 'portrait';
@@ -244,22 +415,101 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     }
   };
 
-  const handleBrowserPrint = async () => {
-    if (isExporting) return;
+  const handleBrowserPrint = async (onlySheetIdx?: number) => {
+    if (isExporting || selectedPageEntries.length === 0) return;
     setIsExporting(true);
     try {
-      const sheets = await renderAllImposedSheets();
+      const sheets = await renderSelectedSheets(onlySheetIdx);
+      await Promise.all(
+        sheets.map(
+          (src) =>
+            new Promise<void>((resolve) => {
+              const img = new Image();
+              img.onload = () => resolve();
+              img.onerror = () => resolve();
+              img.src = src;
+            })
+        )
+      );
+
+      document.body.classList.add('nura-printing-active');
+      if (savedTitleRef.current === null) {
+        savedTitleRef.current = document.title;
+      }
+      document.title = '\u200B';
       setPrintSheetsDataUrls(sheets);
-      setTimeout(() => {
-        window.print();
-      }, 120);
+
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          window.print();
+        });
+      });
     } finally {
       setIsExporting(false);
     }
   };
 
+  const sheetWidthCss = `${layoutGeometry.sw.toFixed(2)}mm`;
+  const sheetHeightCss = `${layoutGeometry.sh.toFixed(2)}mm`;
+
+  const printButtonLabel =
+    isExporting
+      ? 'Preparing...'
+      : printRangeMode === 'current' && pageImages.length > 1
+      ? `Print Page ${safeActivePageIdx + 1}...`
+      : totalSheets > 1
+      ? `Print All (${totalSheets})...`
+      : 'Print...';
+
+  const printPortalNode =
+    printSheetsDataUrls.length > 0 && typeof document !== 'undefined'
+      ? createPortal(
+          <div id="nura-print-root" className="hidden print:block m-0 p-0 bg-white">
+            {printSheetsDataUrls.map((url, idx) => (
+              <div
+                key={idx}
+                className={`nura-print-sheet bg-white overflow-hidden ${
+                  idx < printSheetsDataUrls.length - 1 ? 'nura-print-sheet--break' : ''
+                }`}
+                style={{
+                  width: sheetWidthCss,
+                  height: `calc(${sheetHeightCss} - 0.15mm)`,
+                  margin: 0,
+                  padding: 0,
+                }}
+              >
+                <img
+                  src={url}
+                  alt=""
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'contain',
+                    display: 'block',
+                  }}
+                />
+              </div>
+            ))}
+          </div>,
+          document.body
+        )
+      : null;
+
   return (
     <>
+      <style>{`
+        @page {
+          size: ${sheetWidthCss} ${sheetHeightCss};
+          margin: 0 !important;
+          @top-left { content: none !important; margin: 0 !important; padding: 0 !important; }
+          @top-center { content: none !important; margin: 0 !important; padding: 0 !important; }
+          @top-right { content: none !important; margin: 0 !important; padding: 0 !important; }
+          @bottom-left { content: none !important; margin: 0 !important; padding: 0 !important; }
+          @bottom-center { content: none !important; margin: 0 !important; padding: 0 !important; }
+          @bottom-right { content: none !important; margin: 0 !important; padding: 0 !important; }
+        }
+      `}</style>
+
       <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-[75] select-none font-sans p-4 print:hidden">
         <div
           className={`rounded-lg border w-[980px] max-w-[96vw] h-[88vh] shadow-2xl flex flex-col overflow-hidden ${
@@ -275,7 +525,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             <div className="flex items-center gap-2 text-xs font-bold">
               <Printer className="w-4 h-4 text-[#0078d7]" />
               <span>
-                Print Preview &amp; Imposition Layout — {documentName} ({totalPages} {totalPages === 1 ? 'Page' : 'Pages'})
+                Print Preview &amp; Imposition Layout — {documentName} ({pageImages.length}{' '}
+                {pageImages.length === 1 ? 'Page' : 'Pages'})
               </span>
             </div>
             <button
@@ -288,7 +539,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             </button>
           </div>
 
-          {/* Body: Left Imposition Controls + Right Live Sheet Preview */}
+          {/* Body: Left Print & Imposition Controls + Right Live Sheet Preview */}
           <div className="flex-1 flex min-h-0 overflow-hidden">
             {/* Left Sidebar */}
             <aside
@@ -296,8 +547,77 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 isDark ? 'bg-[#35383e] border-[#52565e]' : 'bg-white border-zinc-300'
               }`}
             >
+              {/* Print Range (shown cleanly whenever document has multiple pages) */}
+              {pageImages.length > 1 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wider opacity-75">Print Range</div>
+                  <div className="space-y-1 text-[11.5px]">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="nuraPrintRange"
+                        checked={printRangeMode === 'all'}
+                        onChange={() => {
+                          setPrintRangeMode('all');
+                          setActiveSheetIdx(0);
+                        }}
+                        className="accent-[#0078d7]"
+                      />
+                      <span>All Pages (1–{pageImages.length})</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="nuraPrintRange"
+                        checked={printRangeMode === 'current'}
+                        onChange={() => {
+                          setPrintRangeMode('current');
+                          setActiveSheetIdx(0);
+                        }}
+                        className="accent-[#0078d7]"
+                      />
+                      <span>Current Page (Page {safeActivePageIdx + 1})</span>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                        <input
+                          type="radio"
+                          name="nuraPrintRange"
+                          checked={printRangeMode === 'custom'}
+                          onChange={() => {
+                            setPrintRangeMode('custom');
+                            setActiveSheetIdx(0);
+                          }}
+                          className="accent-[#0078d7]"
+                        />
+                        <span>Pages:</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={customRangeText}
+                        onFocus={() => setPrintRangeMode('custom')}
+                        onChange={(e) => {
+                          setPrintRangeMode('custom');
+                          setCustomRangeText(e.target.value);
+                          setActiveSheetIdx(0);
+                        }}
+                        placeholder="e.g. 2 or 1-3"
+                        className={`flex-1 min-w-0 h-6 px-2 text-[11px] rounded border outline-none ${
+                          isDark ? 'bg-[#25282e] border-zinc-600 text-zinc-100' : 'bg-white border-zinc-300 text-zinc-900'
+                        }`}
+                      />
+                    </div>
+                    {printRangeMode === 'custom' && customParsedCount === 0 && (
+                      <div className="text-[10px] text-amber-500">
+                        Enter page numbers between 1 and {pageImages.length} (e.g. 2 or 1-3).
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Mode Toggle */}
-              <div className="space-y-1.5">
+              <div className={`space-y-1.5 ${pageImages.length > 1 ? 'pt-2 border-t border-zinc-500/25' : ''}`}>
                 <div className="text-[11px] font-bold uppercase tracking-wider opacity-75">Print Layout Mode</div>
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
@@ -331,6 +651,87 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 </div>
               </div>
 
+              {/* Paper & Print Scale (Applies to both Single Page & Imposition) */}
+              <div className="space-y-2.5 pt-2 border-t border-zinc-500/25">
+                <div className="text-[11px] font-bold uppercase tracking-wider opacity-75">Paper &amp; Scale</div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] opacity-80">Printer Paper Size</label>
+                  <select
+                    value={sheetPreset}
+                    onChange={(e) => setSheetPreset(e.target.value as SheetPresetId)}
+                    className={`w-full h-7 px-2 text-[11px] rounded border outline-none ${
+                      isDark ? 'bg-[#25282e] border-zinc-600 text-zinc-100' : 'bg-white border-zinc-300 text-zinc-900'
+                    }`}
+                  >
+                    <option value="doc_size">
+                      Match Document Size (1:1 — {Math.round(docWMm)} × {Math.round(docHMm)} mm)
+                    </option>
+                    <option value="a4_portrait">A4 Portrait (210 × 297 mm)</option>
+                    <option value="a4_landscape">A4 Landscape (297 × 210 mm)</option>
+                    <option value="letter_portrait">Letter (8.5 × 11 in)</option>
+                    <option value="a3_portrait">A3 Portrait (297 × 420 mm)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] opacity-80">Print Scale</label>
+                  <select
+                    value={printScaleMode}
+                    onChange={(e) => setPrintScaleMode(e.target.value as PrintScaleMode)}
+                    className={`w-full h-7 px-2 text-[11px] rounded border outline-none ${
+                      isDark ? 'bg-[#25282e] border-zinc-600 text-zinc-100' : 'bg-white border-zinc-300 text-zinc-900'
+                    }`}
+                  >
+                    <option value="actual">Actual Size (1:1 — 100%)</option>
+                    <option value="fit">{impositionEnabled ? 'Fit to Grid Cell' : 'Fit to Paper'}</option>
+                    <option value="custom">Custom Scale (%)</option>
+                  </select>
+                </div>
+
+                {printScaleMode === 'custom' && (
+                  <div className="space-y-1">
+                    <label className="block text-[11px] opacity-80">Scale Percentage (%)</label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={1000}
+                      step={1}
+                      value={customScalePct}
+                      onChange={(e) => setCustomScalePct(Math.max(5, Math.min(1000, Number(e.target.value) || 100)))}
+                      className={`w-full h-7 px-2 text-xs rounded border outline-none ${
+                        isDark ? 'bg-[#25282e] border-zinc-600 text-zinc-100' : 'bg-white border-zinc-300 text-zinc-900'
+                      }`}
+                    />
+                  </div>
+                )}
+
+                {layoutGeometry.overflowsCell && (
+                  <div
+                    className={`p-2 rounded border text-[10.5px] flex items-start gap-1.5 ${
+                      isDark
+                        ? 'bg-amber-950/40 border-amber-600/50 text-amber-200'
+                        : 'bg-amber-50 border-amber-300 text-amber-900'
+                    }`}
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500" />
+                    <div className="space-y-1">
+                      <div>
+                        Drawing exceeds {impositionEnabled ? 'grid cell' : 'selected paper'} at{' '}
+                        {Math.round(layoutGeometry.ratio * 100)}% scale and will clip at edges.
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPrintScaleMode('fit')}
+                        className="underline font-semibold cursor-pointer"
+                      >
+                        Switch to {impositionEnabled ? 'Fit to Grid Cell' : 'Fit to Paper'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {impositionEnabled && (
                 <div className="space-y-3 pt-2 border-t border-zinc-500/25">
                   <div className="flex items-center justify-between">
@@ -342,24 +743,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                     </span>
                   </div>
 
-                  {/* Sheet Size */}
-                  <div className="space-y-1">
-                    <label className="block text-[11px] opacity-80">Printer Sheet Size</label>
-                    <select
-                      value={sheetPreset}
-                      onChange={(e) => setSheetPreset(e.target.value as SheetPresetId)}
-                      className={`w-full h-7 px-2 text-[11px] rounded border outline-none ${
-                        isDark ? 'bg-[#25282e] border-zinc-600 text-zinc-100' : 'bg-white border-zinc-300 text-zinc-900'
-                      }`}
-                    >
-                      <option value="a4_portrait">A4 Portrait (210 × 297 mm)</option>
-                      <option value="a4_landscape">A4 Landscape (297 × 210 mm)</option>
-                      <option value="letter_portrait">Letter (8.5 × 11 in)</option>
-                      <option value="a3_portrait">A3 Portrait (297 × 420 mm)</option>
-                      <option value="doc_size">Current Page Size</option>
-                    </select>
-                  </div>
-
                   {/* Quick Card Presets */}
                   <div className="space-y-1">
                     <label className="block text-[11px] opacity-80">Quick Presets</label>
@@ -367,7 +750,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          setSheetPreset('a4_portrait');
+                          setImpositionSheetPreset('a4_portrait');
                           setCols(2);
                           setRows(5);
                         }}
@@ -380,7 +763,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          setSheetPreset('a4_portrait');
+                          setImpositionSheetPreset('a4_portrait');
                           setCols(2);
                           setRows(4);
                         }}
@@ -499,15 +882,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       <Scissors className="w-3.5 h-3.5 opacity-75" />
                       <span>Show Crop / Cut Marks</span>
                     </label>
-                    <label className="flex items-center gap-2 cursor-pointer text-[11px]">
-                      <input
-                        type="checkbox"
-                        checked={scaleToFit}
-                        onChange={(e) => setScaleToFit(e.target.checked)}
-                        className="accent-[#0078d7]"
-                      />
-                      <span>Scale cards to fit grid cell</span>
-                    </label>
                   </div>
                 </div>
               )}
@@ -519,10 +893,21 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 }`}
               >
                 <div className="font-semibold">Print Summary</div>
-                <div>Document Pages: {totalPages}</div>
-                <div>Total Print Sheets: {totalSheets}</div>
                 <div>
-                  Sheet Size: {Math.round(layoutGeometry.sw)} × {Math.round(layoutGeometry.sh)} mm
+                  Drawing Size: {docWMm.toFixed(1)} × {docHMm.toFixed(1)} mm
+                </div>
+                <div>
+                  Output Size: {layoutGeometry.itemW.toFixed(1)} × {layoutGeometry.itemH.toFixed(1)} mm (
+                  {Math.round(layoutGeometry.ratio * 100)}%)
+                </div>
+                <div>
+                  Sheet Size: {layoutGeometry.sw.toFixed(1)} × {layoutGeometry.sh.toFixed(1)} mm
+                </div>
+                <div>
+                  Selected: {selectedPageEntries.map((e) => `P${e.pageNumber}`).join(', ') || 'None'} • Sheets: {totalSheets}
+                </div>
+                <div className="pt-1 text-[10px] opacity-75 border-t border-zinc-500/20">
+                  Headers &amp; footers are disabled automatically. Keep Scale at 100% (Actual Size) for exact 1:1 output.
                 </div>
               </div>
             </aside>
@@ -532,8 +917,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               {/* Pagination Bar */}
               <div className="px-4 py-2 bg-[#2a2d33] border-b border-zinc-700 flex items-center justify-between text-xs text-zinc-200 shrink-0">
                 <span>
-                  Sheet {activeSheetIdx + 1} of {totalSheets} (Showing Pages {currentSheetStart + 1}–
-                  {Math.min(totalPages, currentSheetStart + currentSheetImages.length)} of {totalPages})
+                  Sheet {activeSheetIdx + 1} of {totalSheets} (Showing{' '}
+                  {currentSheetEntries.length === 1
+                    ? `Page ${currentSheetEntries[0].pageNumber}`
+                    : currentSheetEntries.length > 1
+                    ? `Pages ${currentSheetEntries.map((e) => e.pageNumber).join(', ')}`
+                    : 'No pages'}
+                  )
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -558,7 +948,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               {/* Sheet SVG Preview */}
               <div className="flex-1 overflow-auto p-6 flex items-center justify-center">
                 <div
-                  className="bg-white shadow-2xl border border-zinc-400 relative"
+                  className="bg-white shadow-2xl border border-zinc-400 relative overflow-hidden"
                   style={{
                     aspectRatio: `${layoutGeometry.sw} / ${layoutGeometry.sh}`,
                     height: layoutGeometry.sh >= layoutGeometry.sw ? 'min(62vh, 540px)' : 'auto',
@@ -572,13 +962,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                     className="w-full h-full block"
                   >
                     <rect x={0} y={0} width={layoutGeometry.sw} height={layoutGeometry.sh} fill="#ffffff" />
-                    {currentSheetImages.map((dataUrl, idx) => {
+                    {currentSheetEntries.map((entry, idx) => {
                       const slot = layoutGeometry.slots[idx];
                       if (!slot) return null;
                       return (
-                        <g key={idx}>
+                        <g key={`${entry.pageIndex}-${idx}`}>
                           <image
-                            href={dataUrl}
+                            href={entry.src}
                             x={slot.xMm}
                             y={slot.yMm}
                             width={slot.wMm}
@@ -646,14 +1036,31 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               <FileDown className="w-3.5 h-3.5" />
               <span>{impositionEnabled ? 'Publish Imposed PDF' : 'Publish to PDF'}</span>
             </button>
+            {totalSheets > 1 && (
+              <button
+                type="button"
+                disabled={isExporting}
+                onClick={() => void handleBrowserPrint(activeSheetIdx)}
+                className={`px-3.5 py-1.5 rounded text-xs font-medium border flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                  isDark
+                    ? 'bg-[#3d4047] border-zinc-500 hover:bg-zinc-700 text-zinc-100'
+                    : 'bg-white border-zinc-400 hover:bg-zinc-100 text-zinc-900'
+                }`}
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>
+                  Print {currentSheetEntries.length === 1 ? `Page ${currentSheetEntries[0].pageNumber}` : `Sheet ${activeSheetIdx + 1}`} Only
+                </span>
+              </button>
+            )}
             <button
               type="button"
               disabled={isExporting}
-              onClick={handleBrowserPrint}
+              onClick={() => void handleBrowserPrint()}
               className="px-4 py-1.5 bg-[#0078d7] hover:bg-[#0063b1] disabled:opacity-50 text-white rounded text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>{isExporting ? 'Preparing...' : 'Print...'}</span>
+              <span>{printButtonLabel}</span>
             </button>
             <button
               type="button"
@@ -668,20 +1075,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         </div>
       </div>
 
-      {/* Dedicated @media print container (no window.open needed) */}
-      {printSheetsDataUrls.length > 0 && (
-        <div className="hidden print:block fixed inset-0 bg-white z-[9999]">
-          {printSheetsDataUrls.map((url, idx) => (
-            <div
-              key={idx}
-              className="w-full h-screen flex items-center justify-center break-after-page"
-              style={{ pageBreakAfter: idx < printSheetsDataUrls.length - 1 ? 'always' : 'auto' }}
-            >
-              <img src={url} alt={`Sheet ${idx + 1}`} className="max-w-full max-h-full object-contain" />
-            </div>
-          ))}
-        </div>
-      )}
+      {/* Dedicated portal print root directly on document.body (outside #root viewport clipping) */}
+      {printPortalNode}
     </>
   );
 };

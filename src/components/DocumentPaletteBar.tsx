@@ -90,7 +90,7 @@ export const DocumentPaletteBar: React.FC<DocumentPaletteBarProps> = ({
           onOpenPaletteEditor(0);
         }
       }}
-      className={`relative h-[26px] border-t px-1.5 flex items-center gap-1 select-none shrink-0 transition-colors ${
+      className={`relative h-[26px] border-t px-1.5 flex items-center gap-1 select-none shrink-0 transition-colors print:hidden ${
         isDropActive
           ? isDark
             ? 'bg-[#005a9e]/35 border-[#38bdf8] text-white ring-1 ring-inset ring-[#38bdf8]'

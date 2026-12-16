@@ -109,7 +109,7 @@ export const PrintMergeToolbar: React.FC<PrintMergeToolbarProps> = ({
   return (
     <div
       style={{ left: `${pos.x}px`, top: `${pos.y}px` }}
-      className={`fixed z-40 w-[292px] rounded-xs border shadow-xl select-none font-sans text-xs ${
+      className={`fixed z-40 w-[292px] rounded-xs border shadow-xl select-none font-sans text-xs print:hidden ${
         isDark
           ? 'bg-[#3c3f45] border-[#5b6068] text-zinc-100'
           : 'bg-[#f0f0f0] border-[#a0a5ae] text-zinc-900'

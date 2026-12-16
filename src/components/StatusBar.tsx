@@ -39,7 +39,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
   return (
     <footer
-      className={`h-6 border-t px-3 flex items-center justify-between text-[11px] select-none font-sans transition-colors ${
+      className={`h-6 border-t px-3 flex items-center justify-between text-[11px] select-none font-sans transition-colors print:hidden ${
         isDark
           ? 'bg-[#494c52] border-[#646870] text-zinc-200'
           : 'bg-[#ebecee] border-[#cfd1d6] text-zinc-700'
