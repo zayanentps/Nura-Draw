@@ -1,4 +1,5 @@
 import React, { useState, useRef } from 'react';
+import { ViewportDropdown, ViewportSubmenu } from './ViewportMenu';
 import {
   IconDocNew,
   IconFolderOpen,
@@ -1170,7 +1171,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
 
               {/* File Dropdown Menu (Exact NuraDraw File Menu Layout) */}
               {activeMenu === 'file' && item.key === 'file' && (
-                <div
+                <ViewportDropdown
                   className={`absolute left-0 top-full mt-0.5 w-64 rounded-xs shadow-2xl py-1 z-50 text-[12px] border ${
                     isDark
                       ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -1259,7 +1260,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       </span>
                     </button>
                     {activeFileSubmenu === 'open_recent' && (
-                      <div className={`absolute left-full top-0 ml-0.5 w-72 rounded-xs shadow-xl py-1 z-50 border ${
+                      <ViewportSubmenu className={`absolute left-full top-0 ml-0.5 w-72 rounded-xs shadow-xl py-1 z-50 border ${
                         isDark ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100' : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
                       }`}>
                         <div className={`px-3 py-1 text-[10px] font-semibold uppercase tracking-wider border-b mb-1 flex items-center justify-between ${
@@ -1314,7 +1315,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                             )}
                           </>
                         )}
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
 
@@ -1450,7 +1451,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <span className="text-[10px] text-zinc-600 dark:text-zinc-400">▶</span>
                     </button>
                     {activeFileSubmenu === 'acquire_image' && (
-                      <div className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border ${
+                      <ViewportSubmenu className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border ${
                         isDark ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100' : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
                       }`}>
                         <button
@@ -1471,7 +1472,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         >
                           Acquire from Clipboard
                         </button>
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
 
@@ -1523,7 +1524,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <span className="text-[10px] text-zinc-600 dark:text-zinc-400">▶</span>
                     </button>
                     {activeFileSubmenu === 'export_for' && (
-                      <div className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border ${
+                      <ViewportSubmenu className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border ${
                         isDark ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100' : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
                       }`}>
                         <button
@@ -1563,7 +1564,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         >
                           AutoCAD Drawing (.dwg)...
                         </button>
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
 
@@ -1583,7 +1584,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <span className="text-[10px] text-zinc-600 dark:text-zinc-400">▶</span>
                     </button>
                     {activeFileSubmenu === 'export_docker' && (
-                      <div className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border ${
+                      <ViewportSubmenu className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border ${
                         isDark ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100' : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
                       }`}>
                         <button
@@ -1622,7 +1623,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         >
                           Quick Export DWG
                         </button>
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
 
@@ -1642,7 +1643,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <span className="text-[10px] text-zinc-600 dark:text-zinc-400">▶</span>
                     </button>
                     {activeFileSubmenu === 'send_to' && (
-                      <div className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border ${
+                      <ViewportSubmenu className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border ${
                         isDark ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100' : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
                       }`}>
                         <button
@@ -1672,7 +1673,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         >
                           Cloud Workspace
                         </button>
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
 
@@ -1709,7 +1710,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <span className="text-[10px] text-zinc-600 dark:text-zinc-400">▶</span>
                     </button>
                     {activeFileSubmenu === 'print_merge' && (
-                      <div className={`absolute left-full top-0 ml-0.5 w-60 rounded-xs shadow-xl py-1 z-50 border ${
+                      <ViewportSubmenu className={`absolute left-full top-0 ml-0.5 w-60 rounded-xs shadow-xl py-1 z-50 border ${
                         isDark ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100' : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
                       }`}>
                         <button
@@ -1772,7 +1773,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         >
                           Toggle Print Merge Toolbar
                         </button>
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
 
@@ -1843,12 +1844,12 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     </span>
                     <span className="text-zinc-500 dark:text-zinc-400 text-[11px]">Alt+F4</span>
                   </button>
-                </div>
+                </ViewportDropdown>
               )}
 
               {/* Edit Dropdown Menu (Exact NuraDraw Edit Menu Layout matching edit_tab_c6f39bd0.jpg) */}
               {activeMenu === 'edit' && item.key === 'edit' && (
-                <div
+                <ViewportDropdown
                   className={`absolute left-0 top-full mt-0.5 w-64 rounded-xs shadow-2xl py-1 z-50 text-[12px] border ${
                     isDark
                       ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -2142,7 +2143,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <span className="text-[10px] text-zinc-600 dark:text-zinc-400">▶</span>
                     </button>
                     {activeEditSubmenu === 'select_all' && (
-                      <div
+                      <ViewportSubmenu
                         className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border ${
                           isDark
                             ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -2186,7 +2187,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         >
                           <span>Nodes (Shape Tool)</span>
                         </button>
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
 
@@ -2229,12 +2230,12 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     </span>
                     <span className="text-zinc-500 dark:text-zinc-400 text-[11px]">Ctrl+Shift+D</span>
                   </button>
-                </div>
+                </ViewportDropdown>
               )}
 
               {/* View Dropdown Menu (Exact NuraDraw View Menu Layout matching view tab screenshot) */}
               {activeMenu === 'view' && item.key === 'view' && (
-                <div
+                <ViewportDropdown
                   className={`absolute left-0 top-full mt-0.5 w-64 rounded-xs shadow-2xl py-1 z-50 text-[12px] border ${
                     isDark
                       ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -2508,7 +2509,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <span className="text-[10px] text-zinc-600 dark:text-zinc-400">▶</span>
                     </button>
                     {activeViewSubmenu === 'page' && (
-                      <div
+                      <ViewportSubmenu
                         className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border ${
                           isDark
                             ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -2563,7 +2564,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           </span>
                           <span>Facing Pages</span>
                         </button>
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
 
@@ -2582,7 +2583,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <span className="text-[10px] text-zinc-600 dark:text-zinc-400">▶</span>
                     </button>
                     {activeViewSubmenu === 'grid' && (
-                      <div
+                      <ViewportSubmenu
                         className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border ${
                           isDark
                             ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -2624,7 +2625,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           <span className="w-3.5 h-3.5" />
                           <span>Grid Setup...</span>
                         </button>
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
 
@@ -2724,7 +2725,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <span className="text-[10px] text-zinc-600 dark:text-zinc-400">▶</span>
                     </button>
                     {activeViewSubmenu === 'snap_to' && (
-                      <div
+                      <ViewportSubmenu
                         className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border ${
                           isDark
                             ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -2807,7 +2808,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           </span>
                           <span className="text-[10px] opacity-70">Shift+F8</span>
                         </button>
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
 
@@ -2870,14 +2871,14 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       </span>
                     </span>
                   </button>
-                </div>
+                </ViewportDropdown>
               )}
 
 
 
               {/* Object Dropdown Menu (Includes PowerClip) */}
               {activeMenu === 'object' && item.key === 'object' && (
-                <div
+                <ViewportDropdown
                   className={`absolute left-0 top-full mt-0.5 w-64 rounded-xs shadow-2xl py-1 z-50 text-xs ${
                     isDark ? 'bg-[#4e5157] border border-[#6a6e77] text-zinc-100' : 'bg-[#f5f5f7] border border-[#a1a5ab] text-zinc-800'
                   }`}
@@ -3224,7 +3225,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                   <button onClick={onFlipV} disabled={!selectedObject} className="w-full text-left px-3 py-1 hover:bg-[#0078d7] hover:text-white flex justify-between items-center disabled:opacity-40">
                     <span>Mirror Vertically</span>
                   </button>
-                </div>
+                </ViewportDropdown>
               )}
 
               {/* Text Dropdown Menu (Matches text_tab_ea200fa1.jpg) */}
@@ -3238,7 +3239,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                 );
                 const isParagraphSelected = !!(selectedObject && selectedObject.type === 'textbox');
                 return (
-                  <div
+                  <ViewportDropdown
                     className={`absolute left-0 top-full mt-0.5 w-72 rounded-xs shadow-2xl py-1 z-50 text-[12px] border select-none ${
                       isDark
                         ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -3385,7 +3386,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       </button>
 
                       {activeTextSubmenu === 'formatting_code' && (
-                        <div
+                        <ViewportSubmenu
                           className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border ${
                             isDark
                               ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -3414,7 +3415,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                               <span>{fmt.label}</span>
                             </button>
                           ))}
-                        </div>
+                        </ViewportSubmenu>
                       )}
                     </div>
 
@@ -3499,7 +3500,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       </button>
 
                       {activeTextSubmenu === 'paragraph_frame' && (
-                        <div
+                        <ViewportSubmenu
                           className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border ${
                             isDark
                               ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -3537,7 +3538,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           >
                             Create / Convert Frame
                           </button>
-                        </div>
+                        </ViewportSubmenu>
                       )}
                     </div>
 
@@ -3667,7 +3668,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       </button>
 
                       {activeTextSubmenu === 'writing_tools' && (
-                        <div
+                        <ViewportSubmenu
                           className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border ${
                             isDark
                               ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -3704,7 +3705,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           >
                             Word &amp; Font Report...
                           </button>
-                        </div>
+                        </ViewportSubmenu>
                       )}
                     </div>
 
@@ -3739,7 +3740,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       </button>
 
                       {activeTextSubmenu === 'metallic_text' && (
-                        <div
+                        <ViewportSubmenu
                           className={`absolute left-full top-0 ml-0.5 w-64 max-h-[75vh] overflow-y-auto rounded-xs shadow-xl py-1 z-50 border ${
                             isDark
                               ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -3839,7 +3840,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                             <X className="w-3.5 h-3.5 shrink-0" />
                             <span>Remove Effect</span>
                           </button>
-                        </div>
+                        </ViewportSubmenu>
                       )}
                     </div>
 
@@ -3936,7 +3937,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       </span>
                       <span className="text-zinc-500 dark:text-zinc-400 text-[11px]">Ctrl+F11</span>
                     </button>
-                  </div>
+                  </ViewportDropdown>
                 );
               })()}
 
@@ -3971,7 +3972,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     className="relative left-0 top-0 mt-0.5"
                     onMouseLeave={() => setActiveBitmapSubmenu(null)}
                   >
-                    <div
+                    <ViewportDropdown
                       className={`absolute left-0 top-0 w-56 rounded-xs shadow-2xl py-1 z-50 text-[12px] border select-none ${
                         isDark
                           ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -4164,7 +4165,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           <span className="text-[9px] text-zinc-600 dark:text-zinc-400">▶</span>
                         </button>
                         {activeBitmapSubmenu === 'mode' && selectedObject && (
-                          <div
+                          <ViewportSubmenu
                             className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                               isDark
                                 ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -4184,7 +4185,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                 {m.label}
                               </button>
                             ))}
-                          </div>
+                          </ViewportSubmenu>
                         )}
                       </div>
 
@@ -4213,7 +4214,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           <span className="text-[9px] text-zinc-600 dark:text-zinc-400">▶</span>
                         </button>
                         {activeBitmapSubmenu === 'inflate' && selectedObject && (
-                          <div
+                          <ViewportSubmenu
                             className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                               isDark
                                 ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -4244,7 +4245,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                 <span className="underline">M</span>anually Inflate Bitmap...
                               </span>
                             </button>
-                          </div>
+                          </ViewportSubmenu>
                         )}
                       </div>
 
@@ -4345,7 +4346,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           <span className="text-[9px] text-zinc-600 dark:text-zinc-400">▶</span>
                         </button>
                         {activeBitmapSubmenu === 'centerline' && selectedObject && (
-                          <div
+                          <ViewportSubmenu
                             className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                               isDark
                                 ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -4365,7 +4366,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                 {c.label}
                               </button>
                             ))}
-                          </div>
+                          </ViewportSubmenu>
                         )}
                       </div>
 
@@ -4394,7 +4395,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           <span className="text-[9px] text-zinc-600 dark:text-zinc-400">▶</span>
                         </button>
                         {activeBitmapSubmenu === 'outline' && selectedObject && (
-                          <div
+                          <ViewportSubmenu
                             className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                               isDark
                                 ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -4414,7 +4415,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                 {o.label}
                               </button>
                             ))}
-                          </div>
+                          </ViewportSubmenu>
                         )}
                       </div>
 
@@ -4444,7 +4445,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           <span className="text-[9px] text-zinc-600 dark:text-zinc-400">▶</span>
                         </button>
                         {activeBitmapSubmenu === 'plugins' && (
-                          <div
+                          <ViewportSubmenu
                             className={`absolute left-full top-0 ml-0.5 w-56 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                               isDark
                                 ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -4496,7 +4497,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                             >
                               <span>Unsharp Mask...</span>
                             </button>
-                          </div>
+                          </ViewportSubmenu>
                         )}
                       </div>
 
@@ -4518,7 +4519,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           Bitmap <span className="underline">M</span>ask
                         </span>
                       </button>
-                    </div>
+                    </ViewportDropdown>
                   </div>
                 );
               })()}
@@ -4796,7 +4797,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     className={`relative left-0 top-0 mt-0.5`}
                     onMouseLeave={() => setActiveEffectsSubmenu(null)}
                   >
-                    <div
+                    <ViewportDropdown
                       className={`absolute left-0 top-0 w-56 rounded-xs shadow-2xl py-1 z-50 text-[12px] border select-none ${
                         isDark
                           ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -4876,7 +4877,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           </button>
 
                           {activeEffectsSubmenu === cat.key && cat.key === 'adjust' && (
-                            <div
+                            <ViewportSubmenu
                               className={`absolute left-full top-0 ml-0.5 w-[268px] rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                                 isDark
                                   ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -5042,11 +5043,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   )}
                                 </React.Fragment>
                               ))}
-                            </div>
+                            </ViewportSubmenu>
                           )}
 
                           {activeEffectsSubmenu === cat.key && cat.key === 'art_strokes' && (
-                            <div
+                            <ViewportSubmenu
                               className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                                 isDark
                                   ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -5192,11 +5193,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   <span className="truncate">{art.label}</span>
                                 </button>
                               ))}
-                            </div>
+                            </ViewportSubmenu>
                           )}
 
                           {activeEffectsSubmenu === cat.key && cat.key === 'blur' && (
-                            <div
+                            <ViewportSubmenu
                               className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                                 isDark
                                   ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -5314,11 +5315,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   )}
                                 </React.Fragment>
                               ))}
-                            </div>
+                            </ViewportSubmenu>
                           )}
 
                           {activeEffectsSubmenu === cat.key && cat.key === 'camera' && (
-                            <div
+                            <ViewportSubmenu
                               className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                                 isDark
                                   ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -5420,11 +5421,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   <span className="truncate">{cam.label}</span>
                                 </button>
                               ))}
-                            </div>
+                            </ViewportSubmenu>
                           )}
 
                           {activeEffectsSubmenu === cat.key && cat.key === 'color_transform' && (
-                            <div
+                            <ViewportSubmenu
                               className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                                 isDark
                                   ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -5491,11 +5492,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   <span className="truncate">{ct.label}</span>
                                 </button>
                               ))}
-                            </div>
+                            </ViewportSubmenu>
                           )}
 
                           {activeEffectsSubmenu === cat.key && cat.key === 'correction' && (
-                            <div
+                            <ViewportSubmenu
                               className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                                 isDark
                                   ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -5561,11 +5562,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   <span className="truncate">{corr.label}</span>
                                 </button>
                               ))}
-                            </div>
+                            </ViewportSubmenu>
                           )}
 
                           {activeEffectsSubmenu === cat.key && cat.key === 'creative' && (
-                            <div
+                            <ViewportSubmenu
                               className={`absolute left-full top-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                                 isDark
                                   ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -5687,11 +5688,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   <span className="truncate">{cr.label}</span>
                                 </button>
                               ))}
-                            </div>
+                            </ViewportSubmenu>
                           )}
 
                           {activeEffectsSubmenu === cat.key && cat.key === 'custom' && (
-                            <div
+                            <ViewportSubmenu
                               className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                                 isDark
                                   ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -5773,11 +5774,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   <span className="truncate">{cu.label}</span>
                                 </button>
                               ))}
-                            </div>
+                            </ViewportSubmenu>
                           )}
 
                           {activeEffectsSubmenu === cat.key && cat.key === 'distort' && (
-                            <div
+                            <ViewportSubmenu
                               className={`absolute left-full bottom-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                                 isDark
                                   ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -5904,11 +5905,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   <span className="truncate">{di.label}</span>
                                 </button>
                               ))}
-                            </div>
+                            </ViewportSubmenu>
                           )}
 
                           {activeEffectsSubmenu === cat.key && cat.key === 'noise' && (
-                            <div
+                            <ViewportSubmenu
                               className={`absolute left-full bottom-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                                 isDark
                                   ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -6070,11 +6071,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   )}
                                 </React.Fragment>
                               ))}
-                            </div>
+                            </ViewportSubmenu>
                           )}
 
                           {activeEffectsSubmenu === cat.key && cat.key === 'sharpen' && (
-                            <div
+                            <ViewportSubmenu
                               className={`absolute left-full bottom-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                                 isDark
                                   ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -6180,11 +6181,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   <span className="truncate">{sh.label}</span>
                                 </button>
                               ))}
-                            </div>
+                            </ViewportSubmenu>
                           )}
 
                           {activeEffectsSubmenu === cat.key && cat.key === 'texture' && (
-                            <div
+                            <ViewportSubmenu
                               className={`absolute left-full bottom-0 ml-0.5 w-52 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                                 isDark
                                   ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -6308,11 +6309,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   <span className="truncate">{tx.label}</span>
                                 </button>
                               ))}
-                            </div>
+                            </ViewportSubmenu>
                           )}
 
                           {activeEffectsSubmenu === cat.key && cat.key === 'transform_cat' && (
-                            <div
+                            <ViewportSubmenu
                               className={`absolute left-full bottom-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                                 isDark
                                   ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -6404,11 +6405,11 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   <span className="truncate">{tr.label}</span>
                                 </button>
                               ))}
-                            </div>
+                            </ViewportSubmenu>
                           )}
 
                           {activeEffectsSubmenu === cat.key && cat.key !== 'adjust' && cat.key !== 'art_strokes' && cat.key !== 'blur' && cat.key !== 'camera' && cat.key !== 'color_transform' && cat.key !== 'correction' && cat.key !== 'creative' && cat.key !== 'custom' && cat.key !== 'distort' && cat.key !== 'noise' && cat.key !== 'sharpen' && cat.key !== 'texture' && cat.key !== 'transform_cat' && (
-                            <div
+                            <ViewportSubmenu
                               className={`absolute left-full ${catIdx >= 8 ? 'bottom-0' : 'top-0'} ml-0.5 w-56 rounded-xs shadow-xl py-1 z-50 border text-[12px] ${
                                 isDark
                                   ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -6431,7 +6432,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   {subName}
                                 </button>
                               ))}
-                            </div>
+                            </ViewportSubmenu>
                           )}
                         </div>
                       ))}
@@ -6534,14 +6535,14 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           )}
                         </button>
                       ))}
-                    </div>
+                    </ViewportDropdown>
                   </div>
                 );
               })()}
 
               {/* Layout Dropdown Menu (Exact NuraDraw Layout Menu matching layout_tab_457dd0e8.png) */}
               {activeMenu === 'layout' && item.key === 'layout' && (
-                <div
+                <ViewportDropdown
                   className={`absolute left-0 top-full mt-0.5 w-60 rounded-xs shadow-2xl py-1 z-50 text-[12px] border ${
                     isDark
                       ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -6654,7 +6655,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     </button>
 
                     {activeLayoutSubmenu === 'insert_page_number' && (
-                      <div
+                      <ViewportSubmenu
                         className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-2xl py-1 z-50 text-[12px] border ${
                           isDark
                             ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -6706,7 +6707,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           <IconEvenPages246 className="w-4 h-4 shrink-0" />
                           <span>On All <span className="underline">E</span>ven Pages</span>
                         </button>
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
 
@@ -6839,12 +6840,12 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <span>Border and Grommet...</span>
                     </span>
                   </button>
-                </div>
+                </ViewportDropdown>
               )}
 
               {/* Tools Dropdown Menu */}
               {activeMenu === 'tools' && item.key === 'tools' && (
-                <div
+                <ViewportDropdown
                   className={`absolute left-0 top-full mt-0.5 w-64 rounded-xs shadow-xl py-1 z-50 text-xs ${
                     isDark ? 'bg-[#4e5157] border border-[#6a6e77] text-zinc-100' : 'bg-[#f5f5f7] border border-[#a1a5ab] text-zinc-800'
                   }`}
@@ -6908,12 +6909,12 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <span>{theme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme'}</span>
                     </div>
                   </button>
-                </div>
+                </ViewportDropdown>
               )}
 
               {/* Window Dropdown Menu (Matches windows_3f4ff24d.jpg) */}
               {activeMenu === 'window' && item.key === 'window' && (
-                <div
+                <ViewportDropdown
                   className={`absolute left-0 top-full mt-0.5 w-64 rounded-xs shadow-xl py-1 z-50 text-[12px] select-none ${
                     isDark
                       ? 'bg-[#4e5157] border border-[#6a6e77] text-zinc-100'
@@ -7225,7 +7226,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           </button>
 
                           {activeWindowSubmenu === 'effects' && (
-                            <div
+                            <ViewportSubmenu
                               className={`absolute left-full top-0 ml-0.5 w-48 rounded-xs shadow-xl py-1 z-50 border ${
                                 isDark
                                   ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -7272,7 +7273,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                 </span>
                                 <span>Effects Docker...</span>
                               </button>
-                            </div>
+                            </ViewportSubmenu>
                           )}
                         </div>
                       );
@@ -7302,12 +7303,12 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       </button>
                     );
                   })}
-                </div>
+                </ViewportDropdown>
               )}
 
               {/* Parametric & Constraints Dropdown Menu (After Window tab) */}
               {activeMenu === 'parametric' && item.key === 'parametric' && (
-                <div
+                <ViewportDropdown
                   className={`absolute left-0 top-full mt-0.5 w-72 rounded-xs shadow-2xl py-1 z-50 text-[12px] border ${
                     isDark
                       ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -7381,7 +7382,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     </button>
 
                     {activeParametricSubmenu === 'gcon' && (
-                      <div
+                      <ViewportSubmenu
                         className={`absolute left-full top-0 ml-0.5 w-60 rounded-xs shadow-2xl py-1 z-50 border ${
                           isDark
                             ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -7418,7 +7419,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                             <span className="text-[10px] opacity-70">{gc.hint}</span>
                           </button>
                         ))}
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
 
@@ -7447,7 +7448,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     </button>
 
                     {activeParametricSubmenu === 'dcon' && (
-                      <div
+                      <ViewportSubmenu
                         className={`absolute left-full top-0 ml-0.5 w-64 rounded-xs shadow-2xl py-1 z-50 border ${
                           isDark
                             ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -7505,7 +7506,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                             <span className="font-mono text-[10px] opacity-70">PICK</span>
                           </button>
                         ))}
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
 
@@ -7629,12 +7630,12 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     <span className="w-3.5 h-3.5" />
                     <span>Delete All Constraints</span>
                   </button>
-                </div>
+                </ViewportDropdown>
               )}
 
               {/* 3D Modeling Dropdown Menu */}
               {activeMenu === 'modeling3d' && item.key === 'modeling3d' && (
-                <div
+                <ViewportDropdown
                   className={`absolute left-0 top-full mt-0.5 w-64 rounded-xs shadow-xl py-1 z-50 text-xs border ${
                     isDark
                       ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -7679,7 +7680,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <span className="text-[10px] opacity-70">▶</span>
                     </button>
                     {active3DSubmenu === 'modeling' && (
-                      <div
+                      <ViewportSubmenu
                         className={`absolute left-full top-0 ml-0.5 w-56 max-h-96 overflow-y-auto rounded-xs shadow-xl py-1 z-50 border ${
                           isDark
                             ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -7709,7 +7710,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                             <span className="text-[10px] opacity-60 capitalize">{prim.group}</span>
                           </button>
                         ))}
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
 
@@ -7733,7 +7734,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <span className="text-[10px] opacity-70">▶</span>
                     </button>
                     {active3DSubmenu === 'modifiers' && (
-                      <div
+                      <ViewportSubmenu
                         className={`absolute left-full top-0 ml-0.5 w-60 max-h-96 overflow-y-auto rounded-xs shadow-xl py-1 z-50 border ${
                           isDark
                             ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -7753,7 +7754,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                             <span className="text-[10px] opacity-75">{mod.summary}</span>
                           </button>
                         ))}
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
 
@@ -7777,7 +7778,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <span className="text-[10px] opacity-70">▶</span>
                     </button>
                     {active3DSubmenu === 'materials' && (
-                      <div
+                      <ViewportSubmenu
                         className={`absolute left-full top-0 ml-0.5 w-52 max-h-96 overflow-y-auto rounded-xs shadow-xl py-1 z-50 border ${
                           isDark
                             ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
@@ -7803,15 +7804,15 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                             </button>
                           );
                         })}
-                      </div>
+                      </ViewportSubmenu>
                     )}
                   </div>
-                </div>
+                </ViewportDropdown>
               )}
 
               {/* Help Dropdown Menu */}
               {activeMenu === 'help' && item.key === 'help' && (
-                <div
+                <ViewportDropdown
                   className={`absolute left-0 top-full mt-0.5 w-60 rounded-xs shadow-xl py-1 z-50 text-xs ${
                     isDark ? 'bg-[#4e5157] border border-[#6a6e77] text-zinc-100' : 'bg-[#f5f5f7] border border-[#a1a5ab] text-zinc-800'
                   }`}
@@ -7841,7 +7842,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     <div className="font-semibold text-zinc-700 dark:text-zinc-300">NuraDraw Vector Studio</div>
                     <div>High-precision vector editor with magnetic node snapping.</div>
                   </div>
-                </div>
+                </ViewportDropdown>
               )}
             </div>
           ))}
@@ -8165,7 +8166,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                   className="fixed inset-0 z-[99]"
                   onClick={() => setSnapMenuOpen(false)}
                 />
-                <div
+                <ViewportDropdown
                   className={`fixed w-60 rounded-xs shadow-2xl py-1.5 z-[100] text-xs border ${
                     isDark ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100' : 'bg-[#f5f5f7] border-[#a1a5ab] text-zinc-800'
                   }`}
@@ -8264,7 +8265,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       {snapConfig.enabled ? 'Active' : 'Off'}
                     </span>
                   </button>
-                </div>
+                </ViewportDropdown>
               </>
             )}
           </div>
@@ -9014,7 +9015,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                   </button>
 
                   {effectDropdownOpen && (
-                    <div
+                    <ViewportDropdown
                       ref={effectDropdownRef}
                       style={{ top: effectMenuPos.top, left: effectMenuPos.left }}
                       className={`fixed z-[999] min-w-[180px] rounded-xs shadow-xl py-1 border text-[12px] ${
@@ -9048,7 +9049,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           </button>
                         );
                       })}
-                    </div>
+                    </ViewportDropdown>
                   )}
                 </div>
 
@@ -10112,7 +10113,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                   </button>
 
                   {curveDropdownOpen && (
-                    <div
+                    <ViewportDropdown
                       ref={curveDropdownRef}
                       style={{ top: curveMenuPos.top, left: curveMenuPos.left }}
                       className={`fixed z-[999] min-w-[195px] rounded-xs shadow-xl py-1 border text-[12px] ${
@@ -10149,7 +10150,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           </button>
                         );
                       })}
-                    </div>
+                    </ViewportDropdown>
                   )}
                 </div>
 
@@ -10255,7 +10256,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                   </button>
 
                   {cropDropdownOpen && (
-                    <div
+                    <ViewportDropdown
                       ref={cropDropdownRef}
                       style={{ top: cropMenuPos.top, left: cropMenuPos.left }}
                       className={`fixed z-[999] min-w-[215px] rounded-xs shadow-xl py-1 border text-[12px] ${
@@ -10296,7 +10297,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                           </React.Fragment>
                         );
                       })}
-                    </div>
+                    </ViewportDropdown>
                   )}
                 </div>
 
@@ -10568,11 +10569,15 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                   </div>
                 )}
 
-                <span className="ml-auto text-[10.5px] opacity-75 shrink-0">
+                <span className="ml-auto text-[10.5px] opacity-80 shrink-0">
                   {activeTool === 'crop'
                     ? cropToolsConfig.cropRegion
-                      ? 'Drag handles to resize • Drag inside to move • Double-click or Enter to Crop'
-                      : 'Drag a rectangle on canvas to define the Crop region'
+                      ? selectedObject
+                        ? 'Target: Selected Object(s) Only • Double-click or Enter to Crop'
+                        : 'Target: All Objects • Double-click or Enter to Crop'
+                      : selectedObject
+                      ? 'Selected Object(s) Mode: Drag crop box (other objects stay untouched)'
+                      : 'Click an object to crop only it, or drag box to crop all objects'
                     : activeTool === 'knife'
                     ? 'Drag a line across any object to slice it into two pieces (Shift: 15°/45°/90°)'
                     : activeTool === 'virtual_segment_delete'
@@ -11105,7 +11110,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                 <ChevronDown className="w-2.5 h-2.5 text-zinc-500" />
               </button>
               {caseMenuOpen && selectedObject && (
-                <div
+                <ViewportDropdown
                   className="absolute left-0 top-7 z-50 w-36 bg-white border border-[#abadb3] shadow-md py-1 text-xs text-zinc-800"
                   onMouseLeave={() => setCaseMenuOpen(false)}
                 >
@@ -11133,7 +11138,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     <span>Title Case</span>
                     <span className="font-mono text-[10px] text-zinc-500">Aa</span>
                   </button>
-                </div>
+                </ViewportDropdown>
               )}
             </div>
 
@@ -12436,7 +12441,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               </button>
 
               {autofitDropdownOpen && (
-                <div
+                <ViewportDropdown
                   ref={autofitDropdownRef}
                   style={{ top: autofitMenuPos.top, left: autofitMenuPos.left }}
                   className="fixed z-[999] w-[196px] bg-[#f0f0f0] border border-[#9a9ea4] shadow-lg p-2.5 select-none text-zinc-900"
@@ -12507,7 +12512,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                   >
                     Autofit Page
                   </button>
-                </div>
+                </ViewportDropdown>
               )}
             </div>
 

@@ -175,6 +175,7 @@ interface DockersSidebarProps {
   onCloseDocker: (id: DockerId) => void;
   onResetDockers?: () => void;
   onRefresh?: () => void;
+  onOpenAiSettings?: () => void;
   activeTool?: any;
 }
 
@@ -299,6 +300,7 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
   onCloseDocker,
   onResetDockers,
   onRefresh,
+  onOpenAiSettings,
   activeTool = 'pick',
 }) => {
   const isDark = theme === 'dark';
@@ -484,6 +486,7 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
                 canvas={canvas}
                 theme={theme}
                 onRefresh={onRefresh}
+                onOpenAiSettings={onOpenAiSettings}
               />
             )}
 
@@ -586,7 +589,7 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
 
           {showAddMenu && (
             <div
-              className={`absolute right-full bottom-0 mr-1.5 w-64 max-h-[75vh] flex flex-col rounded-sm border shadow-xl z-50 overflow-hidden text-xs ${
+              className={`absolute right-full bottom-0 mr-1.5 w-64 max-h-[min(75vh,calc(100vh-76px))] flex flex-col rounded-sm border shadow-xl z-50 overflow-hidden text-xs ${
                 isDark
                   ? 'bg-[#4d5056] border-[#6a6e77] text-zinc-100'
                   : 'bg-[#f4f5f7] border-[#9a9ea4] text-zinc-900'
@@ -636,7 +639,7 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
               </div>
 
               {/* Grouped Checklist */}
-              <div className="flex-1 overflow-y-auto py-1">
+              <div className="flex-1 overflow-y-auto overscroll-contain py-1">
                 {DOCKER_CATALOG_GROUPS.map((grp, gIdx) => (
                   <div key={grp.group}>
                     {gIdx > 0 && (

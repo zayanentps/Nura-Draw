@@ -555,7 +555,7 @@ export function findNearestOsnapPoint(
   if (!snapConfig.enabled) return null;
 
   const baseScreenThreshold = snapConfig.snapThreshold || 14;
-  const threshold = Math.min(26, Math.max(2.5, baseScreenThreshold / (zoomLevel || 1)));
+  const threshold = Math.min(120, Math.max(2.5, baseScreenThreshold / (zoomLevel || 1)));
 
   const candidates = collectCandidateOsnapPoints(
     allObjects,
@@ -585,6 +585,39 @@ export function findNearestOsnapPoint(
   }
 
   return null;
+}
+
+/**
+ * Finds the best candidate OSNAP point aligned along a single axis ('x' or 'y') within threshold.
+ * Used when stretching edges (ml/mr/mt/mb) or dragging endpoints along a 90° Ortho ray.
+ */
+export function findAxisAlignedOsnapTarget(
+  coord: number,
+  axis: 'x' | 'y',
+  candidates: CalculatedSnapPoint[],
+  threshold: number,
+  zoomLevel: number = 1
+): CalculatedSnapPoint | null {
+  let best: { pt: CalculatedSnapPoint; dist: number; prio: number } | null = null;
+  const tieTolerance = Math.max(0.75, 2.5 / (zoomLevel || 1));
+
+  for (const tp of candidates) {
+    const val = axis === 'x' ? tp.x : tp.y;
+    const dist = Math.abs(val - coord);
+    if (dist > threshold) continue;
+    const prio = OSNAP_PRIORITY[tp.type] ?? 9;
+    if (!best) {
+      best = { pt: tp, dist, prio };
+    } else if (Math.abs(dist - best.dist) <= tieTolerance) {
+      if (prio < best.prio || (prio === best.prio && dist < best.dist)) {
+        best = { pt: tp, dist, prio };
+      }
+    } else if (dist < best.dist - tieTolerance) {
+      best = { pt: tp, dist, prio };
+    }
+  }
+
+  return best ? best.pt : null;
 }
 
 interface ParsedGuideline {

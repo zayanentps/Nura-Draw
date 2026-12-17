@@ -144,7 +144,7 @@ export const NuraHeader: React.FC<NuraHeaderProps> = ({
               </button>
               {activeMenu === 'file' && (
                 <div
-                  className="absolute left-0 top-full mt-1 w-52 bg-[#2a2d32] border border-zinc-700 rounded shadow-xl py-1 z-50 text-zinc-200"
+                  className="absolute left-0 top-full mt-1 w-52 max-h-[calc(100vh-48px)] overflow-y-auto overscroll-contain bg-[#2a2d32] border border-zinc-700 rounded shadow-xl py-1 z-50 text-zinc-200"
                   onClick={() => setActiveMenu(null)}
                 >
                   <button onClick={onNewDocument} className="w-full text-left px-3 py-1.5 hover:bg-emerald-600 hover:text-white flex justify-between items-center">
@@ -192,7 +192,7 @@ export const NuraHeader: React.FC<NuraHeaderProps> = ({
               </button>
               {activeMenu === 'edit' && (
                 <div
-                  className="absolute left-0 top-full mt-1 w-48 bg-[#2a2d32] border border-zinc-700 rounded shadow-xl py-1 z-50 text-zinc-200"
+                  className="absolute left-0 top-full mt-1 w-48 max-h-[calc(100vh-48px)] overflow-y-auto overscroll-contain bg-[#2a2d32] border border-zinc-700 rounded shadow-xl py-1 z-50 text-zinc-200"
                   onClick={() => setActiveMenu(null)}
                 >
                   <button disabled={!canUndo} onClick={onUndo} className="w-full text-left px-3 py-1.5 hover:bg-emerald-600 hover:text-white flex justify-between items-center disabled:opacity-40">
@@ -217,7 +217,7 @@ export const NuraHeader: React.FC<NuraHeaderProps> = ({
               </button>
               {activeMenu === 'view' && (
                 <div
-                  className="absolute left-0 top-full mt-1 w-48 bg-[#2a2d32] border border-zinc-700 rounded shadow-xl py-1 z-50 text-zinc-200"
+                  className="absolute left-0 top-full mt-1 w-48 max-h-[calc(100vh-48px)] overflow-y-auto overscroll-contain bg-[#2a2d32] border border-zinc-700 rounded shadow-xl py-1 z-50 text-zinc-200"
                   onClick={() => setActiveMenu(null)}
                 >
                   <button onClick={onZoomIn} className="w-full text-left px-3 py-1.5 hover:bg-emerald-600 hover:text-white flex justify-between items-center">
@@ -255,7 +255,7 @@ export const NuraHeader: React.FC<NuraHeaderProps> = ({
               </button>
               {activeMenu === 'dockers' && (
                 <div
-                  className="absolute left-0 top-full mt-1 w-48 bg-[#2a2d32] border border-zinc-700 rounded shadow-xl py-1 z-50 text-zinc-200"
+                  className="absolute left-0 top-full mt-1 w-48 max-h-[calc(100vh-48px)] overflow-y-auto overscroll-contain bg-[#2a2d32] border border-zinc-700 rounded shadow-xl py-1 z-50 text-zinc-200"
                   onClick={() => setActiveMenu(null)}
                 >
                   <button onClick={() => onToggleDocker('objects')} className="w-full text-left px-3 py-1.5 hover:bg-emerald-600 hover:text-white flex justify-between items-center">

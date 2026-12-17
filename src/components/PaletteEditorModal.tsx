@@ -442,7 +442,7 @@ export const PaletteEditorModal: React.FC<PaletteEditorModalProps> = ({
                   </button>
 
                   {showSortMenu && (
-                    <div className="absolute right-0 top-full mt-0.5 w-36 bg-white border border-[#999] shadow-lg py-1 z-30 text-[11px]">
+                    <div className="absolute right-0 top-full mt-0.5 w-36 max-h-[min(240px,calc(100vh-80px))] overflow-y-auto overscroll-contain bg-white border border-[#999] shadow-lg py-1 z-30 text-[11px]">
                       {(
                         [
                           { id: 'hue', label: 'By Hue' },

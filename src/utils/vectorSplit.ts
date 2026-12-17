@@ -931,6 +931,7 @@ async function rasterizeClippedHalfObject(
   if (!ctx) return null;
 
   const cloned = await obj.clone();
+  disableObjectCaching(cloned);
   cloned.setCoords();
 
   ctx.save();

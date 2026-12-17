@@ -1,22 +1,35 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   Settings,
   Sun,
   Moon,
-  Monitor,
   Check,
   Palette,
   Ruler,
-  Sliders,
-  Users
+  Users,
+  KeyRound,
+  Eye,
+  EyeOff,
+  Pencil,
+  Trash2,
+  ShieldCheck,
 } from 'lucide-react';
 import { ThemeMode, PageConfig, CollaboratorUser } from '../types';
 import { ALL_UNITS, PAGE_PRESETS } from '../utils/units';
+import {
+  getSavedUserApiKey,
+  saveUserApiKey,
+  clearUserApiKey,
+  maskApiKey,
+} from '../utils/localAiKey';
+
+export type SettingsTabId = 'appearance' | 'document' | 'collab' | 'ai';
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialTab?: SettingsTabId;
   theme: ThemeMode;
   onThemeChange: (theme: ThemeMode) => void;
   pageConfig: PageConfig;
@@ -30,6 +43,7 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
+  initialTab = 'appearance',
   theme,
   onThemeChange,
   pageConfig,
@@ -39,12 +53,79 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   currentUser,
   onUpdateUserName,
 }) => {
-  const [activeTab, setActiveTab] = useState<'appearance' | 'document' | 'collab'>('appearance');
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
   const [tempName, setTempName] = useState(currentUser.name);
+
+  // Browser-only API key state
+  const [savedApiKey, setSavedApiKey] = useState<string>(() => getSavedUserApiKey());
+  const [apiKeyDraft, setApiKeyDraft] = useState<string>('');
+  const [isEditingKey, setIsEditingKey] = useState<boolean>(false);
+  const [showSavedKey, setShowSavedKey] = useState<boolean>(false);
+  const [showDraftKey, setShowDraftKey] = useState<boolean>(false);
+  const [keyStatusMsg, setKeyStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+      const currentKey = getSavedUserApiKey();
+      setSavedApiKey(currentKey);
+      setApiKeyDraft('');
+      setIsEditingKey(!currentKey);
+      setShowSavedKey(false);
+      setShowDraftKey(false);
+      setKeyStatusMsg(null);
+    }
+  }, [isOpen, initialTab]);
+
+  useEffect(() => {
+    setTempName(currentUser.name);
+  }, [currentUser.name]);
 
   if (!isOpen) return null;
 
   const isDark = theme === 'dark';
+
+  const handleSaveApiKey = () => {
+    const trimmed = apiKeyDraft.trim();
+    if (!trimmed) {
+      setKeyStatusMsg({ type: 'error', text: 'Please enter a valid Gemini API key before saving.' });
+      return;
+    }
+    const stored = saveUserApiKey(trimmed);
+    setSavedApiKey(stored);
+    setApiKeyDraft('');
+    setIsEditingKey(false);
+    setShowSavedKey(false);
+    setShowDraftKey(false);
+    setKeyStatusMsg({
+      type: 'success',
+      text: 'API key saved locally in your browser. It is never sent to our server.',
+    });
+  };
+
+  const handleStartEditKey = () => {
+    setApiKeyDraft(savedApiKey);
+    setIsEditingKey(true);
+    setShowDraftKey(false);
+    setKeyStatusMsg(null);
+  };
+
+  const handleCancelEditKey = () => {
+    setApiKeyDraft('');
+    setIsEditingKey(false);
+    setShowDraftKey(false);
+    setKeyStatusMsg(null);
+  };
+
+  const handleRemoveApiKey = () => {
+    clearUserApiKey();
+    setSavedApiKey('');
+    setApiKeyDraft('');
+    setIsEditingKey(true);
+    setShowSavedKey(false);
+    setShowDraftKey(false);
+    setKeyStatusMsg({ type: 'success', text: 'Saved API key removed from this browser.' });
+  };
 
   return (
     <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
@@ -113,12 +194,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 activeTab === 'collab'
                   ? 'bg-[#0078d7] text-white font-medium shadow-xs'
                   : isDark
-                  ? 'text-zinc-400 hover:bg-zinc-800 hover:text-white'
+                  ? 'text-zinc-200 hover:bg-[#585c64] hover:text-white'
                   : 'text-zinc-700 hover:bg-zinc-300'
               }`}
             >
               <Users className="w-3.5 h-3.5" />
               <span>User Profile</span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('ai')}
+              className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left transition ${
+                activeTab === 'ai'
+                  ? 'bg-[#0078d7] text-white font-medium shadow-xs'
+                  : isDark
+                  ? 'text-zinc-200 hover:bg-[#585c64] hover:text-white'
+                  : 'text-zinc-700 hover:bg-zinc-300'
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>AI &amp; API Key</span>
             </button>
           </div>
 
@@ -347,6 +442,198 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       isDark ? 'bg-zinc-800 border-zinc-700 text-white' : 'bg-zinc-100 border-zinc-300 text-zinc-700'
                     }`}
                   />
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'ai' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-semibold text-xs">Personal Gemini API Key</h4>
+                    <p className={`text-[11px] mt-0.5 ${isDark ? 'text-zinc-300' : 'text-zinc-600'}`}>
+                      Save your key once to generate vectors directly from your browser.
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded border text-[10px] font-medium shrink-0 ${
+                      savedApiKey
+                        ? isDark
+                          ? 'bg-emerald-950/60 border-emerald-600/60 text-emerald-300'
+                          : 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                        : isDark
+                        ? 'bg-[#3e4147] border-[#646870] text-zinc-300'
+                        : 'bg-zinc-100 border-zinc-300 text-zinc-600'
+                    }`}
+                  >
+                    {savedApiKey ? 'Saved locally' : 'Not saved'}
+                  </span>
+                </div>
+
+                {savedApiKey && !isEditingKey ? (
+                  <div
+                    className={`p-3 rounded border space-y-2.5 ${
+                      isDark ? 'bg-[#3e4147] border-[#646870]' : 'bg-white border-zinc-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`text-[11px] font-medium ${isDark ? 'text-zinc-300' : 'text-zinc-600'}`}>
+                        Stored Browser Key
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowSavedKey((prev) => !prev)}
+                        className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded border ${
+                          isDark
+                            ? 'border-[#686c75] text-zinc-200 hover:bg-[#52565e]'
+                            : 'border-zinc-300 text-zinc-700 hover:bg-zinc-100'
+                        }`}
+                      >
+                        {showSavedKey ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                        <span>{showSavedKey ? 'Hide' : 'Show'}</span>
+                      </button>
+                    </div>
+
+                    <div
+                      className={`px-2.5 py-1.5 rounded border font-mono text-[11px] break-all select-text ${
+                        isDark
+                          ? 'bg-[#34373c] border-[#5d616a] text-zinc-100'
+                          : 'bg-zinc-50 border-zinc-200 text-zinc-800'
+                      }`}
+                    >
+                      {showSavedKey ? savedApiKey : maskApiKey(savedApiKey)}
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={handleStartEditKey}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-medium"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>Edit Key</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleRemoveApiKey}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded border text-xs font-medium ${
+                          isDark
+                            ? 'border-red-500/50 text-red-300 hover:bg-red-950/50'
+                            : 'border-red-300 text-red-600 hover:bg-red-50'
+                        }`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Remove</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    className={`p-3 rounded border space-y-2.5 ${
+                      isDark ? 'bg-[#3e4147] border-[#646870]' : 'bg-white border-zinc-300'
+                    }`}
+                  >
+                    <label className="block font-medium text-[11px]">
+                      {savedApiKey ? 'Update Gemini API Key' : 'Enter Gemini API Key'}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type={showDraftKey ? 'text' : 'password'}
+                        value={apiKeyDraft}
+                        onChange={(e) => {
+                          setApiKeyDraft(e.target.value);
+                          if (keyStatusMsg) setKeyStatusMsg(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSaveApiKey();
+                          }
+                        }}
+                        placeholder="AIza..."
+                        autoComplete="off"
+                        spellCheck={false}
+                        className={`flex-1 px-2.5 py-1.5 rounded border font-mono text-xs outline-none ${
+                          isDark
+                            ? 'bg-[#34373c] border-[#646870] text-white focus:border-[#0078d7]'
+                            : 'bg-white border-zinc-300 text-zinc-900 focus:border-[#0078d7]'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowDraftKey((prev) => !prev)}
+                        title={showDraftKey ? 'Hide key' : 'Show key'}
+                        className={`p-1.5 rounded border ${
+                          isDark
+                            ? 'border-[#646870] text-zinc-200 hover:bg-[#52565e]'
+                            : 'border-zinc-300 text-zinc-700 hover:bg-zinc-100'
+                        }`}
+                      >
+                        {showDraftKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={handleSaveApiKey}
+                        className="px-3 py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-medium"
+                      >
+                        {savedApiKey ? 'Update Key' : 'Save API Key'}
+                      </button>
+                      {savedApiKey && (
+                        <button
+                          type="button"
+                          onClick={handleCancelEditKey}
+                          className={`px-3 py-1.5 rounded border text-xs font-medium ${
+                            isDark
+                              ? 'border-[#686c75] text-zinc-200 hover:bg-[#52565e]'
+                              : 'border-zinc-300 text-zinc-700 hover:bg-zinc-100'
+                          }`}
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {keyStatusMsg && (
+                  <div
+                    className={`px-2.5 py-2 rounded border text-[11px] leading-snug ${
+                      keyStatusMsg.type === 'success'
+                        ? isDark
+                          ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-200'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : isDark
+                        ? 'bg-red-950/50 border-red-700/60 text-red-200'
+                        : 'bg-red-50 border-red-200 text-red-700'
+                    }`}
+                  >
+                    {keyStatusMsg.text}
+                  </div>
+                )}
+
+                <div
+                  className={`p-2.5 rounded border text-[11px] leading-relaxed flex items-start gap-2 ${
+                    isDark
+                      ? 'bg-[#3b3e44] border-[#5f636c] text-zinc-300'
+                      : 'bg-zinc-100 border-zinc-300 text-zinc-600'
+                  }`}
+                >
+                  <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p>
+                      <strong className={isDark ? 'text-zinc-100' : 'text-zinc-800'}>Browser-Only Storage:</strong>{' '}
+                      Your API key is stored only in this browser&apos;s <span className="font-mono">localStorage</span> and
+                      is <strong>never sent to or stored on the app server</strong>. AI Vector Generator sends
+                      requests directly from your browser to Google Gemini.
+                    </p>
+                    <p className="text-[10.5px] opacity-90">
+                      Security tip: Restrict your key to allowed websites/APIs in Google AI Studio and remove it when
+                      using shared computers.
+                    </p>
+                  </div>
                 </div>
               </div>
             )}

@@ -1,6 +1,8 @@
 import * as fabric from 'fabric';
-import { PageConfig, SnapConfig, SnapMarker } from '../types';
+import { PageConfig, SnapConfig, SnapGuideline, SnapMarker } from '../types';
 import {
+  collectCandidateOsnapPoints,
+  findAxisAlignedOsnapTarget,
   findNearestOsnapPoint,
   isOrthoActive,
   PolarGuide,
@@ -11,16 +13,20 @@ export interface EndpointControlCallbacks {
   getSnapConfig?: () => SnapConfig | null | undefined;
   getPageConfig?: () => PageConfig;
   getZoomLevel?: () => number;
+  getShiftKey?: () => boolean;
   onEndpointDrag?: (info: {
     target: fabric.FabricObject;
     point: { x: number; y: number };
     anchor: { x: number; y: number };
     polarGuide: PolarGuide | null;
     snapMarkers: SnapMarker[];
+    snapLines?: SnapGuideline[];
     hudText: string;
   }) => void;
   onEndpointDragEnd?: (target: fabric.FabricObject) => void;
 }
+
+let fallbackCallbacks: EndpointControlCallbacks | undefined;
 
 const ENDPOINT_ATTACHED_FLAG = '__hasLineEndpointControls';
 const DEFAULT_CONTROLS_BACKUP = '__origControlsBeforeLineGrips';
@@ -546,16 +552,19 @@ function resolveDraggedPointWithSnap(
   point: { x: number; y: number };
   polarGuide: PolarGuide | null;
   snapMarkers: SnapMarker[];
+  snapLines: SnapGuideline[];
 } {
-  const snapCfg = callbacks?.getSnapConfig?.();
+  const effectiveCallbacks = callbacks ?? fallbackCallbacks;
+  const snapCfg = effectiveCallbacks?.getSnapConfig?.();
   const canvas = target.canvas;
-  const zoom = callbacks?.getZoomLevel?.() || 1;
-  const pageCfg = callbacks?.getPageConfig?.();
-  const shiftKey = Boolean(eventData?.shiftKey);
+  const zoom = effectiveCallbacks?.getZoomLevel?.() || 1;
+  const pageCfg = effectiveCallbacks?.getPageConfig?.();
+  const shiftKey = Boolean(eventData?.shiftKey || effectiveCallbacks?.getShiftKey?.());
   const orthoActive = isOrthoActive(snapCfg, shiftKey);
 
   let osnapPt: { x: number; y: number } | null = null;
   const markers: SnapMarker[] = [];
+  const snapLines: SnapGuideline[] = [];
 
   if (snapCfg?.enabled && canvas && pageCfg) {
     const osnap = findNearestOsnapPoint(
@@ -566,7 +575,7 @@ function resolveDraggedPointWithSnap(
       pageCfg,
       snapCfg,
       zoom,
-      orthoActive ? anchor : null
+      anchor
     );
     if (osnap) {
       osnapPt = { x: osnap.x, y: osnap.y };
@@ -577,16 +586,70 @@ function resolveDraggedPointWithSnap(
         type: osnap.type,
         label: osnap.label,
       });
+      snapLines.push(
+        {
+          id: `line-ep-v-${Math.round(osnap.x)}`,
+          type: 'vertical',
+          pos: osnap.x,
+          label: osnap.label,
+          source: osnap.source,
+        },
+        {
+          id: `line-ep-h-${Math.round(osnap.y)}`,
+          type: 'horizontal',
+          pos: osnap.y,
+          label: osnap.label,
+          source: osnap.source,
+        }
+      );
     }
   }
 
   // Only enforce strict 90° when Ortho (F8) or Shift is active; otherwise allow full 360° free stretching
   if (orthoActive) {
     const res = projectPointWithOrthoAndOsnap(anchor, rawPt, osnapPt, true, false, zoom);
+    if (!osnapPt && res.polarGuide && snapCfg?.enabled && canvas && pageCfg) {
+      const isHoriz = Math.abs(res.polarGuide.angleDeg) === 0 || Math.abs(res.polarGuide.angleDeg) === 180;
+      const threshold = Math.min(120, Math.max(2.5, (snapCfg.snapThreshold || 14) / zoom));
+      const candidates = collectCandidateOsnapPoints(canvas.getObjects(), target, pageCfg, snapCfg);
+      const axisMatch = findAxisAlignedOsnapTarget(
+        isHoriz ? res.point.x : res.point.y,
+        isHoriz ? 'x' : 'y',
+        candidates,
+        threshold,
+        zoom
+      );
+      if (axisMatch) {
+        const snappedPt = isHoriz
+          ? { x: axisMatch.x, y: anchor.y }
+          : { x: anchor.x, y: axisMatch.y };
+        markers.push({
+          id: `line-ep-axis-${axisMatch.type}-${Math.round(axisMatch.x)}-${Math.round(axisMatch.y)}`,
+          x: axisMatch.x,
+          y: axisMatch.y,
+          type: axisMatch.type,
+          label: axisMatch.label,
+        });
+        snapLines.push({
+          id: `line-ep-axis-line-${isHoriz ? 'v' : 'h'}-${Math.round(isHoriz ? axisMatch.x : axisMatch.y)}`,
+          type: isHoriz ? 'vertical' : 'horizontal',
+          pos: isHoriz ? axisMatch.x : axisMatch.y,
+          label: axisMatch.label,
+          source: axisMatch.source,
+        });
+        return {
+          point: snappedPt,
+          polarGuide: { ...res.polarGuide, point: snappedPt },
+          snapMarkers: markers,
+          snapLines,
+        };
+      }
+    }
     return {
       point: res.point,
       polarGuide: res.polarGuide,
       snapMarkers: markers,
+      snapLines,
     };
   }
 
@@ -595,6 +658,7 @@ function resolveDraggedPointWithSnap(
       point: osnapPt,
       polarGuide: null,
       snapMarkers: markers,
+      snapLines,
     };
   }
 
@@ -602,6 +666,7 @@ function resolveDraggedPointWithSnap(
     point: rawPt,
     polarGuide: null,
     snapMarkers: markers,
+    snapLines,
   };
 }
 
@@ -672,20 +737,23 @@ function createLineEndpointControl(
       });
       line.setCoords();
 
-      callbacks?.onEndpointDrag?.({
+      const effectiveCb = callbacks ?? fallbackCallbacks;
+      effectiveCb?.onEndpointDrag?.({
         target: line,
         point: resolved.point,
         anchor,
         polarGuide: resolved.polarGuide,
         snapMarkers: resolved.snapMarkers,
+        snapLines: resolved.snapLines,
         hudText: formatLineHud(anchor, resolved.point, Boolean(resolved.polarGuide?.isOrtho)),
       });
       return true;
     },
     mouseUpHandler: (_eventData, transform) => {
       delete (transform as any).__lineAnchorPt;
+      const effectiveCb = callbacks ?? fallbackCallbacks;
       if (transform?.target) {
-        callbacks?.onEndpointDragEnd?.(transform.target);
+        effectiveCb?.onEndpointDragEnd?.(transform.target);
       }
       return true;
     },
@@ -796,20 +864,23 @@ function createConnectorEndpointControl(
       grp.setPositionByOrigin(new fabric.Point(midX, midY), 'center', 'center');
       grp.setCoords();
 
-      callbacks?.onEndpointDrag?.({
+      const effectiveCb = callbacks ?? fallbackCallbacks;
+      effectiveCb?.onEndpointDrag?.({
         target: grp,
         point: resolved.point,
         anchor,
         polarGuide: resolved.polarGuide,
         snapMarkers: resolved.snapMarkers,
+        snapLines: resolved.snapLines,
         hudText: formatLineHud(anchor, resolved.point, Boolean(resolved.polarGuide?.isOrtho)),
       });
       return true;
     },
     mouseUpHandler: (_eventData, transform) => {
       delete (transform as any).__connAnchorPt;
+      const effectiveCb = callbacks ?? fallbackCallbacks;
       if (transform?.target) {
-        callbacks?.onEndpointDragEnd?.(transform.target);
+        effectiveCb?.onEndpointDragEnd?.(transform.target);
       }
       return true;
     },
@@ -912,20 +983,23 @@ function createPathNodeControl(
       });
       pathObj.setCoords();
 
-      callbacks?.onEndpointDrag?.({
+      const effectiveCb = callbacks ?? fallbackCallbacks;
+      effectiveCb?.onEndpointDrag?.({
         target: pathObj,
         point: resolved.point,
         anchor,
         polarGuide: resolved.polarGuide,
         snapMarkers: resolved.snapMarkers,
+        snapLines: resolved.snapLines,
         hudText: formatLineHud(anchor, resolved.point, Boolean(resolved.polarGuide?.isOrtho)),
       });
       return true;
     },
     mouseUpHandler: (_eventData, transform) => {
       delete (transform as any).__pathAnchorPt;
+      const effectiveCb = callbacks ?? fallbackCallbacks;
       if (transform?.target) {
-        callbacks?.onEndpointDragEnd?.(transform.target);
+        effectiveCb?.onEndpointDragEnd?.(transform.target);
       }
       return true;
     },
@@ -1004,20 +1078,23 @@ function createPolygonOrPolylineVertexControl(
       });
       poly.setCoords();
 
-      callbacks?.onEndpointDrag?.({
+      const effectiveCb = callbacks ?? fallbackCallbacks;
+      effectiveCb?.onEndpointDrag?.({
         target: poly,
         point: resolved.point,
         anchor,
         polarGuide: resolved.polarGuide,
         snapMarkers: resolved.snapMarkers,
+        snapLines: resolved.snapLines,
         hudText: formatLineHud(anchor, resolved.point, Boolean(resolved.polarGuide?.isOrtho)),
       });
       return true;
     },
     mouseUpHandler: (_eventData, transform) => {
       delete (transform as any).__polyAnchorPt;
+      const effectiveCb = callbacks ?? fallbackCallbacks;
       if (transform?.target) {
-        callbacks?.onEndpointDragEnd?.(transform.target);
+        effectiveCb?.onEndpointDragEnd?.(transform.target);
       }
       return true;
     },
@@ -1039,7 +1116,7 @@ export function clearObjectRotationMode(
   if (!obj) return;
   if ((obj as any).__rotationMode) {
     (obj as any).__rotationMode = false;
-    syncObjectEndpointControls(obj, callbacks);
+    syncObjectEndpointControls(obj, callbacks ?? fallbackCallbacks);
   }
 }
 
@@ -1047,6 +1124,10 @@ export function syncObjectEndpointControls(
   obj: fabric.FabricObject | null | undefined,
   callbacks?: EndpointControlCallbacks
 ) {
+  if (callbacks) {
+    fallbackCallbacks = callbacks;
+  }
+  const effectiveCallbacks = callbacks ?? fallbackCallbacks;
   if (!obj) return;
   const anyObj = obj as any;
 
@@ -1113,8 +1194,8 @@ export function syncObjectEndpointControls(
     }
 
     obj.controls = {
-      p1: createLineEndpointControl('p1', callbacks),
-      p2: createLineEndpointControl('p2', callbacks),
+      p1: createLineEndpointControl('p1', effectiveCallbacks),
+      p2: createLineEndpointControl('p2', effectiveCallbacks),
       ...(baseMtr ? { mtr: baseMtr } : {}),
     };
     obj.set({
@@ -1163,8 +1244,8 @@ export function syncObjectEndpointControls(
     }
 
     obj.controls = {
-      p1: createConnectorEndpointControl('p1', callbacks),
-      p2: createConnectorEndpointControl('p2', callbacks),
+      p1: createConnectorEndpointControl('p1', effectiveCallbacks),
+      p2: createConnectorEndpointControl('p2', effectiveCallbacks),
       ...(baseMtr ? { mtr: baseMtr } : {}),
     };
     obj.set({
@@ -1232,7 +1313,7 @@ export function syncObjectEndpointControls(
       const isTwoEndOpen = !isClosed && nodes.length === 2;
       nodes.forEach((_, idx) => {
         const key = isTwoEndOpen ? (idx === 0 ? 'p1' : 'p2') : `pt_${idx}`;
-        nextControls[key] = createPathNodeControl(nodes, idx, isClosed, callbacks);
+        nextControls[key] = createPathNodeControl(nodes, idx, isClosed, effectiveCallbacks);
       });
       if (baseMtr) {
         nextControls.mtr = baseMtr;
@@ -1301,7 +1382,7 @@ export function syncObjectEndpointControls(
     if (Array.isArray(poly.points) && poly.points.length >= minPts && poly.points.length <= 64) {
       const nextControls: Record<string, fabric.Control> = {};
       poly.points.forEach((_, idx) => {
-        nextControls[`pt_${idx}`] = createPolygonOrPolylineVertexControl(idx, callbacks);
+        nextControls[`pt_${idx}`] = createPolygonOrPolylineVertexControl(idx, effectiveCallbacks);
       });
       if (baseMtr) {
         nextControls.mtr = baseMtr;

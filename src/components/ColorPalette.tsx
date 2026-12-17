@@ -220,7 +220,7 @@ export const ColorPalette: React.FC<ColorPaletteProps> = ({
       {/* Palette Options Flyout Menu */}
       {showFlyout && (
         <div
-          className={`absolute right-full top-1 mr-1 w-56 rounded-xs shadow-xl border p-2 z-50 text-xs ${
+          className={`absolute right-full top-1 mr-1 w-56 max-h-[calc(100vh-64px)] overflow-y-auto overscroll-contain rounded-xs shadow-xl border p-2 z-50 text-xs ${
             isDark ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100' : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
           }`}
         >

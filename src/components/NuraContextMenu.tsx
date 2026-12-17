@@ -18,6 +18,7 @@ import {
 } from './NuraTopPanelIcons';
 import { canShapeSelection, type ShapeOperation } from '../utils/shapingEngine';
 import { canBreakApartText } from '../utils/textBreakApart';
+import { ViewportSubmenu } from './ViewportMenu';
 
 export interface NuraContextMenuProps {
   x: number;
@@ -202,7 +203,8 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
   return (
     <div
       ref={menuRef}
-      className={`fixed z-50 rounded-xs shadow-2xl py-1 text-[11.5px] select-none transition-colors border ${
+      data-viewport-dropdown="true"
+      className={`fixed z-50 rounded-xs shadow-2xl py-1 text-[11.5px] select-none transition-colors border max-h-[calc(100vh-16px)] overflow-y-auto overscroll-contain ${
         isDark
           ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100 divide-zinc-700'
           : 'bg-[#ffffff] border-[#b0b3b8] text-zinc-900 shadow-xl'
@@ -660,8 +662,8 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
         </button>
 
         {activeSubmenu === 'order' && hasSelection && (
-          <div
-            className={`absolute left-full top-0 ml-0.5 rounded-xs shadow-2xl py-1 z-50 min-w-[170px] text-[11.5px] border ${
+          <ViewportSubmenu
+            className={`rounded-xs shadow-2xl py-1 min-w-[170px] text-[11.5px] border ${
               isDark ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100' : 'bg-[#ffffff] border-[#b0b3b8] text-zinc-900 shadow-xl'
             }`}
           >
@@ -693,7 +695,7 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
               <span><span className="underline">B</span>ack One</span>
               <span className="font-mono text-[9.5px] opacity-70 ml-2">Ctrl+PgDn</span>
             </button>
-          </div>
+          </ViewportSubmenu>
         )}
       </div>
 
@@ -821,8 +823,8 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
         </button>
 
         {activeSubmenu === 'frametype' && hasSelection && (
-          <div
-            className={`absolute left-full top-0 ml-0.5 rounded-xs shadow-2xl py-1 z-50 min-w-[150px] text-[11.5px] border ${
+          <ViewportSubmenu
+            className={`rounded-xs shadow-2xl py-1 min-w-[150px] text-[11.5px] border ${
               isDark ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100' : 'bg-[#ffffff] border-[#b0b3b8] text-zinc-900 shadow-xl'
             }`}
           >
@@ -850,7 +852,7 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
             >
               Remove Frame
             </button>
-          </div>
+          </ViewportSubmenu>
         )}
       </div>
 
@@ -968,8 +970,8 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
         </button>
 
         {activeSubmenu === 'links' && (
-          <div
-            className={`absolute left-full top-0 ml-0.5 rounded-xs shadow-2xl py-1 z-50 min-w-[140px] text-[11.5px] border ${
+          <ViewportSubmenu
+            className={`rounded-xs shadow-2xl py-1 min-w-[140px] text-[11.5px] border ${
               isDark ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100' : 'bg-[#ffffff] border-[#b0b3b8] text-zinc-900 shadow-xl'
             }`}
           >
@@ -985,7 +987,7 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
             >
               Add Link...
             </button>
-          </div>
+          </ViewportSubmenu>
         )}
       </div>
 

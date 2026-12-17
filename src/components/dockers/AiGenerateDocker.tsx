@@ -1,25 +1,47 @@
-import React, { useState } from 'react';
-import { Sparkles, Wand2, RefreshCw, AlertCircle } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Sparkles, Wand2, RefreshCw, AlertCircle, KeyRound, Settings } from 'lucide-react';
 import * as fabric from 'fabric';
 import { ThemeMode } from '../../types';
 import { disableObjectCaching, ensureObjectId } from '../../utils/canvasHelpers';
+import {
+  AI_KEY_UPDATED_EVENT,
+  extractAndSanitizeSvg,
+  generateVectorDirectFromClient,
+  getSavedUserApiKey,
+  hasSavedUserApiKey,
+} from '../../utils/localAiKey';
 
 interface AiGenerateDockerProps {
   canvas: fabric.Canvas | null;
   theme?: ThemeMode;
   onRefresh?: () => void;
+  onOpenAiSettings?: () => void;
 }
 
 export const AiGenerateDocker: React.FC<AiGenerateDockerProps> = ({
   canvas,
   theme = 'light',
   onRefresh,
+  onOpenAiSettings,
 }) => {
   const isDark = theme === 'dark';
   const [prompt, setPrompt] = useState('');
   const [style, setStyle] = useState('flat_vector');
   const [isGenerating, setIsGenerating] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [hasPersonalKey, setHasPersonalKey] = useState<boolean>(() => hasSavedUserApiKey());
+
+  useEffect(() => {
+    const syncKeyState = () => {
+      setHasPersonalKey(hasSavedUserApiKey());
+    };
+    window.addEventListener(AI_KEY_UPDATED_EVENT, syncKeyState);
+    window.addEventListener('storage', syncKeyState);
+    return () => {
+      window.removeEventListener(AI_KEY_UPDATED_EVENT, syncKeyState);
+      window.removeEventListener('storage', syncKeyState);
+    };
+  }, []);
 
   const handleGenerate = async () => {
     if (!prompt.trim() || !canvas || isGenerating) return;
@@ -27,21 +49,40 @@ export const AiGenerateDocker: React.FC<AiGenerateDockerProps> = ({
     setErrorMsg(null);
 
     try {
-      const response = await fetch('/api/ai/generate-vector', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: prompt.trim(),
-          style,
-        }),
-      });
+      const userApiKey = getSavedUserApiKey();
+      let svgMarkup: string | null = null;
 
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || typeof data?.svg !== 'string') {
-        throw new Error(data?.error || 'Unable to generate vector artwork.');
+      if (userApiKey) {
+        // Call Gemini directly from the browser using the user's saved key (never sent to /api/*).
+        svgMarkup = await generateVectorDirectFromClient(prompt.trim(), style, userApiKey);
+      } else {
+        const response = await fetch('/api/ai/generate-vector', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: prompt.trim(),
+            style,
+          }),
+        });
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || typeof data?.svg !== 'string') {
+          if (response.status === 503) {
+            throw new Error(
+              'No API key is configured. Save your personal Gemini API key in Settings > AI & API Key.'
+            );
+          }
+          throw new Error(data?.error || 'Unable to generate vector artwork.');
+        }
+
+        svgMarkup = extractAndSanitizeSvg(data.svg);
       }
 
-      const parsed = await fabric.loadSVGFromString(data.svg);
+      if (!svgMarkup) {
+        throw new Error('The AI service did not return valid SVG vector markup. Please try refining your prompt.');
+      }
+
+      const parsed = await fabric.loadSVGFromString(svgMarkup);
       const objects = (parsed.objects || []).filter(Boolean) as fabric.FabricObject[];
       if (objects.length === 0) {
         throw new Error('Generated SVG contained no vector shapes.');
@@ -82,12 +123,63 @@ export const AiGenerateDocker: React.FC<AiGenerateDockerProps> = ({
       }`}
     >
       <div
-        className={`flex items-center gap-2 pb-2 border-b ${
+        className={`flex items-center justify-between gap-2 pb-2 border-b ${
           isDark ? 'border-[#646870]' : 'border-zinc-300'
         }`}
       >
-        <Sparkles className="w-4 h-4 text-sky-400" />
-        <span className="font-semibold text-sm">AI Vector Generator</span>
+        <div className="flex items-center gap-2">
+          <Sparkles className="w-4 h-4 text-sky-400" />
+          <span className="font-semibold text-sm">AI Vector Generator</span>
+        </div>
+        {onOpenAiSettings && (
+          <button
+            type="button"
+            onClick={onOpenAiSettings}
+            title="Manage API Key in Settings"
+            className={`p-1 rounded border ${
+              isDark
+                ? 'border-[#686c75] text-zinc-200 hover:bg-[#5c6068]'
+                : 'border-zinc-300 text-zinc-600 hover:bg-zinc-200'
+            }`}
+          >
+            <Settings className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+
+      {/* Browser API Key Status Bar */}
+      <div
+        className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border text-[11px] ${
+          hasPersonalKey
+            ? isDark
+              ? 'bg-emerald-950/35 border-emerald-700/60 text-emerald-200'
+              : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+            : isDark
+            ? 'bg-[#3e4147] border-[#646870] text-zinc-300'
+            : 'bg-white border-zinc-300 text-zinc-600'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <KeyRound className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            {hasPersonalKey ? 'Using saved browser key' : 'Browser API key not set'}
+          </span>
+        </div>
+        {onOpenAiSettings && (
+          <button
+            type="button"
+            onClick={onOpenAiSettings}
+            className={`shrink-0 font-medium underline underline-offset-2 ${
+              hasPersonalKey
+                ? isDark
+                  ? 'text-emerald-300 hover:text-white'
+                  : 'text-emerald-700 hover:text-emerald-900'
+                : 'text-[#0078d7] hover:text-[#005a9e]'
+            }`}
+          >
+            {hasPersonalKey ? 'Edit Key' : 'Set Key'}
+          </button>
+        )}
       </div>
 
       <div className="space-y-1">
@@ -141,14 +233,27 @@ export const AiGenerateDocker: React.FC<AiGenerateDockerProps> = ({
 
       {errorMsg && (
         <div
-          className={`flex items-start gap-1.5 p-2 rounded border text-[11px] leading-snug ${
+          className={`flex flex-col gap-1.5 p-2 rounded border text-[11px] leading-snug ${
             isDark
               ? 'bg-red-950/50 border-red-700/60 text-red-200'
               : 'bg-red-50 border-red-200 text-red-700'
           }`}
         >
-          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-          <span>{errorMsg}</span>
+          <div className="flex items-start gap-1.5">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+          {onOpenAiSettings && (
+            <button
+              type="button"
+              onClick={onOpenAiSettings}
+              className={`self-start ml-5 font-medium underline underline-offset-2 ${
+                isDark ? 'text-sky-300 hover:text-white' : 'text-[#0078d7] hover:text-[#005a9e]'
+              }`}
+            >
+              Open Settings &gt; AI &amp; API Key
+            </button>
+          )}
         </div>
       )}
 

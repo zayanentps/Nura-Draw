@@ -60,7 +60,9 @@ import { sliceObjectByLineSegment, cropObjectToRectTight } from '../utils/vector
 import { collectObjectsInLassoPolygon, LassoPoint } from '../utils/lassoSelection';
 import {
   calculateObjectSnapping,
+  collectCandidateOsnapPoints,
   extractObjectFeaturePoints,
+  findAxisAlignedOsnapTarget,
   getObjectCenterlineCorners,
   findNearestOsnapPoint,
   applyPolarOrOrthoConstraint,
@@ -68,6 +70,7 @@ import {
   projectPointWithOrthoAndOsnap,
   GrabbedPointInfo,
   PolarGuide,
+  CalculatedSnapPoint,
 } from '../utils/snappingEngine';
 import {
   EditableCurveData,
@@ -1447,9 +1450,11 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     getSnapConfig: () => snapConfigRef.current,
     getPageConfig: () => pageConfigRef.current,
     getZoomLevel: () => zoomLevelRef.current,
-    onEndpointDrag: ({ target, point, polarGuide, snapMarkers, hudText }) => {
+    getShiftKey: () => shiftKeyRef.current,
+    onEndpointDrag: ({ target, point, polarGuide, snapMarkers, snapLines, hudText }) => {
       setActivePolarGuide(polarGuide);
       setActiveSnapMarkers(snapMarkers);
+      setActiveSnapLines(snapLines || []);
       setCadHud({ x: point.x, y: point.y, text: hudText });
       const anchorPt = getObjectAnchorCoords(target, objectOriginRef.current);
       onUpdatePropertiesRef.current?.({
@@ -1463,6 +1468,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     onEndpointDragEnd: (target) => {
       setActivePolarGuide(null);
       setActiveSnapMarkers([]);
+      setActiveSnapLines([]);
       setCadHud(null);
       syncObjectEndpointControls(target, endpointCallbacksRef.current);
     },
@@ -1551,7 +1557,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   const cropToolsConfigRef = useRef<CropToolsConfig>(cropToolsConfig);
   cropToolsConfigRef.current = cropToolsConfig;
   const cropDragRef = useRef<
-    | { mode: 'create'; startX: number; startY: number }
+    | { mode: 'create'; startX: number; startY: number; rawStartX: number; rawStartY: number; hadRegionBefore: boolean }
     | { mode: 'move'; startX: number; startY: number; orig: CropRegion }
     | { mode: 'handle'; handle: string; startX: number; startY: number; orig: CropRegion }
     | null
@@ -2666,6 +2672,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       backgroundColor: 'transparent',
       enableRetinaScaling: true,
       selection: true,
+      uniformScaling: false,
       selectionColor: 'rgba(0, 120, 215, 0.14)',
       selectionBorderColor: theme === 'dark' ? '#60a5fa' : '#0078d7',
       selectionLineWidth: 1.25,
@@ -3801,6 +3808,51 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         restoreLockState(obj);
       });
       canvas.requestRenderAll();
+    } else if (activeTool === 'crop') {
+      syncCurveOverlay(null);
+      canvas.selection = false;
+      canvas.defaultCursor = 'crosshair';
+      const curSelected = canvas.getActiveObject();
+      const isValidSelection =
+        Boolean(curSelected) &&
+        !(curSelected as any).isDimension &&
+        !(curSelected as any).isGuideline;
+
+      canvas.forEachObject((obj) => {
+        obj.set({
+          selectable: false,
+          evented: false,
+          hasControls: false,
+          lockMovementX: true,
+          lockMovementY: true,
+        });
+      });
+
+      if (isValidSelection && curSelected) {
+        curSelected.set({
+          selectable: false,
+          evented: false,
+          hasControls: false,
+          hasBorders: true,
+          lockMovementX: true,
+          lockMovementY: true,
+        });
+        if (curSelected.type === 'activeselection' && typeof (curSelected as any).getObjects === 'function') {
+          (curSelected as any).getObjects().forEach((subObj: fabric.FabricObject) => {
+            subObj.set({
+              selectable: false,
+              evented: false,
+              hasControls: false,
+              lockMovementX: true,
+              lockMovementY: true,
+            });
+          });
+        }
+        canvas.setActiveObject(curSelected);
+      } else {
+        canvas.discardActiveObject();
+      }
+      canvas.requestRenderAll();
     } else {
       syncCurveOverlay(null);
       canvas.selection = false;
@@ -3995,10 +4047,42 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       if (!canvas || !region || region.width < 10 || region.height < 10) return;
       const { x: left, y: top, width, height } = region;
       const rect = { left, top, width, height };
-      const objects = [...canvas.getObjects()];
 
-      for (const obj of objects) {
-        if (obj.visible === false || (obj as any).excludeFromExport || (obj as any).isDimension) continue;
+      // CorelDRAW behavior: if specific object(s) are selected, crop ONLY those object(s)
+      // and leave every other unselected object on the canvas completely untouched.
+      const activeObj = canvas.getActiveObject();
+      const rawSelectedList: fabric.FabricObject[] = activeObj
+        ? activeObj.type === 'activeselection' && typeof (activeObj as any).getObjects === 'function'
+          ? [...((activeObj as any).getObjects() as fabric.FabricObject[])]
+          : [activeObj]
+        : [];
+      const selectedTargets = rawSelectedList.filter(
+        (o) =>
+          o &&
+          o.visible !== false &&
+          !(o as any).excludeFromExport &&
+          !(o as any).isDimension &&
+          !(o as any).isGuideline
+      );
+      const hasSelectedScope = selectedTargets.length > 0;
+
+      // Disband ActiveSelection first so member objects hold true canvas-scene transforms
+      if (activeObj && activeObj.type === 'activeselection') {
+        canvas.discardActiveObject();
+      }
+
+      const objectsToCrop = hasSelectedScope ? selectedTargets : [...canvas.getObjects()];
+      const resultingSelection: fabric.FabricObject[] = [];
+
+      for (const obj of objectsToCrop) {
+        if (
+          obj.visible === false ||
+          (obj as any).excludeFromExport ||
+          (obj as any).isDimension ||
+          (obj as any).isGuideline
+        ) {
+          continue;
+        }
         const r = obj.getBoundingRect();
         const intersects =
           r.left < left + width &&
@@ -4017,19 +4101,41 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           canvas.remove(obj);
           if (stackIdx >= 0) canvas.insertAt(stackIdx, cropped);
           else canvas.add(cropped);
+          if (hasSelectedScope) resultingSelection.push(cropped);
+        } else {
+          if (hasSelectedScope) resultingSelection.push(obj);
         }
       }
 
       cropDragRef.current = null;
       setCropDraftRect(null);
       onUpdateCropToolsConfig?.({ cropRegion: null });
-      canvas.discardActiveObject();
+
+      if (hasSelectedScope && resultingSelection.length === 1) {
+        const nextObj = resultingSelection[0];
+        nextObj.set({ selectable: true, evented: true });
+        nextObj.setCoords();
+        canvas.setActiveObject(nextObj);
+        onSelectionChange(nextObj);
+      } else if (hasSelectedScope && resultingSelection.length > 1) {
+        resultingSelection.forEach((o) => {
+          o.set({ selectable: true, evented: true });
+          o.setCoords();
+        });
+        const nextSel = new fabric.ActiveSelection(resultingSelection, { canvas });
+        canvas.setActiveObject(nextSel);
+        onSelectionChange(nextSel);
+      } else {
+        canvas.discardActiveObject();
+        onSelectionChange(null);
+      }
+
       canvas.requestRenderAll();
       onCanvasModified?.();
       socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
       onSelectTool('pick');
     },
-    [onUpdateCropToolsConfig, onCanvasModified, onSelectTool]
+    [onUpdateCropToolsConfig, onCanvasModified, onSelectTool, onSelectionChange]
   );
 
   // Register Crop Property Bar action handler (Apply / Clear Crop)
@@ -4904,7 +5010,14 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           }
         }
         const startPt = resolveSnappedPoint(pointer);
-        cropDragRef.current = { mode: 'create', startX: startPt.x, startY: startPt.y };
+        cropDragRef.current = {
+          mode: 'create',
+          startX: startPt.x,
+          startY: startPt.y,
+          rawStartX: pointer.x,
+          rawStartY: pointer.y,
+          hadRegionBefore: Boolean(curRegion),
+        };
         setCropDraftRect({ x: startPt.x, y: startPt.y, width: 1, height: 1 });
         return;
       }
@@ -6710,6 +6823,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
               : { x: pointer.x, y: pointer.y };
 
             let osnapPt: { x: number; y: number } | null = null;
+            let nodeMarkers: SnapMarker[] = [];
+            let nodeSnapLines: SnapGuideline[] = [];
             if (pNode && currentSnap?.enabled) {
               const osnap = findNearestOsnapPoint(
                 rawTarget.x,
@@ -6719,11 +6834,11 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                 pageConfigRef.current,
                 currentSnap,
                 curZoom,
-                orthoActive ? { x: drag.origNodeX, y: drag.origNodeY } : null
+                { x: drag.origNodeX, y: drag.origNodeY }
               );
               if (osnap) {
                 osnapPt = { x: osnap.x, y: osnap.y };
-                setActiveSnapMarkers([
+                nodeMarkers = [
                   {
                     id: `node-osnap-${osnap.type}-${Math.round(osnap.x)}-${Math.round(osnap.y)}`,
                     x: osnap.x,
@@ -6731,12 +6846,24 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                     type: osnap.type,
                     label: osnap.label,
                   },
-                ]);
-              } else {
-                setActiveSnapMarkers([]);
+                ];
+                nodeSnapLines = [
+                  {
+                    id: `node-v-${Math.round(osnap.x)}`,
+                    type: 'vertical',
+                    pos: osnap.x,
+                    label: osnap.label,
+                    source: osnap.source,
+                  },
+                  {
+                    id: `node-h-${Math.round(osnap.y)}`,
+                    type: 'horizontal',
+                    pos: osnap.y,
+                    label: osnap.label,
+                    source: osnap.source,
+                  },
+                ];
               }
-            } else {
-              setActiveSnapMarkers([]);
             }
 
             let dx = pointer.x - drag.lastX;
@@ -6752,10 +6879,54 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                 false,
                 curZoom
               );
-              dx = res.point.x - pNode.x;
-              dy = res.point.y - pNode.y;
+              let resolvedPt = res.point;
               activeGuide = res.polarGuide;
+              if (orthoActive && !osnapPt && activeGuide && currentSnap?.enabled) {
+                const isHoriz = Math.abs(activeGuide.angleDeg) === 0 || Math.abs(activeGuide.angleDeg) === 180;
+                const threshold = Math.min(120, Math.max(2.5, (currentSnap.snapThreshold || 14) / curZoom));
+                const candidates = collectCandidateOsnapPoints(
+                  canvas.getObjects(),
+                  curPath,
+                  pageConfigRef.current,
+                  currentSnap
+                );
+                const axisMatch = findAxisAlignedOsnapTarget(
+                  isHoriz ? resolvedPt.x : resolvedPt.y,
+                  isHoriz ? 'x' : 'y',
+                  candidates,
+                  threshold,
+                  curZoom
+                );
+                if (axisMatch) {
+                  resolvedPt = isHoriz
+                    ? { x: axisMatch.x, y: drag.origNodeY }
+                    : { x: drag.origNodeX, y: axisMatch.y };
+                  activeGuide = { ...activeGuide, point: resolvedPt };
+                  nodeMarkers = [
+                    {
+                      id: `node-axis-${axisMatch.type}-${Math.round(axisMatch.x)}-${Math.round(axisMatch.y)}`,
+                      x: axisMatch.x,
+                      y: axisMatch.y,
+                      type: axisMatch.type,
+                      label: axisMatch.label,
+                    },
+                  ];
+                  nodeSnapLines = [
+                    {
+                      id: `node-axis-line-${isHoriz ? 'v' : 'h'}-${Math.round(isHoriz ? axisMatch.x : axisMatch.y)}`,
+                      type: isHoriz ? 'vertical' : 'horizontal',
+                      pos: isHoriz ? axisMatch.x : axisMatch.y,
+                      label: axisMatch.label,
+                      source: axisMatch.source,
+                    },
+                  ];
+                }
+              }
+              dx = resolvedPt.x - pNode.x;
+              dy = resolvedPt.y - pNode.y;
             }
+            setActiveSnapMarkers(nodeMarkers);
+            setActiveSnapLines(nodeSnapLines);
             setActivePolarGuide(activeGuide);
 
             if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
@@ -6780,23 +6951,48 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             let hx = pointer.x;
             let hy = pointer.y;
             const orthoActive = isOrthoActive(currentSnap, evt.shiftKey);
-            if (orthoActive) {
-              const pNode = curData.nodes.find((n) => n.cmdIndex === drag.nodeCmdIndex);
-              if (pNode) {
-                const res = projectPointWithOrthoAndOsnap(
-                  { x: pNode.x, y: pNode.y },
-                  pointer,
-                  null,
-                  true,
-                  false,
-                  curZoom
-                );
-                hx = res.point.x;
-                hy = res.point.y;
-                setActivePolarGuide(res.polarGuide);
-              }
+            const pNode = curData.nodes.find((n) => n.cmdIndex === drag.nodeCmdIndex);
+            const osnap = currentSnap?.enabled
+              ? findNearestOsnapPoint(
+                  pointer.x,
+                  pointer.y,
+                  canvas.getObjects(),
+                  curPath,
+                  pageConfigRef.current,
+                  currentSnap,
+                  curZoom,
+                  pNode ? { x: pNode.x, y: pNode.y } : null
+                )
+              : null;
+            if (orthoActive && pNode) {
+              const res = projectPointWithOrthoAndOsnap(
+                { x: pNode.x, y: pNode.y },
+                pointer,
+                osnap ? { x: osnap.x, y: osnap.y } : null,
+                true,
+                false,
+                curZoom
+              );
+              hx = res.point.x;
+              hy = res.point.y;
+              setActivePolarGuide(res.polarGuide);
+              setActiveSnapMarkers([]);
+            } else if (osnap) {
+              hx = osnap.x;
+              hy = osnap.y;
+              setActivePolarGuide(null);
+              setActiveSnapMarkers([
+                {
+                  id: `handle-osnap-${osnap.type}-${Math.round(osnap.x)}-${Math.round(osnap.y)}`,
+                  x: osnap.x,
+                  y: osnap.y,
+                  type: osnap.type,
+                  label: osnap.label,
+                },
+              ]);
             } else {
               setActivePolarGuide(null);
+              setActiveSnapMarkers([]);
             }
             moveCurveHandle(curPath, drag.nodeCmdIndex, drag.which, hx, hy);
             drag.didMutate = true;
@@ -9263,7 +9459,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         return;
       }
 
-      // Finalize interactive Crop Region drag/move/resize
+      // Finalize interactive Crop Region drag/move/resize (or click-to-select target object)
       if (activeTool === 'crop' && cropDragRef.current) {
         const drag = cropDragRef.current;
         cropDragRef.current = null;
@@ -9274,11 +9470,60 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           const top = Math.min(drag.startY, endPt.y);
           const width = Math.abs(endPt.x - drag.startX);
           const height = Math.abs(endPt.y - drag.startY);
+          const dragDist = Math.hypot(endPt.x - drag.rawStartX, endPt.y - drag.rawStartY);
           setCropDraftRect(null);
-          if (width >= 10 && height >= 10) {
+          if (width >= 10 && height >= 10 && dragDist >= 6) {
             onUpdateCropToolsConfig?.({ cropRegion: { x: left, y: top, width, height } });
           } else {
             onUpdateCropToolsConfig?.({ cropRegion: null });
+            // Simple click (not drag) when no crop marquee was active -> select/toggle target object
+            if (!drag.hadRegionBefore && dragDist < 6) {
+              const hit = resolveEventTarget(canvas, evt);
+              const validHit =
+                hit &&
+                hit.visible !== false &&
+                !(hit as any).excludeFromExport &&
+                !(hit as any).isDimension &&
+                !(hit as any).isGuideline
+                  ? hit
+                  : null;
+
+              if (validHit) {
+                if (evt.shiftKey) {
+                  const prevObjs = canvas.getActiveObjects().filter(
+                    (o) => !(o as any).isDimension && !(o as any).isGuideline
+                  );
+                  const exists = prevObjs.includes(validHit);
+                  const nextObjs = exists
+                    ? prevObjs.filter((o) => o !== validHit)
+                    : [...prevObjs, validHit];
+                  canvas.discardActiveObject();
+                  if (nextObjs.length === 1) {
+                    nextObjs[0].set({ hasControls: false, hasBorders: true, lockMovementX: true, lockMovementY: true });
+                    canvas.setActiveObject(nextObjs[0]);
+                    onSelectionChange(nextObjs[0]);
+                  } else if (nextObjs.length > 1) {
+                    nextObjs.forEach((o) =>
+                      o.set({ hasControls: false, lockMovementX: true, lockMovementY: true })
+                    );
+                    const multi = new fabric.ActiveSelection(nextObjs, { canvas });
+                    multi.set({ hasControls: false, hasBorders: true, lockMovementX: true, lockMovementY: true });
+                    canvas.setActiveObject(multi);
+                    onSelectionChange(multi);
+                  } else {
+                    onSelectionChange(null);
+                  }
+                } else {
+                  validHit.set({ hasControls: false, hasBorders: true, lockMovementX: true, lockMovementY: true });
+                  canvas.setActiveObject(validHit);
+                  onSelectionChange(validHit);
+                }
+              } else {
+                canvas.discardActiveObject();
+                onSelectionChange(null);
+              }
+              canvas.requestRenderAll();
+            }
           }
         }
         return;
@@ -10084,7 +10329,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     setActivePolarGuide(polarGuide);
   }, []);
 
-  // AutoCAD OSNAP when resizing / dragging corner handles (object:scaling) using exact vector centerline
+  // AutoCAD OSNAP when stretching / resizing handles (object:scaling) using exact vector centerline
   const handleObjectScaling = useCallback((e: any) => {
     if (isPanningRef.current) return;
     if (
@@ -10095,13 +10340,16 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       setParamOverlayTick((t) => (t + 1) % 10000);
     }
     const currentSnap = snapConfigRef.current;
-    if (!currentSnap?.enabled) return;
+    if (!currentSnap?.enabled) {
+      setActiveSnapMarkers([]);
+      setActiveSnapLines([]);
+      return;
+    }
 
     const target = e.target as fabric.FabricObject;
     const corner = e.transform?.corner as string | undefined;
     const canvas = fabricRef.current;
     if (!target || !corner || !canvas) return;
-    if (Math.abs(target.angle || 0) > 0.01) return;
 
     target.setCoords();
     const [tl, tr, br, bl] = getObjectCenterlineCorners(target);
@@ -10115,83 +10363,239 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       mb: { x: (c[2].x + c[3].x) / 2, y: (c[2].y + c[3].y) / 2 },
       ml: { x: (c[0].x + c[3].x) / 2, y: (c[0].y + c[3].y) / 2 },
       mr: { x: (c[1].x + c[2].x) / 2, y: (c[1].y + c[2].y) / 2 },
+      center: { x: (c[0].x + c[2].x) / 2, y: (c[0].y + c[2].y) / 2 },
     });
 
-    const handleMap: Record<
+    const cornersMap = getCornersAnchor([tl, tr, br, bl]);
+    const isCentered =
+      e.transform?.originX === 'center' && e.transform?.originY === 'center';
+
+    const handleSpecMap: Record<
       string,
       {
         pt: { x: number; y: number };
-        anchor: { x: number; y: number };
-        anchorKey: 'tl' | 'tr' | 'br' | 'bl' | 'mt' | 'mb' | 'ml' | 'mr';
+        defaultAnchorKey: 'tl' | 'tr' | 'br' | 'bl' | 'mt' | 'mb' | 'ml' | 'mr';
         sx: boolean;
         sy: boolean;
       }
     > = {
-      tl: { pt: tl, anchor: br, anchorKey: 'br', sx: true, sy: true },
-      tr: { pt: tr, anchor: bl, anchorKey: 'bl', sx: true, sy: true },
-      br: { pt: br, anchor: tl, anchorKey: 'tl', sx: true, sy: true },
-      bl: { pt: bl, anchor: tr, anchorKey: 'tr', sx: true, sy: true },
-      mt: { pt: { x: (tl.x + tr.x) / 2, y: (tl.y + tr.y) / 2 }, anchor: { x: (bl.x + br.x) / 2, y: (bl.y + br.y) / 2 }, anchorKey: 'mb', sx: false, sy: true },
-      mb: { pt: { x: (bl.x + br.x) / 2, y: (bl.y + br.y) / 2 }, anchor: { x: (tl.x + tr.x) / 2, y: (tl.y + tr.y) / 2 }, anchorKey: 'mt', sx: false, sy: true },
-      ml: { pt: { x: (tl.x + bl.x) / 2, y: (tl.y + bl.y) / 2 }, anchor: { x: (tr.x + br.x) / 2, y: (tr.y + br.y) / 2 }, anchorKey: 'mr', sx: true, sy: false },
-      mr: { pt: { x: (tr.x + br.x) / 2, y: (tr.y + br.y) / 2 }, anchor: { x: (tl.x + bl.x) / 2, y: (tl.y + bl.y) / 2 }, anchorKey: 'ml', sx: true, sy: false },
+      tl: { pt: cornersMap.tl, defaultAnchorKey: 'br', sx: true, sy: true },
+      tr: { pt: cornersMap.tr, defaultAnchorKey: 'bl', sx: true, sy: true },
+      br: { pt: cornersMap.br, defaultAnchorKey: 'tl', sx: true, sy: true },
+      bl: { pt: cornersMap.bl, defaultAnchorKey: 'tr', sx: true, sy: true },
+      mt: { pt: cornersMap.mt, defaultAnchorKey: 'mb', sx: false, sy: true },
+      mb: { pt: cornersMap.mb, defaultAnchorKey: 'mt', sx: false, sy: true },
+      ml: { pt: cornersMap.ml, defaultAnchorKey: 'mr', sx: true, sy: false },
+      mr: { pt: cornersMap.mr, defaultAnchorKey: 'ml', sx: true, sy: false },
     };
 
-    const spec = handleMap[corner];
+    const spec = handleSpecMap[corner];
     if (!spec) return;
 
-    const curZoom = zoomLevelRef.current || 1;
-    const osnap = findNearestOsnapPoint(
-      spec.pt.x,
-      spec.pt.y,
-      canvas.getObjects(),
-      target,
-      pageConfigRef.current,
-      currentSnap,
-      curZoom
-    );
+    const anchorKey: keyof typeof cornersMap = isCentered ? 'center' : spec.defaultAnchorKey;
+    const anchor = cornersMap[anchorKey];
 
-    if (!osnap) {
+    // Local orthonormal axes of the object (supports both 0° and any rotated angle)
+    const angleRad = ((target.angle || 0) * Math.PI) / 180;
+    const lenU = Math.hypot(tr.x - tl.x, tr.y - tl.y);
+    const lenV = Math.hypot(bl.x - tl.x, bl.y - tl.y);
+    const ux = lenU > 1e-4 ? (tr.x - tl.x) / lenU : Math.cos(angleRad);
+    const uy = lenU > 1e-4 ? (tr.y - tl.y) / lenU : Math.sin(angleRad);
+    const vx = lenV > 1e-4 ? (bl.x - tl.x) / lenV : -Math.sin(angleRad);
+    const vy = lenV > 1e-4 ? (bl.y - tl.y) / lenV : Math.cos(angleRad);
+
+    const curZoom = zoomLevelRef.current || 1;
+    const pointer = e.e ? canvas.getScenePoint(e.e) : null;
+    const allObjects = canvas.getObjects();
+    const threshold = Math.min(120, Math.max(2.5, (currentSnap.snapThreshold || 14) / curZoom));
+
+    // Priority 1: OSNAP near the mouse cursor (essential for side handles ml/mr/mt/mb and corner target picking)
+    let snapTargetX: CalculatedSnapPoint | null = null;
+    let snapTargetY: CalculatedSnapPoint | null = null;
+
+    const cursorOsnap = pointer
+      ? findNearestOsnapPoint(
+          pointer.x,
+          pointer.y,
+          allObjects,
+          target,
+          pageConfigRef.current,
+          currentSnap,
+          curZoom
+        )
+      : null;
+
+    // Priority 2: OSNAP directly near the handle point itself
+    const handleOsnap = !cursorOsnap
+      ? findNearestOsnapPoint(
+          spec.pt.x,
+          spec.pt.y,
+          allObjects,
+          target,
+          pageConfigRef.current,
+          currentSnap,
+          curZoom
+        )
+      : null;
+
+    const direct2D = cursorOsnap || handleOsnap;
+
+    if (direct2D) {
+      if (spec.sx) snapTargetX = direct2D;
+      if (spec.sy) snapTargetY = direct2D;
+    } else {
+      // Priority 3: 1D edge / axis alignment against all other objects' feature points
+      const candidates = collectCandidateOsnapPoints(
+        allObjects,
+        target,
+        pageConfigRef.current,
+        currentSnap
+      );
+
+      if (Math.abs(target.angle || 0) <= 0.01) {
+        if (spec.sx) {
+          snapTargetX = findAxisAlignedOsnapTarget(spec.pt.x, 'x', candidates, threshold, curZoom);
+        }
+        if (spec.sy) {
+          snapTargetY = findAxisAlignedOsnapTarget(spec.pt.y, 'y', candidates, threshold, curZoom);
+        }
+      } else {
+        if (spec.sx) {
+          let bestDist = threshold + 1;
+          for (const c of candidates) {
+            const d = Math.abs((c.x - spec.pt.x) * ux + (c.y - spec.pt.y) * uy);
+            if (d <= threshold && d < bestDist) {
+              bestDist = d;
+              snapTargetX = c;
+            }
+          }
+        }
+        if (spec.sy) {
+          let bestDist = threshold + 1;
+          for (const c of candidates) {
+            const d = Math.abs((c.x - spec.pt.x) * vx + (c.y - spec.pt.y) * vy);
+            if (d <= threshold && d < bestDist) {
+              bestDist = d;
+              snapTargetY = c;
+            }
+          }
+        }
+      }
+    }
+
+    if (!snapTargetX && !snapTargetY) {
       setActiveSnapMarkers([]);
+      setActiveSnapLines([]);
       return;
     }
 
+    const curSpanU = (spec.pt.x - anchor.x) * ux + (spec.pt.y - anchor.y) * uy;
+    const curSpanV = (spec.pt.x - anchor.x) * vx + (spec.pt.y - anchor.y) * vy;
+    const shiftProportional =
+      Boolean(e.e?.shiftKey || shiftKeyRef.current) && spec.sx && spec.sy && Boolean(direct2D);
+
     let updated = false;
-    if (spec.sx) {
-      const curSpanX = spec.pt.x - spec.anchor.x;
-      const newSpanX = osnap.x - spec.anchor.x;
-      if (Math.abs(curSpanX) > 4 && Math.sign(curSpanX) === Math.sign(newSpanX) && Math.abs(newSpanX) > 4) {
-        target.set('scaleX', (target.scaleX || 1) * (newSpanX / curSpanX));
+
+    if (shiftProportional && direct2D) {
+      const newSpanU = (direct2D.x - anchor.x) * ux + (direct2D.y - anchor.y) * uy;
+      const newSpanV = (direct2D.x - anchor.x) * vx + (direct2D.y - anchor.y) * vy;
+      const candRatios: { ratio: number; err: number }[] = [];
+      if (Math.abs(curSpanU) > 0.25 && Math.sign(curSpanU) === Math.sign(newSpanU) && Math.abs(newSpanU) > 0.25) {
+        const r = newSpanU / curSpanU;
+        candRatios.push({ ratio: r, err: Math.abs(curSpanV * r - newSpanV) });
+      }
+      if (Math.abs(curSpanV) > 0.25 && Math.sign(curSpanV) === Math.sign(newSpanV) && Math.abs(newSpanV) > 0.25) {
+        const r = newSpanV / curSpanV;
+        candRatios.push({ ratio: r, err: Math.abs(curSpanU * r - newSpanU) });
+      }
+      candRatios.sort((a, b) => a.err - b.err);
+      if (candRatios.length > 0 && Number.isFinite(candRatios[0].ratio) && candRatios[0].ratio > 0.01) {
+        const r = candRatios[0].ratio;
+        target.set({
+          scaleX: (target.scaleX || 1) * r,
+          scaleY: (target.scaleY || 1) * r,
+        });
         updated = true;
       }
-    }
-    if (spec.sy) {
-      const curSpanY = spec.pt.y - spec.anchor.y;
-      const newSpanY = osnap.y - spec.anchor.y;
-      if (Math.abs(curSpanY) > 4 && Math.sign(curSpanY) === Math.sign(newSpanY) && Math.abs(newSpanY) > 4) {
-        target.set('scaleY', (target.scaleY || 1) * (newSpanY / curSpanY));
-        updated = true;
+    } else {
+      if (spec.sx && snapTargetX) {
+        const newSpanU = (snapTargetX.x - anchor.x) * ux + (snapTargetX.y - anchor.y) * uy;
+        if (
+          Math.abs(curSpanU) > 0.25 &&
+          Math.sign(curSpanU) === Math.sign(newSpanU) &&
+          Math.abs(newSpanU) > 0.25
+        ) {
+          target.set('scaleX', (target.scaleX || 1) * (newSpanU / curSpanU));
+          updated = true;
+        }
+      }
+      if (spec.sy && snapTargetY) {
+        const newSpanV = (snapTargetY.x - anchor.x) * vx + (snapTargetY.y - anchor.y) * vy;
+        if (
+          Math.abs(curSpanV) > 0.25 &&
+          Math.sign(curSpanV) === Math.sign(newSpanV) &&
+          Math.abs(newSpanV) > 0.25
+        ) {
+          target.set('scaleY', (target.scaleY || 1) * (newSpanV / curSpanV));
+          updated = true;
+        }
       }
     }
 
     if (updated) {
       const afterCorners = getCornersAnchor(getObjectCenterlineCorners(target));
-      const shiftedAnchor = afterCorners[spec.anchorKey];
+      const shiftedAnchor = afterCorners[anchorKey];
       target.set({
-        left: (target.left || 0) + (spec.anchor.x - shiftedAnchor.x),
-        top: (target.top || 0) + (spec.anchor.y - shiftedAnchor.y),
+        left: (target.left || 0) + (anchor.x - shiftedAnchor.x),
+        top: (target.top || 0) + (anchor.y - shiftedAnchor.y),
       });
       target.setCoords();
       canvas.requestRenderAll();
-      setActiveSnapMarkers([
-        {
-          id: `scale-osnap-${osnap.type}-${Math.round(osnap.x)}-${Math.round(osnap.y)}`,
-          x: osnap.x,
-          y: osnap.y,
-          type: osnap.type,
-          label: osnap.label,
-        },
-      ]);
+
+      const markers: SnapMarker[] = [];
+      const lines: SnapGuideline[] = [];
+      const seenPts = new Set<string>();
+      const pushMarker = (pt: CalculatedSnapPoint, tag: string) => {
+        const key = `${Math.round(pt.x)}:${Math.round(pt.y)}`;
+        if (!seenPts.has(key)) {
+          seenPts.add(key);
+          markers.push({
+            id: `scale-osnap-${tag}-${pt.type}-${Math.round(pt.x)}-${Math.round(pt.y)}`,
+            x: pt.x,
+            y: pt.y,
+            type: pt.type,
+            label: pt.label,
+          });
+        }
+      };
+
+      if (snapTargetX) {
+        pushMarker(snapTargetX, 'x');
+        if (Math.abs(target.angle || 0) <= 0.01) {
+          lines.push({
+            id: `scale-line-v-${Math.round(snapTargetX.x)}`,
+            type: 'vertical',
+            pos: snapTargetX.x,
+            label: snapTargetX.label,
+            source: snapTargetX.source,
+          });
+        }
+      }
+      if (snapTargetY) {
+        pushMarker(snapTargetY, 'y');
+        if (Math.abs(target.angle || 0) <= 0.01) {
+          lines.push({
+            id: `scale-line-h-${Math.round(snapTargetY.y)}`,
+            type: 'horizontal',
+            pos: snapTargetY.y,
+            label: snapTargetY.label,
+            source: snapTargetY.source,
+          });
+        }
+      }
+
+      setActiveSnapMarkers(markers);
+      setActiveSnapLines(lines);
     }
   }, []);
 

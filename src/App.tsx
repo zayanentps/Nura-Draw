@@ -42,7 +42,7 @@ import {
   isValidDockerId,
 } from './components/dockers/DockersSidebar';
 import { ExportModal } from './components/ExportModal';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, type SettingsTabId } from './components/SettingsModal';
 import { PageSetupModal } from './components/PageSetupModal';
 import { importFromJSON, extractImportObjectFromFile, exportAsSVG, exportAsPNG, exportAsPDF, exportAsNDR, exportAsDWG } from './utils/exportUtils';
 import {
@@ -457,6 +457,11 @@ export default function App() {
     return saved || (savedTheme === 'dark' ? '#3f4248' : '#e9eaed');
   });
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>('appearance');
+  const openSettings = useCallback((tab: SettingsTabId = 'appearance') => {
+    setSettingsInitialTab(tab);
+    setShowSettingsModal(true);
+  }, []);
   const [showPageSetupModal, setShowPageSetupModal] = useState<boolean>(false);
   const [pageSetupTab, setPageSetupTab] = useState<'size' | 'orientation' | 'units' | 'bleed' | 'background'>('size');
   const openPageSetup = useCallback((tab: 'size' | 'orientation' | 'units' | 'bleed' | 'background' = 'size') => {
@@ -4526,7 +4531,7 @@ export default function App() {
       // Ctrl+J / Cmd+J = Options & Settings
       if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'J') {
         e.preventDefault();
-        setShowSettingsModal(true);
+        openSettings('appearance');
         return;
       }
 
@@ -9818,7 +9823,7 @@ export default function App() {
         canPaste={canPaste}
         theme={theme}
         activeTool={activeTool}
-        onOpenSettings={() => setShowSettingsModal(true)}
+        onOpenSettings={() => openSettings('appearance')}
         onToggleTheme={() => handleThemeChange(theme === 'dark' ? 'light' : 'dark')}
         onUndo={handleUndo}
         onRedo={handleRedo}
@@ -10100,7 +10105,7 @@ export default function App() {
           activeTool={activeTool}
           onSelectTool={handleSelectTool}
           theme={theme}
-          onOpenSettings={() => setShowSettingsModal(true)}
+          onOpenSettings={() => openSettings('appearance')}
           onOpenQrCode={() => setShowQrCodeModal(true)}
         />
 
@@ -10923,6 +10928,7 @@ export default function App() {
           onAddDocker={openOrFocusDocker}
           onCloseDocker={closeDockerById}
           onResetDockers={resetDockers}
+          onOpenAiSettings={() => openSettings('ai')}
           activeTool={activeTool}
           onRefresh={() => {
             if (canvas) {
@@ -11305,6 +11311,7 @@ export default function App() {
       <SettingsModal
         isOpen={showSettingsModal}
         onClose={() => setShowSettingsModal(false)}
+        initialTab={settingsInitialTab}
         theme={theme}
         onThemeChange={handleThemeChange}
         pageConfig={pageConfig}

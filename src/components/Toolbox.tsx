@@ -507,7 +507,7 @@ export const Toolbox: React.FC<ToolboxProps> = ({
           <div
             ref={flyoutRef}
             style={{ top: flyoutCoords.top, left: flyoutCoords.left }}
-            className={`fixed rounded-xs shadow-2xl py-1 z-[999] min-w-[205px] text-xs ${
+            className={`fixed rounded-xs shadow-2xl py-1 z-[999] min-w-[205px] max-h-[calc(100vh-16px)] overflow-y-auto overscroll-contain text-xs ${
               isDark
                 ? 'bg-[#4e5157] border border-[#6a6e77] text-zinc-100'
                 : 'bg-[#f5f5f7] border border-zinc-400 text-zinc-800'
