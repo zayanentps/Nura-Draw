@@ -15,7 +15,7 @@ export interface EmbossParams {
 
 export const DEFAULT_EMBOSS_PARAMS: EmbossParams = {
   enabled: true,
-  depth: 4,
+  depth: 2,
   level: 100,
   direction: 45,
   colorMode: 'gray',

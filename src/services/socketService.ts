@@ -144,9 +144,23 @@ class SocketService {
     this.emitUserJoin();
   }
 
+  private static readonly MAX_WS_PAYLOAD_CHARS = 12 * 1024 * 1024; // 12 MB frame guard
+
   public send(type: string, payload: any) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ type, payload }));
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    try {
+      const serialized = JSON.stringify({ type, payload });
+      if (serialized.length > SocketService.MAX_WS_PAYLOAD_CHARS) {
+        if (type === 'canvas:update') {
+          console.warn(
+            `Skipped realtime broadcast for large document (${Math.round(serialized.length / (1024 * 1024))} MB > 12 MB frame limit). Local edits remain safe.`
+          );
+        }
+        return;
+      }
+      this.ws.send(serialized);
+    } catch (e) {
+      console.warn('Skipped WebSocket broadcast:', e);
     }
   }
 

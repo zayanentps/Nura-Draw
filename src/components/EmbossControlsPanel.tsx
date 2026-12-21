@@ -157,7 +157,9 @@ export const EmbossControlsPanel: React.FC<EmbossControlsPanelProps> = ({
         <div className="space-y-3 pl-0.5">
           {/* Depth */}
           <div>
-            <div className={`text-[11px] mb-1 ${mutedTextCls}`}>Depth</div>
+            <div className={`text-[11px] mb-1 ${isDark ? 'text-zinc-300' : 'text-zinc-800'}`}>
+              Depth
+            </div>
             <div className="flex items-center gap-2">
               <input
                 type="range"
@@ -168,21 +170,51 @@ export const EmbossControlsPanel: React.FC<EmbossControlsPanelProps> = ({
                 onChange={(e) => update({ depth: Number(e.target.value) })}
                 className="flex-1 accent-[#0078d7] cursor-pointer"
               />
-              <input
-                type="number"
-                min={1}
-                max={20}
-                step={1}
-                value={safe.depth}
-                onChange={(e) => update({ depth: Number(e.target.value) || 1 })}
-                className={`w-[58px] h-[24px] px-1.5 border text-[11px] font-mono text-right ${inputCls}`}
-              />
+              <div className="inline-flex items-stretch h-[24px] shrink-0">
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  step={1}
+                  value={safe.depth}
+                  onChange={(e) => update({ depth: Number(e.target.value) || 1 })}
+                  className={`w-[44px] h-full px-1.5 border text-[12px] outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${inputCls}`}
+                />
+                <div className="flex flex-col w-[16px] h-full">
+                  <button
+                    type="button"
+                    aria-label="Increase Depth"
+                    onClick={() => update({ depth: safe.depth + 1 })}
+                    className={`flex-1 flex items-center justify-center border-t border-r cursor-pointer ${
+                      isDark
+                        ? 'bg-[#4f535b] hover:bg-[#5e636d] border-[#686c75] text-zinc-200'
+                        : 'bg-[#e6e6e6] hover:bg-[#d8d8d8] border-[#adadad] text-zinc-700'
+                    }`}
+                  >
+                    <ChevronUp className="w-2.5 h-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Decrease Depth"
+                    onClick={() => update({ depth: safe.depth - 1 })}
+                    className={`flex-1 flex items-center justify-center border-t border-r border-b cursor-pointer ${
+                      isDark
+                        ? 'bg-[#4f535b] hover:bg-[#5e636d] border-[#686c75] text-zinc-200'
+                        : 'bg-[#e6e6e6] hover:bg-[#d8d8d8] border-[#adadad] text-zinc-700'
+                    }`}
+                  >
+                    <ChevronDown className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
           {/* Level */}
           <div>
-            <div className={`text-[11px] mb-1 ${mutedTextCls}`}>Level</div>
+            <div className={`text-[11px] mb-1 ${isDark ? 'text-zinc-300' : 'text-zinc-800'}`}>
+              Level
+            </div>
             <div className="flex items-center gap-2">
               <input
                 type="range"
@@ -193,21 +225,51 @@ export const EmbossControlsPanel: React.FC<EmbossControlsPanelProps> = ({
                 onChange={(e) => update({ level: Number(e.target.value) })}
                 className="flex-1 accent-[#0078d7] cursor-pointer"
               />
-              <input
-                type="number"
-                min={0}
-                max={500}
-                step={1}
-                value={safe.level}
-                onChange={(e) => update({ level: Number(e.target.value) || 0 })}
-                className={`w-[58px] h-[24px] px-1.5 border text-[11px] font-mono text-right ${inputCls}`}
-              />
+              <div className="inline-flex items-stretch h-[24px] shrink-0">
+                <input
+                  type="number"
+                  min={0}
+                  max={500}
+                  step={1}
+                  value={safe.level}
+                  onChange={(e) => update({ level: Number(e.target.value) || 0 })}
+                  className={`w-[44px] h-full px-1.5 border text-[12px] outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${inputCls}`}
+                />
+                <div className="flex flex-col w-[16px] h-full">
+                  <button
+                    type="button"
+                    aria-label="Increase Level"
+                    onClick={() => update({ level: safe.level + 1 })}
+                    className={`flex-1 flex items-center justify-center border-t border-r cursor-pointer ${
+                      isDark
+                        ? 'bg-[#4f535b] hover:bg-[#5e636d] border-[#686c75] text-zinc-200'
+                        : 'bg-[#e6e6e6] hover:bg-[#d8d8d8] border-[#adadad] text-zinc-700'
+                    }`}
+                  >
+                    <ChevronUp className="w-2.5 h-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Decrease Level"
+                    onClick={() => update({ level: safe.level - 1 })}
+                    className={`flex-1 flex items-center justify-center border-t border-r border-b cursor-pointer ${
+                      isDark
+                        ? 'bg-[#4f535b] hover:bg-[#5e636d] border-[#686c75] text-zinc-200'
+                        : 'bg-[#e6e6e6] hover:bg-[#d8d8d8] border-[#adadad] text-zinc-700'
+                    }`}
+                  >
+                    <ChevronDown className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
           {/* Direction */}
           <div>
-            <div className={`text-[11px] mb-1.5 ${mutedTextCls}`}>Direction</div>
+            <div className={`text-[11px] mb-1.5 ${isDark ? 'text-zinc-300' : 'text-zinc-800'}`}>
+              Direction
+            </div>
             <div className="flex items-center gap-2.5">
               <div
                 ref={dialRef}
@@ -220,15 +282,6 @@ export const EmbossControlsPanel: React.FC<EmbossControlsPanelProps> = ({
                 }`}
               >
                 <svg width="36" height="36" viewBox="0 0 36 36" className="block pointer-events-none">
-                  <line
-                    x1="18"
-                    y1="18"
-                    x2={dotX}
-                    y2={dotY}
-                    stroke={isDark ? '#a1a1aa' : '#71717a'}
-                    strokeWidth="1"
-                    strokeDasharray="2 1"
-                  />
                   <circle
                     cx={dotX}
                     cy={dotY}
@@ -239,35 +292,65 @@ export const EmbossControlsPanel: React.FC<EmbossControlsPanelProps> = ({
                   />
                 </svg>
               </div>
-              <div className="flex items-center">
-                <input
-                  type="number"
-                  min={0}
-                  max={360}
-                  step={1}
-                  value={safe.direction}
-                  onChange={(e) => update({ direction: Number(e.target.value) || 0 })}
-                  className={`w-[58px] h-[24px] px-1.5 border text-[11px] font-mono text-right ${inputCls}`}
-                />
-                <span className={`ml-1 text-[11px] ${mutedTextCls}`}>°</span>
+              <div className="inline-flex items-stretch h-[24px] shrink-0">
+                <div className={`inline-flex items-center border px-1.5 ${inputCls}`}>
+                  <input
+                    type="number"
+                    min={0}
+                    max={360}
+                    step={1}
+                    value={safe.direction}
+                    onChange={(e) => update({ direction: Number(e.target.value) || 0 })}
+                    className="w-[30px] h-full bg-transparent text-[12px] outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                  />
+                  <span className="text-[12px] ml-0.5">°</span>
+                </div>
+                <div className="flex flex-col w-[16px] h-full">
+                  <button
+                    type="button"
+                    aria-label="Increase Direction"
+                    onClick={() => update({ direction: safe.direction + 1 })}
+                    className={`flex-1 flex items-center justify-center border-t border-r cursor-pointer ${
+                      isDark
+                        ? 'bg-[#4f535b] hover:bg-[#5e636d] border-[#686c75] text-zinc-200'
+                        : 'bg-[#e6e6e6] hover:bg-[#d8d8d8] border-[#adadad] text-zinc-700'
+                    }`}
+                  >
+                    <ChevronUp className="w-2.5 h-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Decrease Direction"
+                    onClick={() => update({ direction: safe.direction - 1 })}
+                    className={`flex-1 flex items-center justify-center border-t border-r border-b cursor-pointer ${
+                      isDark
+                        ? 'bg-[#4f535b] hover:bg-[#5e636d] border-[#686c75] text-zinc-200'
+                        : 'bg-[#e6e6e6] hover:bg-[#d8d8d8] border-[#adadad] text-zinc-700'
+                    }`}
+                  >
+                    <ChevronDown className="w-2.5 h-2.5" />
+                  </button>
+                </div>
               </div>
             </div>
           </div>
 
           {/* Emboss color */}
           <div>
-            <div className={`text-[11px] mb-1.5 ${mutedTextCls}`}>Emboss color</div>
+            <div className={`text-[11px] mb-1.5 ${isDark ? 'text-zinc-300' : 'text-zinc-800'}`}>
+              Emboss color
+            </div>
             <div className="space-y-1.5">
               {(
                 [
-                  { id: 'original', label: 'Original color' },
-                  { id: 'gray', label: 'Gray' },
-                  { id: 'black', label: 'Black' },
-                ] as { id: EmbossColorMode; label: string }[]
+                  { id: 'original', first: 'O', rest: 'riginal color' },
+                  { id: 'gray', first: 'G', rest: 'ray' },
+                  { id: 'black', first: 'B', rest: 'lack' },
+                ] as { id: EmbossColorMode; first: string; rest: string }[]
               ).map((opt) => (
                 <label
                   key={opt.id}
-                  className="flex items-center gap-2 cursor-pointer text-[11px]"
+                  className="flex items-center gap-2 cursor-pointer text-[12px]"
                 >
                   <input
                     type="radio"
@@ -276,13 +359,16 @@ export const EmbossControlsPanel: React.FC<EmbossControlsPanelProps> = ({
                     onChange={() => update({ colorMode: opt.id })}
                     className="accent-[#0078d7] cursor-pointer"
                   />
-                  <span>{opt.label}</span>
+                  <span>
+                    <span className="underline">{opt.first}</span>
+                    {opt.rest}
+                  </span>
                 </label>
               ))}
 
               {/* Other + Swatch + Eyedropper */}
               <div className="flex items-center gap-2 pt-0.5">
-                <label className="flex items-center gap-2 cursor-pointer text-[11px]">
+                <label className="flex items-center gap-2 cursor-pointer text-[12px]">
                   <input
                     type="radio"
                     name={`emboss-color-${radioGroupName}`}
@@ -290,15 +376,17 @@ export const EmbossControlsPanel: React.FC<EmbossControlsPanelProps> = ({
                     onChange={() => update({ colorMode: 'other' })}
                     className="accent-[#0078d7] cursor-pointer"
                   />
-                  <span>Other</span>
+                  <span>
+                    <span className="underline">O</span>ther
+                  </span>
                 </label>
 
                 <label
                   title="Pick custom emboss color"
-                  className={`flex items-center h-[22px] border px-1 gap-1 cursor-pointer ${inputCls}`}
+                  className={`flex items-center h-[24px] border px-1 gap-1 cursor-pointer ${inputCls}`}
                 >
                   <span
-                    className="w-7 h-3.5 border border-black/30 inline-block"
+                    className="w-8 h-4 border border-black/30 inline-block"
                     style={{ backgroundColor: safe.otherColor }}
                   />
                   <input
@@ -309,7 +397,7 @@ export const EmbossControlsPanel: React.FC<EmbossControlsPanelProps> = ({
                     }
                     className="sr-only"
                   />
-                  <span className="text-[9px] opacity-70">▼</span>
+                  <ChevronDown className="w-3 h-3 opacity-70" />
                 </label>
 
                 <button

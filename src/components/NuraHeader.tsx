@@ -101,7 +101,7 @@ export const NuraHeader: React.FC<NuraHeaderProps> = ({
           {/* NuraDraw Style Icon Brand */}
           <div className="flex items-center space-x-1.5 cursor-pointer" onClick={() => setActiveMenu(null)}>
             <img
-              src="/assets/aistudio/favicon_39c2b125.png"
+              src="/assets/aistudio/file_icon_4603f4b9.png"
               alt="Nuradraw"
               className="w-5 h-5 object-contain shrink-0"
               draggable={false}
@@ -285,38 +285,6 @@ export const NuraHeader: React.FC<NuraHeaderProps> = ({
               )}
             </div>
           </div>
-        </div>
-
-        {/* Right Section: Real-time Presence, Collaboration & Export Buttons */}
-        <div className="flex items-center space-x-2">
-          {/* Connection status badge */}
-          <div className="flex items-center space-x-1.5 px-2 py-0.5 rounded bg-zinc-800 text-[11px]">
-            <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-            <span className="text-zinc-300 font-mono text-[10px]">Room: {roomId}</span>
-          </div>
-
-          {/* Active Collaborators Avatars */}
-          <div className="flex items-center -space-x-1.5">
-            {collaborators.map((user) => (
-              <div
-                key={user.id}
-                title={`${user.name} ${user.id === currentUser.id ? '(You)' : ''}`}
-                style={{ backgroundColor: user.color }}
-                className="w-5 h-5 rounded-full border border-zinc-900 flex items-center justify-center text-[10px] font-bold text-white shadow"
-              >
-                {user.name.charAt(0).toUpperCase()}
-              </div>
-            ))}
-          </div>
-
-          {/* Share & Room button */}
-          <button
-            onClick={() => setShowShareModal(true)}
-            className="flex items-center space-x-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-xs font-semibold shadow transition"
-          >
-            <Share2 className="w-3 h-3" />
-            <span>Collaborate ({collaborators.length})</span>
-          </button>
         </div>
       </div>
 

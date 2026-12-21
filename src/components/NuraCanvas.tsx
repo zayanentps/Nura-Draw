@@ -68,6 +68,7 @@ import {
   applyPolarOrOrthoConstraint,
   isOrthoActive,
   projectPointWithOrthoAndOsnap,
+  resolveDrawingPointWithOtrack,
   GrabbedPointInfo,
   PolarGuide,
   CalculatedSnapPoint,
@@ -1115,6 +1116,47 @@ function keepGuidelinesOnTop(canvas: fabric.Canvas) {
   }
 }
 
+const DEFAULT_SNAP_CONFIG: SnapConfig = {
+  enabled: true,
+  snapToGrid: false,
+  snapToObjects: true,
+  snapToPage: true,
+  gridSize: 20,
+  snapThreshold: 14,
+};
+
+const DEFAULT_CROP_TOOLS_CONFIG: CropToolsConfig = {
+  eraserSize: 18,
+  eraserNib: 'round',
+  knifeAutoGap: false,
+  cropRegion: null,
+};
+
+const EMPTY_SNAP_LINES: SnapGuideline[] = [];
+const EMPTY_SNAP_MARKERS: SnapMarker[] = [];
+
+function areSnapLinesEqual(a: SnapGuideline[], b: SnapGuideline[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].id !== b[i].id || a[i].type !== b[i].type || a[i].pos !== b[i].pos || a[i].label !== b[i].label) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areSnapMarkersEqual(a: SnapMarker[], b: SnapMarker[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].id !== b[i].id || a[i].x !== b[i].x || a[i].y !== b[i].y || a[i].type !== b[i].type) {
+      return false;
+    }
+  }
+  return true;
+}
+
 interface NuraCanvasProps {
   activeTool: ToolType;
   onSelectTool: (tool: ToolType) => void;
@@ -1251,17 +1293,10 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   onCursorMove,
   currentFill,
   currentStroke,
-  workspaceBg = '#3f4248',
+  workspaceBg = '#060A12',
   onOpenPageSetup,
   theme = 'light',
-  snapConfig = {
-    enabled: true,
-    snapToGrid: false,
-    snapToObjects: true,
-    snapToPage: true,
-    gridSize: 20,
-    snapThreshold: 14,
-  },
+  snapConfig = DEFAULT_SNAP_CONFIG,
   powerClipPicking = false,
   onPickPowerClipContainer,
   fitTextPicking = false,
@@ -1314,7 +1349,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   onCurveStateChange,
   onRegisterCurveActionHandler,
   onRegisterCurveNudgeHandler,
-  cropToolsConfig = { eraserSize: 18, eraserNib: 'round', knifeAutoGap: false, cropRegion: null },
+  cropToolsConfig = DEFAULT_CROP_TOOLS_CONFIG,
   onUpdateCropToolsConfig,
   onRegisterCropActionHandler,
   onRegisterZoomModeHandler,
@@ -1380,7 +1415,58 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   const [activeSnapMarkers, setActiveSnapMarkers] = useState<SnapMarker[]>([]);
   const [hoverSnapMarker, setHoverSnapMarker] = useState<SnapMarker | null>(null);
   const [activePolarGuide, setActivePolarGuide] = useState<PolarGuide | null>(null);
+  const [selectionTrackingVector, setSelectionTrackingVector] = useState<{
+    origin: { x: number; y: number };
+    target: { x: number; y: number };
+    hideAngle?: boolean;
+  } | null>(null);
   const [cadHud, setCadHud] = useState<{ x: number; y: number; text: string; swatches?: [string, string] } | null>(null);
+  const updateActiveSnapLines = useCallback((next: SnapGuideline[]) => {
+    const normalized = next.length === 0 ? EMPTY_SNAP_LINES : next;
+    setActiveSnapLines((prev) => (areSnapLinesEqual(prev, normalized) ? prev : normalized));
+  }, []);
+  const updateActiveSnapMarkers = useCallback((next: SnapMarker[]) => {
+    const normalized = next.length === 0 ? EMPTY_SNAP_MARKERS : next;
+    setActiveSnapMarkers((prev) => (areSnapMarkersEqual(prev, normalized) ? prev : normalized));
+  }, []);
+  const updateSelectionTrackingVector = useCallback(
+    (next: { origin: { x: number; y: number }; target: { x: number; y: number }; hideAngle?: boolean } | null) => {
+      setSelectionTrackingVector((prev) => {
+        if (!next) return prev ? null : prev;
+        if (
+          prev &&
+          prev.origin.x === next.origin.x &&
+          prev.origin.y === next.origin.y &&
+          prev.target.x === next.target.x &&
+          prev.target.y === next.target.y &&
+          Boolean(prev.hideAngle) === Boolean(next.hideAngle)
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    },
+    []
+  );
+  const updateCadHud = useCallback(
+    (next: { x: number; y: number; text: string; swatches?: [string, string] } | null) => {
+      setCadHud((prev) => {
+        if (!next) return prev ? null : prev;
+        if (
+          prev &&
+          prev.x === next.x &&
+          prev.y === next.y &&
+          prev.text === next.text &&
+          prev.swatches?.[0] === next.swatches?.[0] &&
+          prev.swatches?.[1] === next.swatches?.[1]
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    },
+    []
+  );
   const [guideDragPreview, setGuideDragPreview] = useState<{
     orientation: 'horizontal' | 'vertical';
     sceneX: number;
@@ -1436,6 +1522,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   onNotifyToastRef.current = onNotifyToast;
   const onUpdatePropertiesRef = useRef(onUpdateProperties);
   onUpdatePropertiesRef.current = onUpdateProperties;
+  const onCursorMoveRef = useRef(onCursorMove);
+  onCursorMoveRef.current = onCursorMove;
   const currentFillRef = useRef<string>(currentFill);
   currentFillRef.current = currentFill;
   const currentStrokeRef = useRef<string>(currentStroke);
@@ -1451,11 +1539,12 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     getPageConfig: () => pageConfigRef.current,
     getZoomLevel: () => zoomLevelRef.current,
     getShiftKey: () => shiftKeyRef.current,
-    onEndpointDrag: ({ target, point, polarGuide, snapMarkers, snapLines, hudText }) => {
+    onEndpointDrag: ({ target, anchor, point, polarGuide, snapMarkers, snapLines, hudText }) => {
       setActivePolarGuide(polarGuide);
-      setActiveSnapMarkers(snapMarkers);
-      setActiveSnapLines(snapLines || []);
-      setCadHud({ x: point.x, y: point.y, text: hudText });
+      updateSelectionTrackingVector({ origin: anchor, target: point });
+      updateActiveSnapMarkers(snapMarkers);
+      updateActiveSnapLines(snapLines || EMPTY_SNAP_LINES);
+      updateCadHud({ x: point.x, y: point.y, text: hudText });
       const anchorPt = getObjectAnchorCoords(target, objectOriginRef.current);
       onUpdatePropertiesRef.current?.({
         x: anchorPt.x,
@@ -1466,10 +1555,11 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       });
     },
     onEndpointDragEnd: (target) => {
-      setActivePolarGuide(null);
-      setActiveSnapMarkers([]);
-      setActiveSnapLines([]);
-      setCadHud(null);
+      setActivePolarGuide((prev) => (prev ? null : prev));
+      updateSelectionTrackingVector(null);
+      updateActiveSnapMarkers(EMPTY_SNAP_MARKERS);
+      updateActiveSnapLines(EMPTY_SNAP_LINES);
+      updateCadHud(null);
       syncObjectEndpointControls(target, endpointCallbacksRef.current);
     },
   });
@@ -2345,9 +2435,10 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       line2pStartRef.current = null;
       setLine2pPreview(null);
       setActivePolarGuide(null);
-      setActiveSnapMarkers([]);
+      updateActiveSnapLines(EMPTY_SNAP_LINES);
+      updateActiveSnapMarkers(EMPTY_SNAP_MARKERS);
       setHoverSnapMarker(null);
-      setCadHud(null);
+      updateCadHud(null);
 
       if (!canvas || !chain) return null;
 
@@ -2464,8 +2555,10 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     setBezierPenPreview(null);
     setBezierRubberBand(null);
     setActivePolarGuide(null);
+    updateActiveSnapLines(EMPTY_SNAP_LINES);
+    updateActiveSnapMarkers(EMPTY_SNAP_MARKERS);
     setHoverSnapMarker(null);
-    setCadHud(null);
+    updateCadHud(null);
 
     if (!canvas) return null;
 
@@ -2663,6 +2756,14 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
 
     installHairlineRenderPatch();
 
+    // Tune Fabric.js engine for heavy documents & razor-sharp high-DPI rendering
+    fabric.config.configure({
+      devicePixelRatio: Math.min(window.devicePixelRatio || 1, 3),
+      perfLimitSizeTotal: 256 * 1024 * 1024,
+      maxCacheSideLimit: 8192,
+      textureSize: 4096,
+    });
+
     const initialWidth = deskRef.current?.clientWidth || Math.max(pageConfig.width + 400, 1600);
     const initialHeight = deskRef.current?.clientHeight || Math.max(pageConfig.height + 400, 1200);
 
@@ -2671,6 +2772,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       height: initialHeight,
       backgroundColor: 'transparent',
       enableRetinaScaling: true,
+      skipOffscreen: true,
       selection: true,
       uniformScaling: false,
       selectionColor: 'rgba(0, 120, 215, 0.14)',
@@ -2920,6 +3022,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       canvas.forEachObject((obj) => clearObjectRotationMode(obj, endpointCallbacksRef.current));
       setActiveSnapLines([]);
       setActiveSnapMarkers([]);
+      setSelectionTrackingVector(null);
       if (activeToolRef.current !== 'shape') {
         syncCurveOverlay(null);
       }
@@ -2934,6 +3037,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     const handleModified = (e: any) => {
       setActiveSnapLines([]);
       setActiveSnapMarkers([]);
+      setSelectionTrackingVector(null);
       setCadHud(null);
       if (isRemoteUpdateRef.current) return;
       const target = e.target;
@@ -4720,22 +4824,25 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           return;
         }
         if (st.phase === 'chord') {
-          const osnap = currentSnap?.enabled
-            ? findNearestOsnapPoint(pointer.x, pointer.y, canvas.getObjects(), activeTempShapeRef.current, pageConfigRef.current, currentSnap, curZoom, st.p1)
-            : null;
           const orthoActive = isOrthoActive(currentSnap, evt.shiftKey);
-          const polar = projectPointWithOrthoAndOsnap(
+          const otrack = resolveDrawingPointWithOtrack(
             st.p1,
             pointer,
-            osnap ? { x: osnap.x, y: osnap.y } : null,
+            canvas.getObjects(),
+            activeTempShapeRef.current,
+            pageConfigRef.current,
+            currentSnap,
+            curZoom,
             orthoActive,
-            !!currentSnap?.enabled,
-            curZoom
+            undefined,
+            'c3p'
           );
-          const p2 = polar.point;
+          const p2 = otrack.point;
           curve3pStepRef.current = { p1: st.p1, p2, phase: 'apex' };
           setCurve3pOverlay({ p1: st.p1, p2, apex: p2 });
           setActivePolarGuide(null);
+          setActiveSnapLines([]);
+          setActiveSnapMarkers([]);
           setCadHud({ x: p2.x, y: p2.y, text: 'Move to bow arc & click P3' });
           return;
         }
@@ -4906,31 +5013,41 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         }
         bezierLastClickSameSpotRef.current = false;
 
-        const osnap = currentSnap?.enabled
-          ? findNearestOsnapPoint(
-              pointer.x,
-              pointer.y,
-              canvas.getObjects(),
-              bezierPreviewRef.current,
-              pageConfigRef.current,
-              currentSnap,
-              curZoom,
-              prevNode
-            )
-          : null;
         const orthoActive = isOrthoActive(currentSnap, evt.shiftKey);
-        let nextPt = osnap ? { x: osnap.x, y: osnap.y } : { x: pointer.x, y: pointer.y };
+        let nextPt = { x: pointer.x, y: pointer.y };
         if (prevNode) {
-          const polar = projectPointWithOrthoAndOsnap(
+          const otrack = resolveDrawingPointWithOtrack(
             prevNode,
             pointer,
-            osnap ? { x: osnap.x, y: osnap.y } : null,
+            canvas.getObjects(),
+            bezierPreviewRef.current,
+            pageConfigRef.current,
+            currentSnap,
+            curZoom,
             orthoActive,
-            !!currentSnap?.enabled,
+            prevNodes.map((n, idx) => ({
+              x: n.x,
+              y: n.y,
+              label: idx === 0 ? 'Start Point' : 'Node',
+              type: 'node',
+            })),
+            'bezier'
+          );
+          nextPt = otrack.point;
+        } else if (currentSnap?.enabled) {
+          const osnap = findNearestOsnapPoint(
+            pointer.x,
+            pointer.y,
+            canvas.getObjects(),
+            bezierPreviewRef.current,
+            pageConfigRef.current,
+            currentSnap,
             curZoom
           );
-          nextPt = polar.point;
+          if (osnap) nextPt = { x: osnap.x, y: osnap.y };
         }
+        setActiveSnapLines([]);
+        setActiveSnapMarkers([]);
 
         if (prevNode && Math.hypot(nextPt.x - prevNode.x, nextPt.y - prevNode.y) < 1 / curZoom) {
           bezierLastClickSameSpotRef.current = true;
@@ -5292,28 +5409,25 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         }
         chain.lastClickSameSpot = false;
 
-        const osnap = currentSnap?.enabled
-          ? findNearestOsnapPoint(
-              pointer.x,
-              pointer.y,
-              canvas.getObjects(),
-              chain.previewObj,
-              pageConfigRef.current,
-              currentSnap,
-              curZoom,
-              startPt
-            )
-          : null;
         const orthoActive = isOrthoActive(currentSnap, evt.shiftKey);
-        const polar = projectPointWithOrthoAndOsnap(
+        const otrack = resolveDrawingPointWithOtrack(
           startPt,
           pointer,
-          osnap ? { x: osnap.x, y: osnap.y } : null,
+          canvas.getObjects(),
+          chain.previewObj,
+          pageConfigRef.current,
+          currentSnap,
+          curZoom,
           orthoActive,
-          !!currentSnap?.enabled,
-          curZoom
+          chain.points.map((p, idx) => ({
+            x: p.x,
+            y: p.y,
+            label: idx === 0 ? 'Start Point' : 'Endpoint',
+            type: 'node',
+          })),
+          'line2p'
         );
-        const endPt = polar.point;
+        const endPt = otrack.point;
 
         if (Math.hypot(endPt.x - startPt.x, endPt.y - startPt.y) < 1 / curZoom) {
           chain.lastClickSameSpot = true;
@@ -5368,6 +5482,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         line2pStartRef.current = endPt;
         setLine2pPreview({ x1: endPt.x, y1: endPt.y, x2: endPt.x, y2: endPt.y });
         setActivePolarGuide(null);
+        setActiveSnapLines([]);
         setActiveSnapMarkers([]);
         setHoverSnapMarker(null);
         setCadHud({
@@ -6687,8 +6802,10 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       const pointer = canvas.getScenePoint(evt);
 
       // Track cursor position for rulers and status bar
-      setCursorPos({ x: pointer.x, y: pointer.y });
-      onCursorMove({ x: pointer.x, y: pointer.y });
+      setCursorPos((prev) =>
+        prev.x === pointer.x && prev.y === pointer.y ? prev : { x: pointer.x, y: pointer.y }
+      );
+      onCursorMoveRef.current({ x: pointer.x, y: pointer.y });
 
       // Panning is handled globally via window mousemove so panning stays smooth outside canvas bounds
       if (isPanningRef.current) {
@@ -6793,6 +6910,33 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           }
         }
         return;
+      }
+
+      // Pick tool marquee selection: live temporary dashed blue tracking line (distance only, no angle)
+      if (
+        activeTool === 'pick' &&
+        (evt.buttons & 1) === 1 &&
+        pickDownMetaRef.current &&
+        !pickDownMetaRef.current.hadTarget &&
+        !pickDownMetaRef.current.hadTransformCorner &&
+        !(canvas as any)._currentTransform
+      ) {
+        const downScene = pickDownMetaRef.current.downScene;
+        const dx = pointer.x - downScene.x;
+        const dy = pointer.y - downScene.y;
+        const screenDist = Math.hypot(
+          evt.clientX - pickDownMetaRef.current.downScreen.x,
+          evt.clientY - pickDownMetaRef.current.downScreen.y
+        );
+        if (screenDist >= 4) {
+          const dist = Math.round(Math.hypot(dx, dy) * 10) / 10;
+          updateSelectionTrackingVector(null);
+          updateCadHud({
+            x: pointer.x,
+            y: pointer.y,
+            text: `${Math.round(Math.abs(dx))} × ${Math.round(Math.abs(dy))} px  ·  ${dist} px`,
+          });
+        }
       }
 
       // Shape Tool (F10): Node / Handle / Direct Segment Dragging + Marquee + Hover Detection
@@ -6925,8 +7069,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
               dx = resolvedPt.x - pNode.x;
               dy = resolvedPt.y - pNode.y;
             }
-            setActiveSnapMarkers(nodeMarkers);
-            setActiveSnapLines(nodeSnapLines);
+            updateActiveSnapMarkers(nodeMarkers);
+            updateActiveSnapLines(nodeSnapLines);
             setActivePolarGuide(activeGuide);
 
             if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
@@ -6935,10 +7079,21 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
               drag.lastY += dy;
               drag.didMutate = true;
               if (pNode) {
-                setCadHud({
-                  x: pNode.x + dx,
-                  y: pNode.y + dy,
-                  text: `Node (${Math.round(pNode.x + dx)}, ${Math.round(pNode.y + dy)})${activeGuide?.isOrtho ? ' · ORTHO' : ''}`,
+                const nextX = pNode.x + dx;
+                const nextY = pNode.y + dy;
+                const ndx = nextX - drag.origNodeX;
+                const ndy = nextY - drag.origNodeY;
+                const nDist = Math.round(Math.hypot(ndx, ndy) * 10) / 10;
+                let nDeg = Math.round(((Math.atan2(ndy, ndx) * 180) / Math.PI) * 10) / 10;
+                if (nDeg < 0) nDeg += 360;
+                updateSelectionTrackingVector({
+                  origin: { x: drag.origNodeX, y: drag.origNodeY },
+                  target: { x: nextX, y: nextY },
+                });
+                updateCadHud({
+                  x: nextX,
+                  y: nextY,
+                  text: `Δ ${nDist} px  ∠ ${nDeg}°${activeGuide?.isOrtho ? ' · ORTHO' : ''}`,
                 });
               }
               syncCurveOverlay(curPath);
@@ -6996,6 +7151,22 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             }
             moveCurveHandle(curPath, drag.nodeCmdIndex, drag.which, hx, hy);
             drag.didMutate = true;
+            if (pNode) {
+              const hdx = hx - pNode.x;
+              const hdy = hy - pNode.y;
+              const hDist = Math.round(Math.hypot(hdx, hdy) * 10) / 10;
+              let hDeg = Math.round(((Math.atan2(hdy, hdx) * 180) / Math.PI) * 10) / 10;
+              if (hDeg < 0) hDeg += 360;
+              updateSelectionTrackingVector({
+                origin: { x: pNode.x, y: pNode.y },
+                target: { x: hx, y: hy },
+              });
+              updateCadHud({
+                x: hx,
+                y: hy,
+                text: `H: ${hDist} px  ∠ ${hDeg}°${orthoActive ? ' · ORTHO' : ''}`,
+              });
+            }
             syncCurveOverlay(curPath);
             canvas.requestRenderAll();
             return;
@@ -7246,28 +7417,25 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           }
         }
 
-        const osnap = currentSnap?.enabled
-          ? findNearestOsnapPoint(
-              pointer.x,
-              pointer.y,
-              canvas.getObjects(),
-              chain?.previewObj || null,
-              pageConfigRef.current,
-              currentSnap,
-              curZoom,
-              start
-            )
-          : null;
         const orthoActive = isOrthoActive(currentSnap, evt.shiftKey);
-        const polar = projectPointWithOrthoAndOsnap(
+        const otrack = resolveDrawingPointWithOtrack(
           start,
           pointer,
-          osnap ? { x: osnap.x, y: osnap.y } : null,
+          canvas.getObjects(),
+          chain?.previewObj || null,
+          pageConfigRef.current,
+          currentSnap,
+          curZoom,
           orthoActive,
-          !!currentSnap?.enabled,
-          curZoom
+          (chain?.points || []).map((p, idx) => ({
+            x: p.x,
+            y: p.y,
+            label: idx === 0 ? 'Start Point' : 'Endpoint',
+            type: 'node',
+          })),
+          'line2p'
         );
-        let endPt = polar.point;
+        let endPt = otrack.point;
 
         const firstPt = chain && chain.points.length >= 3 ? chain.points[0] : null;
         const closeToStart =
@@ -7278,6 +7446,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
 
         setHoverSnapMarker(null);
         if (closeToStart && firstPt) {
+          setActiveSnapLines([]);
           setActiveSnapMarkers([
             {
               id: `line2p-close-${Math.round(firstPt.x)}-${Math.round(firstPt.y)}`,
@@ -7287,20 +7456,11 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
               label: 'Close Path',
             },
           ]);
-        } else if (osnap) {
-          setActiveSnapMarkers([
-            {
-              id: `line2p-osnap-${osnap.type}-${Math.round(osnap.x)}-${Math.round(osnap.y)}`,
-              x: osnap.x,
-              y: osnap.y,
-              type: osnap.type,
-              label: osnap.label,
-            },
-          ]);
         } else {
-          setActiveSnapMarkers([]);
+          setActiveSnapLines(otrack.snapLines);
+          setActiveSnapMarkers(otrack.snapMarkers);
         }
-        setActivePolarGuide(polar.polarGuide);
+        setActivePolarGuide(otrack.polarGuide);
         setLine2pPreview({ x1: start.x, y1: start.y, x2: endPt.x, y2: endPt.y });
 
         const len = Math.round(Math.hypot(endPt.x - start.x, endPt.y - start.y));
@@ -7311,7 +7471,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           y: endPt.y,
           text: closeToStart
             ? `Close Path (${len} px)`
-            : `${len} px  ∠ ${deg}°${polar.polarGuide?.isOrtho ? '  ORTHO' : ''}`,
+            : `${len} px  ∠ ${deg}°${otrack.polarGuide?.isOrtho ? '  ORTHO' : ''}`,
         });
         return;
       }
@@ -7955,52 +8115,57 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         const shape = activeTempShapeRef.current;
         const isLinearTool = activeTool === 'connector';
 
-        const osnap = currentSnap?.enabled
-          ? findNearestOsnapPoint(
-              pointer.x,
-              pointer.y,
-              canvas.getObjects(),
-              shape,
-              pageConfigRef.current,
-              currentSnap,
-              curZoom,
-              isLinearTool ? start : null
-            )
-          : null;
-
         let endPt = { x: pointer.x, y: pointer.y };
         let currentGuide: PolarGuide | null = null;
+        let osnap: CalculatedSnapPoint | null = null;
         const orthoActive = isOrthoActive(currentSnap, evt.shiftKey);
 
-        if (osnap) {
-          setActiveSnapMarkers([
-            {
-              id: `draw-osnap-${osnap.type}-${Math.round(osnap.x)}-${Math.round(osnap.y)}`,
-              x: osnap.x,
-              y: osnap.y,
-              type: osnap.type,
-              label: osnap.label,
-            },
-          ]);
-        } else {
-          setActiveSnapMarkers([]);
-        }
-
         if (isLinearTool) {
-          const polar = projectPointWithOrthoAndOsnap(
+          const otrack = resolveDrawingPointWithOtrack(
             start,
             pointer,
-            osnap ? { x: osnap.x, y: osnap.y } : null,
+            canvas.getObjects(),
+            shape,
+            pageConfigRef.current,
+            currentSnap,
+            curZoom,
             orthoActive,
-            !!currentSnap?.enabled,
-            curZoom
+            undefined,
+            'conn'
           );
-          endPt = polar.point;
-          currentGuide = polar.polarGuide;
-          setActivePolarGuide(polar.polarGuide);
+          endPt = otrack.point;
+          currentGuide = otrack.polarGuide;
+          osnap = otrack.directOsnap;
+          setActivePolarGuide(otrack.polarGuide);
+          setActiveSnapLines(otrack.snapLines);
+          setActiveSnapMarkers(otrack.snapMarkers);
         } else {
+          osnap = currentSnap?.enabled
+            ? findNearestOsnapPoint(
+                pointer.x,
+                pointer.y,
+                canvas.getObjects(),
+                shape,
+                pageConfigRef.current,
+                currentSnap,
+                curZoom,
+                null
+              )
+            : null;
+          setActiveSnapLines([]);
           if (osnap) {
             endPt = { x: osnap.x, y: osnap.y };
+            setActiveSnapMarkers([
+              {
+                id: `draw-osnap-${osnap.type}-${Math.round(osnap.x)}-${Math.round(osnap.y)}`,
+                x: osnap.x,
+                y: osnap.y,
+                type: osnap.type,
+                label: osnap.label,
+              },
+            ]);
+          } else {
+            setActiveSnapMarkers([]);
           }
           setActivePolarGuide(null);
         }
@@ -8080,24 +8245,45 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       if (activeTool === 'curve_3p' && curve3pStepRef.current) {
         const st = curve3pStepRef.current;
         const orthoActive = isOrthoActive(currentSnap, evt.shiftKey);
-        const osnap = currentSnap?.enabled
-          ? findNearestOsnapPoint(pointer.x, pointer.y, canvas.getObjects(), null, pageConfigRef.current, currentSnap, curZoom, st.p1)
-          : null;
-        let curPt = osnap ? { x: osnap.x, y: osnap.y } : { x: pointer.x, y: pointer.y };
+        let curPt = { x: pointer.x, y: pointer.y };
         let currentGuide: PolarGuide | null = null;
         if (st.phase === 'chord') {
-          const polar = projectPointWithOrthoAndOsnap(
+          const otrack = resolveDrawingPointWithOtrack(
             st.p1,
             pointer,
-            osnap ? { x: osnap.x, y: osnap.y } : null,
+            canvas.getObjects(),
+            null,
+            pageConfigRef.current,
+            currentSnap,
+            curZoom,
             orthoActive,
-            !!currentSnap?.enabled,
-            curZoom
+            undefined,
+            'c3p'
           );
-          curPt = polar.point;
-          currentGuide = polar.polarGuide;
-          setActivePolarGuide(polar.polarGuide);
+          curPt = otrack.point;
+          currentGuide = otrack.polarGuide;
+          setActivePolarGuide(otrack.polarGuide);
+          setActiveSnapLines(otrack.snapLines);
+          setActiveSnapMarkers(otrack.snapMarkers);
         } else {
+          const osnap = currentSnap?.enabled
+            ? findNearestOsnapPoint(pointer.x, pointer.y, canvas.getObjects(), null, pageConfigRef.current, currentSnap, curZoom, st.p1)
+            : null;
+          if (osnap) {
+            curPt = { x: osnap.x, y: osnap.y };
+            setActiveSnapMarkers([
+              {
+                id: `c3p-apex-${osnap.type}-${Math.round(osnap.x)}-${Math.round(osnap.y)}`,
+                x: osnap.x,
+                y: osnap.y,
+                type: osnap.type,
+                label: osnap.label,
+              },
+            ]);
+          } else {
+            setActiveSnapMarkers([]);
+          }
+          setActiveSnapLines([]);
           setActivePolarGuide(null);
         }
 
@@ -8163,42 +8349,25 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         }
 
         if (evt.buttons === 0 || activeTool === 'b_spline' || activeTool === 'polyline') {
-          const osnap = currentSnap?.enabled
-            ? findNearestOsnapPoint(
-                pointer.x,
-                pointer.y,
-                canvas.getObjects(),
-                bezierPreviewRef.current,
-                pageConfigRef.current,
-                currentSnap,
-                curZoom,
-                lastNode
-              )
-            : null;
-
           const orthoActive = isOrthoActive(currentSnap, evt.shiftKey);
-          const polar = projectPointWithOrthoAndOsnap(
+          const otrack = resolveDrawingPointWithOtrack(
             lastNode,
             pointer,
-            osnap ? { x: osnap.x, y: osnap.y } : null,
+            canvas.getObjects(),
+            bezierPreviewRef.current,
+            pageConfigRef.current,
+            currentSnap,
+            curZoom,
             orthoActive,
-            !!currentSnap?.enabled,
-            curZoom
+            nodes.map((n, idx) => ({
+              x: n.x,
+              y: n.y,
+              label: idx === 0 ? 'Start Point' : 'Node',
+              type: 'node',
+            })),
+            'bezier'
           );
-          let endPt = polar.point;
-
-          if (osnap) {
-            setHoverSnapMarker({
-              id: `bezier-hover-${osnap.type}-${Math.round(osnap.x)}-${Math.round(osnap.y)}`,
-              x: osnap.x,
-              y: osnap.y,
-              type: osnap.type,
-              label: osnap.label,
-            });
-          } else {
-            setHoverSnapMarker(null);
-          }
-          setActivePolarGuide(polar.polarGuide);
+          let endPt = otrack.point;
 
           const firstNode = nodes[0];
           const minCloseCount = activeTool === 'b_spline' ? 3 : 2;
@@ -8207,6 +8376,24 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           if (closeHighlight) {
             endPt = { x: firstNode.x, y: firstNode.y };
           }
+
+          setHoverSnapMarker(null);
+          if (closeHighlight) {
+            setActiveSnapLines([]);
+            setActiveSnapMarkers([
+              {
+                id: `bezier-close-${Math.round(firstNode.x)}-${Math.round(firstNode.y)}`,
+                x: firstNode.x,
+                y: firstNode.y,
+                type: 'node',
+                label: 'Close Path',
+              },
+            ]);
+          } else {
+            setActiveSnapLines(otrack.snapLines);
+            setActiveSnapMarkers(otrack.snapMarkers);
+          }
+          setActivePolarGuide(otrack.polarGuide);
 
           setBezierPenPreview({
             nodes: nodes.map((n) => ({ ...n })),
@@ -8220,7 +8407,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           setCadHud({
             x: endPt.x,
             y: endPt.y,
-            text: `${len} px  ∠ ${deg}°${polar.polarGuide?.isOrtho ? '  ORTHO' : ''}`,
+            text: `${len} px  ∠ ${deg}°${otrack.polarGuide?.isOrtho ? '  ORTHO' : ''}`,
           });
           return;
         }
@@ -8657,13 +8844,12 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         (activeTool === 'curve_3p' && !!curve3pStepRef.current);
 
       if (evt.buttons === 0 && !isMidChainHover) {
-        setCadHud((prev) => (prev ? null : prev));
+        updateCadHud(null);
         setActivePolarGuide((prev) => (prev ? null : prev));
-      } else if (evt.buttons === 0 && !isMidChainHover) {
-        setActivePolarGuide((prev) => (prev ? null : prev));
+        updateSelectionTrackingVector(null);
       }
     },
-    [onCursorMove, activeTool, hitTestCurveTargets]
+    [activeTool, hitTestCurveTargets, updateActiveSnapLines, updateActiveSnapMarkers, updateSelectionTrackingVector, updateCadHud]
   );
 
   const handleMouseUp = useCallback(
@@ -8686,6 +8872,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
 
       setActiveSnapLines([]);
       setActiveSnapMarkers([]);
+      setSelectionTrackingVector(null);
       if (!isMidChainDrawing) {
         setActivePolarGuide(null);
         setCadHud(null);
@@ -8702,28 +8889,25 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           const startPt = chain.points[0];
           const curSnap = snapConfigRef.current;
           const curZoom = zoomLevelRef.current || 1;
-          const osnap = curSnap?.enabled
-            ? findNearestOsnapPoint(
-                pointer.x,
-                pointer.y,
-                canvas.getObjects(),
-                chain.previewObj,
-                pageConfigRef.current,
-                curSnap,
-                curZoom,
-                startPt
-              )
-            : null;
           const orthoActive = isOrthoActive(curSnap, evt.shiftKey);
-          const polar = projectPointWithOrthoAndOsnap(
+          const otrack = resolveDrawingPointWithOtrack(
             startPt,
             pointer,
-            osnap ? { x: osnap.x, y: osnap.y } : null,
+            canvas.getObjects(),
+            chain.previewObj,
+            pageConfigRef.current,
+            curSnap,
+            curZoom,
             orthoActive,
-            !!curSnap?.enabled,
-            curZoom
+            chain.points.map((p, idx) => ({
+              x: p.x,
+              y: p.y,
+              label: idx === 0 ? 'Start Point' : 'Endpoint',
+              type: 'node',
+            })),
+            'line2p'
           );
-          const endPt = polar.point;
+          const endPt = otrack.point;
           if (Math.hypot(endPt.x - startPt.x, endPt.y - startPt.y) >= 1) {
             chain.points.push(endPt);
             finalizeLine2pChain(false);
@@ -10159,6 +10343,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         } else if ((activeTool === 'pick' || activeTool === 'freehand_pick') && lassoSelectionRef.current) {
           cancelLassoSelection();
         }
+        setSelectionTrackingVector(null);
       } else if (e.key === 'Enter' && (activeTool === 'pick' || activeTool === 'freehand_pick') && lassoSelectionRef.current) {
         e.preventDefault();
         const lasso = lassoSelectionRef.current;
@@ -10279,7 +10464,33 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       setActiveSnapLines((prev) => (prev.length > 0 ? [] : prev));
       setActiveSnapMarkers((prev) => (prev.length > 0 ? [] : prev));
       setActivePolarGuide((prev) => (prev ? null : prev));
-      setCadHud((prev) => (prev ? null : prev));
+      if (dragOriginRef.current) {
+        const curLeft = target.left || 0;
+        const curTop = target.top || 0;
+        const refX = grabbedPointRef.current
+          ? curLeft + grabbedPointRef.current.offsetFromOrigin.dx
+          : (target.getCenterPoint?.().x ?? curLeft);
+        const refY = grabbedPointRef.current
+          ? curTop + grabbedPointRef.current.offsetFromOrigin.dy
+          : (target.getCenterPoint?.().y ?? curTop);
+        const dx = refX - dragOriginRef.current.baseX;
+        const dy = refY - dragOriginRef.current.baseY;
+        const dist = Math.round(Math.hypot(dx, dy) * 10) / 10;
+        let deg = Math.round(((Math.atan2(dy, dx) * 180) / Math.PI) * 10) / 10;
+        if (deg < 0) deg += 360;
+        updateSelectionTrackingVector({
+          origin: { x: dragOriginRef.current.baseX, y: dragOriginRef.current.baseY },
+          target: { x: refX, y: refY },
+        });
+        updateCadHud({
+          x: refX,
+          y: refY,
+          text: `Δ ${dist} px  ∠ ${deg}°`,
+        });
+      } else {
+        updateSelectionTrackingVector(null);
+        updateCadHud(null);
+      }
       return;
     }
 
@@ -10305,18 +10516,22 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     }
 
     if (dragOriginRef.current) {
-      const dx = snappedLeft - dragOriginRef.current.left;
-      const dy = snappedTop - dragOriginRef.current.top;
-      const dist = Math.round(Math.hypot(dx, dy));
-      let deg = Math.round(((Math.atan2(dy, dx) * 180) / Math.PI) * 10) / 10;
-      if (deg < 0) deg += 360;
       const refX = grabbedPointRef.current
         ? snappedLeft + grabbedPointRef.current.offsetFromOrigin.dx
         : (target.getCenterPoint?.().x ?? snappedLeft);
       const refY = grabbedPointRef.current
         ? snappedTop + grabbedPointRef.current.offsetFromOrigin.dy
         : (target.getCenterPoint?.().y ?? snappedTop);
-      setCadHud({
+      const dx = refX - dragOriginRef.current.baseX;
+      const dy = refY - dragOriginRef.current.baseY;
+      const dist = Math.round(Math.hypot(dx, dy) * 10) / 10;
+      let deg = Math.round(((Math.atan2(dy, dx) * 180) / Math.PI) * 10) / 10;
+      if (deg < 0) deg += 360;
+      updateSelectionTrackingVector({
+        origin: { x: dragOriginRef.current.baseX, y: dragOriginRef.current.baseY },
+        target: { x: refX, y: refY },
+      });
+      updateCadHud({
         x: refX,
         y: refY,
         text: `Δ ${dist} px  ∠ ${deg}°${polarGuide?.isOrtho ? '  ORTHO' : ''}`,
@@ -10324,10 +10539,10 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     }
 
     setHoverSnapMarker(null);
-    setActiveSnapLines(snapLines);
-    setActiveSnapMarkers(activeMarkers);
+    updateActiveSnapLines(snapLines);
+    updateActiveSnapMarkers(activeMarkers);
     setActivePolarGuide(polarGuide);
-  }, []);
+  }, [updateActiveSnapLines, updateActiveSnapMarkers, updateSelectionTrackingVector, updateCadHud]);
 
   // AutoCAD OSNAP when stretching / resizing handles (object:scaling) using exact vector centerline
   const handleObjectScaling = useCallback((e: any) => {
@@ -10340,12 +10555,6 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       setParamOverlayTick((t) => (t + 1) % 10000);
     }
     const currentSnap = snapConfigRef.current;
-    if (!currentSnap?.enabled) {
-      setActiveSnapMarkers([]);
-      setActiveSnapLines([]);
-      return;
-    }
-
     const target = e.target as fabric.FabricObject;
     const corner = e.transform?.corner as string | undefined;
     const canvas = fabricRef.current;
@@ -10394,6 +10603,27 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
 
     const anchorKey: keyof typeof cornersMap = isCentered ? 'center' : spec.defaultAnchorKey;
     const anchor = cornersMap[anchorKey];
+
+    const emitScaleTracking = (endPt: { x: number; y: number }) => {
+      const sdx = endPt.x - anchor.x;
+      const sdy = endPt.y - anchor.y;
+      const sDist = Math.round(Math.hypot(sdx, sdy) * 10) / 10;
+      let sDeg = Math.round(((Math.atan2(sdy, sdx) * 180) / Math.PI) * 10) / 10;
+      if (sDeg < 0) sDeg += 360;
+      updateSelectionTrackingVector({ origin: anchor, target: endPt });
+      updateCadHud({
+        x: endPt.x,
+        y: endPt.y,
+        text: `L: ${sDist} px  ∠ ${sDeg}°`,
+      });
+    };
+
+    if (!currentSnap?.enabled) {
+      updateActiveSnapMarkers(EMPTY_SNAP_MARKERS);
+      updateActiveSnapLines(EMPTY_SNAP_LINES);
+      emitScaleTracking(spec.pt);
+      return;
+    }
 
     // Local orthonormal axes of the object (supports both 0° and any rotated angle)
     const angleRad = ((target.angle || 0) * Math.PI) / 180;
@@ -10486,6 +10716,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     if (!snapTargetX && !snapTargetY) {
       setActiveSnapMarkers([]);
       setActiveSnapLines([]);
+      emitScaleTracking(spec.pt);
       return;
     }
 
@@ -10552,6 +10783,9 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       target.setCoords();
       canvas.requestRenderAll();
 
+      const finalCorners = getCornersAnchor(getObjectCenterlineCorners(target));
+      emitScaleTracking(finalCorners[corner as keyof typeof finalCorners] || spec.pt);
+
       const markers: SnapMarker[] = [];
       const lines: SnapGuideline[] = [];
       const seenPts = new Set<string>();
@@ -10594,10 +10828,12 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         }
       }
 
-      setActiveSnapMarkers(markers);
-      setActiveSnapLines(lines);
+      updateActiveSnapMarkers(markers);
+      updateActiveSnapLines(lines);
+    } else {
+      emitScaleTracking(spec.pt);
     }
-  }, []);
+  }, [updateActiveSnapLines, updateActiveSnapMarkers, updateSelectionTrackingVector, updateCadHud]);
 
   // Attach fabric and DOM event listeners + Middle-Mouse Pan Capture & Window Dragging
   useEffect(() => {
@@ -10634,19 +10870,31 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       if (target) {
         let deg = Math.round(((target.angle || 0) % 360) * 10) / 10;
         if (deg < 0) deg += 360;
+        const pointer = e?.e ? canvas.getScenePoint(e.e) : null;
         if ((target as any).isGuideline) {
-          setCadHud({
+          updateCadHud({
             x: target.left || 0,
             y: target.top || 0,
             text: `Guide ∠ ${deg}°`,
           });
         } else {
+          const pivot = target.getCenterPoint?.() ?? { x: target.left || 0, y: target.top || 0 };
           const anchorPt = getObjectAnchorCoords(target, objectOriginRef.current);
-          setCadHud({
-            x: anchorPt.x,
-            y: anchorPt.y,
-            text: `∠ ${deg}°`,
-          });
+          if (pointer) {
+            const rDist = Math.round(Math.hypot(pointer.x - pivot.x, pointer.y - pivot.y) * 10) / 10;
+            updateSelectionTrackingVector({ origin: pivot, target: { x: pointer.x, y: pointer.y } });
+            updateCadHud({
+              x: pointer.x,
+              y: pointer.y,
+              text: `R: ${rDist} px  ∠ ${deg}°`,
+            });
+          } else {
+            updateCadHud({
+              x: anchorPt.x,
+              y: anchorPt.y,
+              text: `∠ ${deg}°`,
+            });
+          }
         }
       }
       if (
@@ -11187,8 +11435,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           <div
             className={`w-5 h-5 flex-shrink-0 flex items-center justify-center border-r border-b font-mono font-bold text-[8.5px] uppercase cursor-pointer select-none transition-colors ${
               theme === 'dark'
-                ? 'bg-[#474a50] border-[#6c717a] text-sky-300 hover:bg-[#575b63]'
-                : 'bg-[#e4e5e8] border-[#c5c8cf] text-blue-600 hover:bg-[#d4d6dc]'
+                ? 'bg-[#111A2E] border-[#2B3B59] text-[#14B8A6] hover:bg-[#1A2742]'
+                : 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0D9488] hover:bg-[#E2E8F0]'
             }`}
             title={`Current Unit: ${pageConfig.units.toUpperCase()}. Click to open Page Setup.`}
             onClick={onOpenPageSetup}
@@ -11642,6 +11890,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             (activeTool === 'envelope' && envelopeOverlay) ||
             (activeTool === 'block_shadow' && blockShadowOverlay) ||
             activePolarGuide ||
+            selectionTrackingVector ||
             bezierRubberBand ||
             line2pPreview ||
             bezierPenPreview ||
@@ -12191,19 +12440,170 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                 />
               )}
 
-              {/* Object Move Displacement Vector */}
-              {dragOriginRef.current && cadHud && !isDrawingShapeRef.current && (
-                <line
-                  x1={pan.x + dragOriginRef.current.baseX * zoomLevel}
-                  y1={pan.y + dragOriginRef.current.baseY * zoomLevel}
-                  x2={pan.x + cadHud.x * zoomLevel}
-                  y2={pan.y + cadHud.y * zoomLevel}
-                  stroke="#22c55e"
-                  strokeWidth="1.2"
-                  strokeDasharray="3 3"
-                  opacity="0.75"
-                />
-              )}
+              {/* AutoCAD-Style Temporary Dashed Blue Transparent Tracking Line (Angle + Distance) */}
+              {selectionTrackingVector && !isDrawingShapeRef.current && (() => {
+                const { origin, target, hideAngle } = selectionTrackingVector;
+                const ox = pan.x + origin.x * zoomLevel;
+                const oy = pan.y + origin.y * zoomLevel;
+                const tx = pan.x + target.x * zoomLevel;
+                const ty = pan.y + target.y * zoomLevel;
+                const screenDx = tx - ox;
+                const screenDy = ty - oy;
+                const screenDist = Math.hypot(screenDx, screenDy);
+                if (screenDist < 1.5) return null;
+
+                const worldDx = target.x - origin.x;
+                const worldDy = target.y - origin.y;
+                const worldDist = Math.round(Math.hypot(worldDx, worldDy) * 10) / 10;
+                const angleRad = Math.atan2(worldDy, worldDx);
+                const rawDeg = (angleRad * 180) / Math.PI;
+                const displayDeg = Math.round((rawDeg < 0 ? rawDeg + 360 : rawDeg) * 10) / 10;
+
+                const lineColor = theme === 'dark' ? '#60a5fa' : '#2563eb';
+                const arcFill = theme === 'dark' ? 'rgba(96, 165, 250, 0.14)' : 'rgba(37, 99, 235, 0.08)';
+                const pillBg = theme === 'dark' ? 'rgba(15, 23, 42, 0.88)' : 'rgba(255, 255, 255, 0.92)';
+                const pillText = theme === 'dark' ? '#93c5fd' : '#1d4ed8';
+
+                const showArc = !hideAngle && screenDist >= 22 && Math.abs(rawDeg) > 0.5;
+                const arcR = Math.min(Math.max(20, screenDist * 0.34), 46);
+                const refLen = Math.min(Math.max(arcR + 12, screenDist * 0.52), 72);
+                const arcEndX = ox + Math.cos(angleRad) * arcR;
+                const arcEndY = oy + Math.sin(angleRad) * arcR;
+                const sweepFlag = rawDeg >= 0 ? 1 : 0;
+                const midAngleRad = angleRad / 2;
+                const angleLabelX = ox + Math.cos(midAngleRad) * (arcR + 18);
+                const angleLabelY = oy + Math.sin(midAngleRad) * (arcR + 18);
+                const angleText = `${displayDeg}°`;
+
+                const showDistTag = screenDist >= 64;
+                const distText = `${worldDist} px`;
+                const midX = (ox + tx) / 2;
+                const midY = (oy + ty) / 2;
+                const nx = -screenDy / screenDist;
+                const ny = screenDx / screenDist;
+                const distLabelX = midX + nx * (ny < 0 ? 16 : -16);
+                const distLabelY = midY + ny * (ny < 0 ? 16 : -16);
+
+                return (
+                  <g className="pointer-events-none">
+                    {/* Subtle horizontal 0° reference line */}
+                    {showArc && (
+                      <>
+                        <line
+                          x1={ox}
+                          y1={oy}
+                          x2={ox + refLen}
+                          y2={oy}
+                          stroke={lineColor}
+                          strokeWidth="1"
+                          strokeDasharray="3 3"
+                          strokeOpacity="0.42"
+                        />
+                        <path
+                          d={`M ${ox} ${oy} L ${ox + arcR} ${oy} A ${arcR} ${arcR} 0 0 ${sweepFlag} ${arcEndX} ${arcEndY} Z`}
+                          fill={arcFill}
+                          stroke="none"
+                        />
+                        <path
+                          d={`M ${ox + arcR} ${oy} A ${arcR} ${arcR} 0 0 ${sweepFlag} ${arcEndX} ${arcEndY}`}
+                          fill="none"
+                          stroke={lineColor}
+                          strokeWidth="1.2"
+                          strokeDasharray="3 2"
+                          strokeOpacity="0.65"
+                        />
+                      </>
+                    )}
+
+                    {/* Primary temporary dashed blue transparent tracking line */}
+                    <line
+                      x1={ox}
+                      y1={oy}
+                      x2={tx}
+                      y2={ty}
+                      stroke={lineColor}
+                      strokeWidth="1.6"
+                      strokeDasharray="6 4"
+                      strokeOpacity="0.68"
+                      strokeLinecap="round"
+                    />
+
+                    {/* Base anchor ring & target tracking dot */}
+                    <circle
+                      cx={ox}
+                      cy={oy}
+                      r={3.5}
+                      fill={arcFill}
+                      stroke={lineColor}
+                      strokeWidth="1.35"
+                      strokeOpacity="0.8"
+                    />
+                    <circle
+                      cx={tx}
+                      cy={ty}
+                      r={2.5}
+                      fill={lineColor}
+                      fillOpacity="0.72"
+                    />
+
+                    {/* Inline angle readout beside arc */}
+                    {showArc && (
+                      <g transform={`translate(${angleLabelX}, ${angleLabelY})`}>
+                        <rect
+                          x={-(angleText.length * 3.1 + 6)}
+                          y={-8}
+                          width={angleText.length * 6.2 + 12}
+                          height={15}
+                          rx={3}
+                          fill={pillBg}
+                          stroke={lineColor}
+                          strokeOpacity="0.45"
+                          strokeWidth="0.9"
+                        />
+                        <text
+                          x={0}
+                          y={3}
+                          textAnchor="middle"
+                          fill={pillText}
+                          fontSize="9.5"
+                          fontFamily="Consolas, Monaco, monospace"
+                          fontWeight="600"
+                        >
+                          {angleText}
+                        </text>
+                      </g>
+                    )}
+
+                    {/* Inline distance readout along line midpoint */}
+                    {showDistTag && (
+                      <g transform={`translate(${distLabelX}, ${distLabelY})`}>
+                        <rect
+                          x={-(distText.length * 3.1 + 6)}
+                          y={-8}
+                          width={distText.length * 6.2 + 12}
+                          height={15}
+                          rx={3}
+                          fill={pillBg}
+                          stroke={lineColor}
+                          strokeOpacity="0.45"
+                          strokeWidth="0.9"
+                        />
+                        <text
+                          x={0}
+                          y={3}
+                          textAnchor="middle"
+                          fill={pillText}
+                          fontSize="9.5"
+                          fontFamily="Consolas, Monaco, monospace"
+                          fontWeight="600"
+                        >
+                          {distText}
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                );
+              })()}
 
               {/* Live Ruler-to-Canvas Guideline Drag Preview */}
               {guideDragPreview && guideDragPreview.isInsideDesk && (
@@ -13159,7 +13559,15 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                     rx={3}
                     fill="#0f172a"
                     fillOpacity="0.92"
-                    stroke={activePolarGuide?.isOrtho ? '#06b6d4' : activePolarGuide ? '#22c55e' : '#64748b'}
+                    stroke={
+                      activePolarGuide?.isOrtho
+                        ? '#06b6d4'
+                        : activePolarGuide
+                        ? '#22c55e'
+                        : selectionTrackingVector
+                        ? '#3b82f6'
+                        : '#64748b'
+                    }
                     strokeWidth="1"
                   />
                   {cadHud.swatches && (
@@ -13189,7 +13597,15 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                   <text
                     x={cadHud.swatches ? 37 : 7}
                     y={13.5}
-                    fill={activePolarGuide?.isOrtho ? '#67e8f9' : activePolarGuide ? '#86efac' : '#e2e8f0'}
+                    fill={
+                      activePolarGuide?.isOrtho
+                        ? '#67e8f9'
+                        : activePolarGuide
+                        ? '#86efac'
+                        : selectionTrackingVector
+                        ? '#93c5fd'
+                        : '#e2e8f0'
+                    }
                     fontSize="10"
                     fontFamily="Consolas, Monaco, monospace"
                     fontWeight="600"

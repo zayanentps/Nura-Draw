@@ -16,6 +16,12 @@ import {
   IconShapeBoundary,
 } from '../NuraTopPanelIcons';
 import { LiveEmbossSection } from '../EmbossControlsPanel';
+import { LiveRotate3DSection } from '../Rotate3DControlsPanel';
+import { LiveCylinderSection } from '../CylinderControlsPanel';
+import { LivePageCurlSection } from '../PageCurlControlsPanel';
+import { LivePinchPunchSection } from '../PinchPunchControlsPanel';
+import { LiveSphereSection } from '../SphereControlsPanel';
+import { LiveZigZagSection } from '../ZigZagControlsPanel';
 import { Plus, Trash2, Check, ExternalLink, Sparkles, Copy } from 'lucide-react';
 
 export type ExtendedDockerId =
@@ -171,12 +177,14 @@ export const ExtendedWindowDockers: React.FC<ExtendedWindowDockersProps> = ({
         if (typeof o.stroke === 'string' && o.stroke !== 'transparent') found.add(o.stroke.toLowerCase());
       });
       const arr = Array.from(found);
-      setDocColors(arr);
-      if (arr.length > 0 && !replaceTargetColor) {
-        setReplaceTargetColor(arr[0]);
+      setDocColors((prev) =>
+        prev.length === arr.length && prev.every((c, i) => c === arr[i]) ? prev : arr
+      );
+      if (arr.length > 0) {
+        setReplaceTargetColor((prev) => prev || arr[0]);
       }
     }
-  }, [dockerId, canvas, selectedObject, replaceTargetColor]);
+  }, [dockerId, canvas, selectedObject]);
 
   // 1. Pages
   if (dockerId === 'pages') {
@@ -955,6 +963,28 @@ export const ExtendedWindowDockers: React.FC<ExtendedWindowDockersProps> = ({
           </button>
         </div>
 
+        {/* 3D Rotate Parameters */}
+        <div className={`pt-2.5 border-t ${isDark ? 'border-zinc-700' : 'border-zinc-300'}`}>
+          <LiveRotate3DSection
+            canvas={canvas}
+            selectedObject={selectedObject}
+            theme={theme}
+            defaultExpanded={true}
+            onRefresh={onRefresh}
+          />
+        </div>
+
+        {/* Cylinder Parameters */}
+        <div className={`pt-2.5 border-t ${isDark ? 'border-zinc-700' : 'border-zinc-300'}`}>
+          <LiveCylinderSection
+            canvas={canvas}
+            selectedObject={selectedObject}
+            theme={theme}
+            defaultExpanded={false}
+            onRefresh={onRefresh}
+          />
+        </div>
+
         {/* Emboss Parameters */}
         <div className={`pt-2.5 border-t ${isDark ? 'border-zinc-700' : 'border-zinc-300'}`}>
           <LiveEmbossSection
@@ -962,6 +992,50 @@ export const ExtendedWindowDockers: React.FC<ExtendedWindowDockersProps> = ({
             selectedObject={selectedObject}
             theme={theme}
             defaultExpanded={true}
+            onRefresh={onRefresh}
+          />
+        </div>
+
+        {/* Page Curl Parameters */}
+        <div className={`pt-2.5 border-t ${isDark ? 'border-zinc-700' : 'border-zinc-300'}`}>
+          <LivePageCurlSection
+            canvas={canvas}
+            selectedObject={selectedObject}
+            theme={theme}
+            defaultExpanded={false}
+            onRefresh={onRefresh}
+          />
+        </div>
+
+        {/* Pinch/Punch Parameters */}
+        <div className={`pt-2.5 border-t ${isDark ? 'border-zinc-700' : 'border-zinc-300'}`}>
+          <LivePinchPunchSection
+            canvas={canvas}
+            selectedObject={selectedObject}
+            theme={theme}
+            defaultExpanded={false}
+            onRefresh={onRefresh}
+          />
+        </div>
+
+        {/* Sphere Parameters */}
+        <div className={`pt-2.5 border-t ${isDark ? 'border-zinc-700' : 'border-zinc-300'}`}>
+          <LiveSphereSection
+            canvas={canvas}
+            selectedObject={selectedObject}
+            theme={theme}
+            defaultExpanded={false}
+            onRefresh={onRefresh}
+          />
+        </div>
+
+        {/* Zig Zag Parameters */}
+        <div className={`pt-2.5 border-t ${isDark ? 'border-zinc-700' : 'border-zinc-300'}`}>
+          <LiveZigZagSection
+            canvas={canvas}
+            selectedObject={selectedObject}
+            theme={theme}
+            defaultExpanded={false}
             onRefresh={onRefresh}
           />
         </div>

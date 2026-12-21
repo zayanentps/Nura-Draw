@@ -38,6 +38,9 @@ import { HintsDocker } from './HintsDocker';
 import { AiGenerateDocker } from './AiGenerateDocker';
 import { ExtendedWindowDockers, ExtendedDockerId } from './ExtendedWindowDockers';
 import type { ShapeOperation } from '../../utils/shapingEngine';
+import type { EffectDialogState } from '../EffectToolsModal';
+import type { AdjustEffectId } from '../../utils/adjustEngine';
+import type { UnitType } from '../../utils/units';
 
 export type DockerId =
   | 'properties'
@@ -177,6 +180,14 @@ interface DockersSidebarProps {
   onRefresh?: () => void;
   onOpenAiSettings?: () => void;
   activeTool?: any;
+  activeEffectDialog?: EffectDialogState;
+  onCloseEffectDialog?: () => void;
+  activeAdjustEffect?: AdjustEffectId | null;
+  onCloseAdjustEffect?: () => void;
+  documentUnit?: UnitType;
+  onFlattenToRaster?: () => void;
+  onEffectUpdated?: (label: string, replacement?: fabric.FabricObject) => void;
+  onToast?: (msg: string) => void;
 }
 
 function renderDockerIcon(id: DockerId): React.ReactNode {
@@ -302,6 +313,14 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
   onRefresh,
   onOpenAiSettings,
   activeTool = 'pick',
+  activeEffectDialog = null,
+  onCloseEffectDialog,
+  activeAdjustEffect = null,
+  onCloseAdjustEffect,
+  documentUnit = 'in',
+  onFlattenToRaster,
+  onEffectUpdated,
+  onToast,
 }) => {
   const isDark = theme === 'dark';
   const [showAddMenu, setShowAddMenu] = useState(false);
@@ -433,6 +452,14 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
                 onUpdateProperties={onUpdateProperties}
                 theme={theme}
                 onRefresh={onRefresh}
+                activeEffectDialog={activeEffectDialog}
+                onCloseEffectDialog={onCloseEffectDialog}
+                activeAdjustEffect={activeAdjustEffect}
+                onCloseAdjustEffect={onCloseAdjustEffect}
+                documentUnit={documentUnit}
+                onFlattenToRaster={onFlattenToRaster}
+                onEffectUpdated={onEffectUpdated}
+                onToast={onToast}
               />
             )}
 

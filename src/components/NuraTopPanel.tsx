@@ -1123,18 +1123,18 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
       >
         <div className="flex items-center gap-2 min-w-0">
           <img
-            src="/assets/aistudio/favicon_39c2b125.png"
-            alt="Nuradraw"
+            src="/assets/aistudio/file_icon_4603f4b9.png"
+            alt="NuraDRAW"
             className="w-4 h-4 object-contain shrink-0"
             draggable={false}
           />
           <span
-            title={`Nuradraw - ${
+            title={`NuraDRAW - ${
               show3DModelingTab && !showWelcomeScreen ? '3D Modeling' : documentName || activeDocTab || 'Home'
             }${isDirty && !show3DModelingTab ? '*' : ''}`}
             className="text-[12px] font-normal tracking-normal truncate"
           >
-            Nuradraw -{' '}
+            NuraDRAW -{' '}
             {show3DModelingTab && !showWelcomeScreen ? '3D Modeling' : documentName || activeDocTab || 'Home'}
             {isDirty && !show3DModelingTab ? '*' : ''}
           </span>
@@ -1287,7 +1287,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   <span className="flex items-center gap-1.5 min-w-0">
                                     <span className="text-[10px] font-mono opacity-60 w-4 text-right shrink-0">{idx + 1}.</span>
                                     <img
-                                      src="/assets/aistudio/favicon_39c2b125.png"
+                                      src="/assets/aistudio/file_icon_4603f4b9.png"
                                       alt=""
                                       className="w-3.5 h-3.5 object-contain shrink-0"
                                       draggable={false}
@@ -1825,6 +1825,22 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       <IconDocProperties className="w-4 h-4 shrink-0" />
                       <span>Document <span className="underline">P</span>roperties...</span>
                     </span>
+                  </button>
+
+                  {/* 23b. Options & Settings... */}
+                  <button
+                    onMouseEnter={() => setActiveFileSubmenu(null)}
+                    onClick={() => {
+                      onOpenSettings?.();
+                      setActiveMenu(null);
+                    }}
+                    className="w-full text-left px-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center justify-between"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Settings className="w-4 h-4 shrink-0 text-emerald-500" />
+                      <span>Options &amp; Settings...</span>
+                    </span>
+                    <span className="text-zinc-500 dark:text-zinc-400 text-[11px]">Ctrl+J</span>
                   </button>
 
                   <div className={`h-px my-1 mx-2 ${isDark ? 'bg-zinc-700' : 'bg-zinc-300'}`} />
@@ -4526,16 +4542,6 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
 
               {/* Effects Dropdown Menu (Exact NuraDraw Effects Menu matching effect_tab_19a41bcd.jpg) */}
               {activeMenu === 'effects' && item.key === 'effects' && (() => {
-                const hasAnyEffect = Boolean(
-                  selectedObject &&
-                    (selectedObject.shadow ||
-                      (selectedObject.opacity ?? 1) < 0.99 ||
-                      (selectedObject as any).hasEffects ||
-                      (selectedObject as any).metallicEffectConfig ||
-                      typeof selectedObject.fill === 'object' ||
-                      selectedObject.type === 'group' ||
-                      selectedObject.type === 'activeselection')
-                );
                 const effectCategories: {
                   key: string;
                   labelNode: React.ReactNode;
@@ -4813,7 +4819,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
 
                       {/* 1. Flatten Effects (with fx icon in gutter) */}
                       <button
-                        disabled={!hasAnyEffect}
+                        disabled={!selectedObject}
                         onMouseEnter={() => setActiveEffectsSubmenu(null)}
                         onClick={() => {
                           onEffectAction?.('flatten_effects');
@@ -6895,14 +6901,6 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                     {showNotchTool && <Check className="w-3 h-3 stroke-[2.5]" />}
                   </button>
                   <div className={`h-px my-1 ${isDark ? 'bg-zinc-700' : 'bg-zinc-300'}`} />
-                  <button onClick={onOpenSettings} className="w-full text-left px-3 py-1.5 hover:bg-[#0078d7] hover:text-white flex justify-between items-center">
-                    <div className="flex items-center gap-2">
-                      <Settings className="w-3.5 h-3.5 text-emerald-500" />
-                      <span>Options &amp; Settings...</span>
-                    </div>
-                    <span className="font-mono text-[10px] opacity-70">Ctrl+J</span>
-                  </button>
-                  <div className={`h-px my-1 ${isDark ? 'bg-zinc-700' : 'bg-zinc-300'}`} />
                   <button onClick={onToggleTheme} className="w-full text-left px-3 py-1.5 hover:bg-[#0078d7] hover:text-white flex justify-between items-center">
                     <div className="flex items-center gap-2">
                       {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-indigo-600" />}
@@ -7877,19 +7875,6 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               {formatDurationHMS(projectTimerSeconds)}
             </span>
           </button>
-          <div className={`flex items-center space-x-1 px-2 py-0.5 rounded-xs border text-[11px] ${
-            isDark ? 'bg-[#53575f] border-[#6a6e77] text-zinc-100' : 'bg-[#e2e4e8] border-zinc-300 text-zinc-700'
-          }`}>
-            <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
-            <span className="font-mono text-[10px]">Room: {roomId}</span>
-          </div>
-          <button
-            onClick={() => setShowCollabModal(true)}
-            className="flex items-center space-x-1 px-2 py-0.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded-xs text-[11px] font-medium shadow-xs"
-          >
-            <Users className="w-3 h-3" />
-            <span>Collab ({collaborators.length})</span>
-          </button>
         </div>
       </div>
 
@@ -7943,7 +7928,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
         {/* Divider */}
         <div className="h-5 w-px bg-[#c2c5cb] mx-0.5" />
 
-        {/* Cut, Copy, Paste */}
+        {/* Cut, Copy, Paste, Delete */}
         <button
           onClick={onCut}
           disabled={!selectedObject}
@@ -7967,6 +7952,14 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
           className="p-1 hover:bg-[#dbe0e6] dark:hover:bg-zinc-700 rounded-xs border border-transparent hover:border-zinc-300 dark:hover:border-zinc-600 disabled:opacity-40 transition"
         >
           <IconPasteDoc className="w-4 h-4" />
+        </button>
+        <button
+          onClick={onDelete}
+          disabled={!selectedObject}
+          title="Delete (Delete)"
+          className="p-1 hover:bg-[#dbe0e6] dark:hover:bg-zinc-700 rounded-xs border border-transparent hover:border-zinc-300 dark:hover:border-zinc-600 disabled:opacity-40 transition"
+        >
+          <IconTrashDelete className="w-4 h-4" />
         </button>
 
         {/* Divider */}
@@ -12791,7 +12784,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               }`}
             >
               <img
-                src="/assets/aistudio/favicon_39c2b125.png"
+                src="/assets/aistudio/file_icon_4603f4b9.png"
                 alt=""
                 className="w-3.5 h-3.5 object-contain shrink-0"
                 draggable={false}

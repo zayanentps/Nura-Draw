@@ -68,7 +68,11 @@ import {
   removeBlockShadowFromTarget,
   resolveBlockShadowParent,
 } from '../../utils/blockShadowHelpers';
-import { LiveEmbossSection } from '../EmbossControlsPanel';
+import { BitmapEffectsSection } from '../BitmapEffectsSection';
+import { EffectToolsModal, EffectDialogState } from '../EffectToolsModal';
+import { AdjustEffectModal } from '../AdjustEffectModal';
+import type { AdjustEffectId } from '../../utils/adjustEngine';
+import type { UnitType } from '../../utils/units';
 
 interface PropertiesDockerProps {
   canvas: fabric.Canvas | null;
@@ -77,6 +81,14 @@ interface PropertiesDockerProps {
   onUpdateProperties: (props: Partial<PropertyState>) => void;
   theme?: ThemeMode;
   onRefresh?: () => void;
+  activeEffectDialog?: EffectDialogState;
+  onCloseEffectDialog?: () => void;
+  activeAdjustEffect?: AdjustEffectId | null;
+  onCloseAdjustEffect?: () => void;
+  documentUnit?: UnitType;
+  onFlattenToRaster?: () => void;
+  onEffectUpdated?: (label: string, replacement?: fabric.FabricObject) => void;
+  onToast?: (msg: string) => void;
 }
 
 export const PropertiesDocker: React.FC<PropertiesDockerProps> = ({
@@ -86,10 +98,59 @@ export const PropertiesDocker: React.FC<PropertiesDockerProps> = ({
   onUpdateProperties,
   theme = 'light',
   onRefresh,
+  activeEffectDialog = null,
+  onCloseEffectDialog,
+  activeAdjustEffect = null,
+  onCloseAdjustEffect,
+  documentUnit = 'in',
+  onFlattenToRaster,
+  onEffectUpdated,
+  onToast,
 }) => {
   const isDark = theme === 'dark';
 
+  const inlineEffectPanel = activeEffectDialog ? (
+    <EffectToolsModal
+      inline={true}
+      dialog={activeEffectDialog}
+      onClose={() => onCloseEffectDialog?.()}
+      canvas={canvas}
+      selectedObject={selectedObject}
+      theme={theme}
+      documentUnit={documentUnit}
+      onFlattenToRaster={onFlattenToRaster}
+      onCanvasUpdated={(label) => {
+        if (onEffectUpdated) {
+          onEffectUpdated(label);
+        } else {
+          onRefresh?.();
+        }
+      }}
+      onToast={onToast}
+    />
+  ) : activeAdjustEffect ? (
+    <AdjustEffectModal
+      inline={true}
+      effectId={activeAdjustEffect}
+      onClose={() => onCloseAdjustEffect?.()}
+      canvas={canvas}
+      selectedObject={selectedObject}
+      theme={theme}
+      onCanvasUpdated={(label, replacement) => {
+        if (onEffectUpdated) {
+          onEffectUpdated(label, replacement);
+        } else {
+          onRefresh?.();
+        }
+      }}
+      onToast={onToast}
+    />
+  ) : null;
+
   if (!selectedObject) {
+    if (inlineEffectPanel) {
+      return <div className="w-full">{inlineEffectPanel}</div>;
+    }
     return (
       <div className={`p-6 text-center italic text-xs ${isDark ? 'text-zinc-500' : 'text-zinc-400'}`}>
         Select any object on the canvas to edit its vector properties, stroke styles, gradients, and shadows.
@@ -377,15 +438,19 @@ export const PropertiesDocker: React.FC<PropertiesDockerProps> = ({
     : 'bg-white border-zinc-300 text-zinc-900 shadow-xs';
 
   return (
-    <div className={`p-3 select-none text-xs space-y-4 overflow-y-auto max-h-full transition-colors ${
+    <div className={`w-full overflow-y-auto max-h-full transition-colors ${
       isDark ? 'bg-[#4d5056] text-zinc-100' : 'bg-[#f5f5f7] text-zinc-800'
     }`}>
-      <div className={`font-semibold pb-2 border-b flex items-center gap-1.5 ${
-        isDark ? 'border-[#646870] text-zinc-100' : 'border-zinc-300 text-zinc-800'
-      }`}>
-        <Sliders className="w-4 h-4 text-emerald-500" />
-        <span>Object Properties</span>
-      </div>
+      {inlineEffectPanel && (
+        <div className="w-full">{inlineEffectPanel}</div>
+      )}
+      <div className="p-3 select-none text-xs space-y-4">
+        <div className={`font-semibold pb-2 border-b flex items-center gap-1.5 ${
+          isDark ? 'border-[#646870] text-zinc-100' : 'border-zinc-300 text-zinc-800'
+        }`}>
+          <Sliders className="w-4 h-4 text-emerald-500" />
+          <span>Object Properties</span>
+        </div>
 
       {/* Dedicated Typography & Text Formatting Section if Text Selected */}
       {isText && (
@@ -1395,9 +1460,10 @@ export const PropertiesDocker: React.FC<PropertiesDockerProps> = ({
         );
       })()}
 
-      {/* Emboss */}
+      {/* Bitmap Effects (3D Rotate, Emboss) */}
       <div className={`pt-2 border-t ${isDark ? 'border-zinc-700' : 'border-zinc-300'}`}>
-        <LiveEmbossSection canvas={canvas} selectedObject={selectedObject} theme={theme} onRefresh={onRefresh} />
+        <BitmapEffectsSection canvas={canvas} selectedObject={selectedObject} theme={theme} onRefresh={onRefresh} />
+      </div>
       </div>
     </div>
   );

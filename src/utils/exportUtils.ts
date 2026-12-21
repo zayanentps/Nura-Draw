@@ -9,6 +9,13 @@ import {
   importPdfPages,
   isPdfFile,
 } from './pdfImportEngine';
+import {
+  BASE_CSS_DPI,
+  EXPORT_TILE_SIZE,
+  MAX_EXPORT_MULTIPLIER,
+  computeSafeExportScale,
+  releaseCanvas,
+} from './canvasLimits';
 
 export interface NuraExportFormat {
   id: string;
@@ -23,9 +30,9 @@ export interface NuraExportFormat {
 // NuraDraw "Save as type" list including .ndr native vector project format (CorelDRAW-compatible SVG 1.1)
 export const NURADRAW_EXPORT_FORMATS: NuraExportFormat[] = [
   // Pinned top common formats
-  { id: 'ndr', short: 'NDR', ext: 'ndr', label: 'NDR - NuraDraw Native (.ndr, CorelDRAW SVG)', mime: 'image/svg+xml', pinned: true, kind: 'vector' },
+  { id: 'ndr', short: 'NDR', ext: 'ndr', label: 'NDR - NuraDraw Native (.ndr, Vector SVG)', mime: 'image/svg+xml', pinned: true, kind: 'vector' },
   { id: 'pdf', short: 'PDF', ext: 'pdf', label: 'PDF - Adobe Portable Document Format', mime: 'application/pdf', pinned: true, kind: 'pdf' },
-  { id: 'svg', short: 'SVG', ext: 'svg', label: 'SVG - Scalable Vector Graphics (CorelDRAW Ready)', mime: 'image/svg+xml', pinned: true, kind: 'vector' },
+  { id: 'svg', short: 'SVG', ext: 'svg', label: 'SVG - Scalable Vector Graphics (.svg)', mime: 'image/svg+xml', pinned: true, kind: 'vector' },
   { id: 'jpg', short: 'JPG', ext: 'jpg', label: 'JPG - JPEG Bitmaps', mime: 'image/jpeg', pinned: true, kind: 'raster' },
   { id: 'png', short: 'PNG', ext: 'png', label: 'PNG - Portable Network Graphics', mime: 'image/png', pinned: true, kind: 'raster' },
   { id: 'ai', short: 'AI', ext: 'ai', label: 'AI - Adobe Illustrator', mime: 'application/postscript', pinned: true, kind: 'vector' },
@@ -271,51 +278,92 @@ function getExportBounds(
 async function renderCanvasToRealElement(
   canvas: fabric.Canvas,
   bounds: { left: number; top: number; width: number; height: number },
-  multiplier: number,
+  requestedMultiplier: number,
   grayscale: boolean,
   backgroundHex?: string
 ): Promise<HTMLCanvasElement> {
-  const dataURL = withIdentityViewport(canvas, () =>
-    canvas.toDataURL({
-      format: 'png',
-      multiplier,
-      left: bounds.left,
-      top: bounds.top,
-      width: bounds.width,
-      height: bounds.height,
-    })
-  );
-
-  const img = new Image();
-  await new Promise<void>((resolve, reject) => {
-    img.onload = () => resolve();
-    img.onerror = (err) => reject(err);
-    img.src = dataURL;
-  });
+  const safe = computeSafeExportScale(bounds.width, bounds.height, requestedMultiplier);
+  const { multiplier, outWidth, outHeight } = safe;
 
   const out = document.createElement('canvas');
-  out.width = Math.max(1, Math.round(bounds.width * multiplier));
-  out.height = Math.max(1, Math.round(bounds.height * multiplier));
-  const ctx = out.getContext('2d')!;
+  out.width = outWidth;
+  out.height = outHeight;
+  const ctx = out.getContext('2d');
+  if (!ctx) {
+    releaseCanvas(out);
+    throw new Error('Could not allocate high-resolution export canvas.');
+  }
+
   if (backgroundHex) {
     ctx.fillStyle = backgroundHex;
-    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.fillRect(0, 0, outWidth, outHeight);
   }
   if (grayscale) {
     ctx.filter = 'grayscale(100%)';
   }
-  ctx.drawImage(img, 0, 0, out.width, out.height);
+
+  // Temporarily render at exact export scale without retina doubling or stale viewport transform
+  const prevRetina = canvas.enableRetinaScaling;
+  canvas.enableRetinaScaling = false;
+  try {
+    withIdentityViewport(canvas, () => {
+      const useTiling = outWidth > EXPORT_TILE_SIZE || outHeight > EXPORT_TILE_SIZE;
+      if (!useTiling) {
+        const directEl = canvas.toCanvasElement(multiplier, {
+          left: bounds.left,
+          top: bounds.top,
+          width: bounds.width,
+          height: bounds.height,
+        });
+        ctx.drawImage(directEl, 0, 0, outWidth, outHeight);
+        releaseCanvas(directEl);
+        return;
+      }
+
+      // Tiled chunked export: renders max 2048×2048 output tiles directly into the target canvas
+      // to avoid base64 string limits and keep peak RAM low even on 100–200 MP exports.
+      const tileWorldSize = EXPORT_TILE_SIZE / multiplier;
+      for (let outY = 0; outY < outHeight; outY += EXPORT_TILE_SIZE) {
+        const tileOutH = Math.min(EXPORT_TILE_SIZE, outHeight - outY);
+        const worldTop = bounds.top + outY / multiplier;
+        const worldH = tileOutH / multiplier;
+        for (let outX = 0; outX < outWidth; outX += EXPORT_TILE_SIZE) {
+          const tileOutW = Math.min(EXPORT_TILE_SIZE, outWidth - outX);
+          const worldLeft = bounds.left + outX / multiplier;
+          const worldW = tileOutW / multiplier;
+
+          const tileEl = canvas.toCanvasElement(multiplier, {
+            left: worldLeft,
+            top: worldTop,
+            width: Math.min(worldW, Math.max(0.5, tileWorldSize)),
+            height: Math.min(worldH, Math.max(0.5, tileWorldSize)),
+          });
+          ctx.drawImage(tileEl, 0, 0, tileEl.width, tileEl.height, outX, outY, tileOutW, tileOutH);
+          releaseCanvas(tileEl);
+        }
+      }
+    });
+  } finally {
+    canvas.enableRetinaScaling = prevRetina;
+    ctx.filter = 'none';
+  }
+
   return out;
 }
 
 function encodeBmp24(el: HTMLCanvasElement): Blob {
   const w = el.width;
   const h = el.height;
-  const ctx = el.getContext('2d')!;
-  const imgData = ctx.getImageData(0, 0, w, h).data;
   const rowSize = Math.floor((24 * w + 31) / 32) * 4;
   const pixelArraySize = rowSize * h;
   const fileSize = 54 + pixelArraySize;
+  if (fileSize > 128 * 1024 * 1024) {
+    throw new Error(
+      `Uncompressed BMP (${Math.round(fileSize / (1024 * 1024))} MB) exceeds safe browser limit. Please export as PNG, JPG, or WEBP for max-pixel output.`
+    );
+  }
+  const ctx = el.getContext('2d')!;
+  const imgData = ctx.getImageData(0, 0, w, h).data;
   const buffer = new ArrayBuffer(fileSize);
   const view = new DataView(buffer);
 
@@ -1393,7 +1441,8 @@ export async function exportWithSettings(
 ): Promise<'file_handle' | 'dir_handle' | 'download'> {
   const bounds = getExportBounds(canvas, pageConfig, settings);
   const grayscale = settings.outputColor === 'Grayscale';
-  const multiplier = Math.max(1, Math.min(4, settings.colorDpi / 96));
+  const requestedMult = Math.max(0.5, Math.min(MAX_EXPORT_MULTIPLIER, settings.colorDpi / BASE_CSS_DPI));
+  const multiplier = computeSafeExportScale(bounds.width, bounds.height, requestedMult).multiplier;
 
   let blob: Blob;
 
@@ -1430,27 +1479,47 @@ export async function exportWithSettings(
     blob = new Blob([header + svgString], { type: format.mime });
   } else if (format.ext === 'doc') {
     const el = await renderCanvasToRealElement(canvas, bounds, multiplier, grayscale, '#ffffff');
-    const pngUrl = el.toDataURL('image/png');
-    const htmlDoc = `<html><head><meta charset="utf-8"><title>${filename}</title></head><body><img src="${pngUrl}" width="${Math.round(bounds.width)}" height="${Math.round(bounds.height)}" /></body></html>`;
-    blob = new Blob([htmlDoc], { type: 'application/msword' });
+    try {
+      const pngUrl = el.toDataURL('image/png');
+      const htmlDoc = `<html><head><meta charset="utf-8"><title>${filename}</title></head><body><img src="${pngUrl}" width="${Math.round(bounds.width)}" height="${Math.round(bounds.height)}" /></body></html>`;
+      blob = new Blob([htmlDoc], { type: 'application/msword' });
+    } finally {
+      releaseCanvas(el);
+    }
   } else if (format.ext === 'bmp') {
     const el = await renderCanvasToRealElement(canvas, bounds, multiplier, grayscale, '#ffffff');
-    blob = encodeBmp24(el);
+    try {
+      blob = encodeBmp24(el);
+    } finally {
+      releaseCanvas(el);
+    }
   } else if (format.ext === 'ico' || format.ext === 'cur') {
     const el = await renderCanvasToRealElement(canvas, bounds, multiplier, grayscale);
-    blob = await encodeIcoOrCur(el, format.ext === 'cur');
+    try {
+      blob = await encodeIcoOrCur(el, format.ext === 'cur');
+    } finally {
+      releaseCanvas(el);
+    }
   } else if (format.ext === 'jpg' || format.ext === 'jp2') {
     const el = await renderCanvasToRealElement(canvas, bounds, multiplier, grayscale, '#ffffff');
     const quality = Math.max(0.1, Math.min(1, settings.jpegQuality / 100));
-    blob = await new Promise<Blob>((resolve) =>
-      el.toBlob((b) => resolve(b || new Blob()), 'image/jpeg', quality)
-    );
+    try {
+      blob = await new Promise<Blob>((resolve) =>
+        el.toBlob((b) => resolve(b || new Blob()), 'image/jpeg', quality)
+      );
+    } finally {
+      releaseCanvas(el);
+    }
   } else if (format.ext === 'webp') {
     const el = await renderCanvasToRealElement(canvas, bounds, multiplier, grayscale);
     const quality = Math.max(0.1, Math.min(1, settings.jpegQuality / 100));
-    blob = await new Promise<Blob>((resolve) =>
-      el.toBlob((b) => resolve(b || new Blob()), 'image/webp', quality)
-    );
+    try {
+      blob = await new Promise<Blob>((resolve) =>
+        el.toBlob((b) => resolve(b || new Blob()), 'image/webp', quality)
+      );
+    } finally {
+      releaseCanvas(el);
+    }
   } else if (format.kind === 'vector') {
     const svgString = buildCorelCleanSvgString(canvas, pageConfig, bounds, settings);
     blob = new Blob([svgString], { type: format.mime });
@@ -1463,9 +1532,13 @@ export async function exportWithSettings(
       grayscale,
       format.ext === 'png' ? undefined : '#ffffff'
     );
-    blob = await new Promise<Blob>((resolve) =>
-      el.toBlob((b) => resolve(b || new Blob()), 'image/png')
-    );
+    try {
+      blob = await new Promise<Blob>((resolve) =>
+        el.toBlob((b) => resolve(b || new Blob()), 'image/png')
+      );
+    } finally {
+      releaseCanvas(el);
+    }
   }
 
   return saveBlobToChosenLocation(blob, filename, fileHandle, dirHandle);
@@ -1482,23 +1555,26 @@ export function exportAsSVG(canvas: fabric.Canvas, pageConfig: PageConfig, filen
   triggerDownloadBlob(new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' }), filename);
 }
 
-export function exportAsPNG(canvas: fabric.Canvas, pageConfig: PageConfig, multiplier = 2, filename = 'design.png') {
-  const dataURL = withIdentityViewport(canvas, () =>
-    canvas.toDataURL({
-      format: 'png',
-      multiplier,
-      left: 0,
-      top: 0,
-      width: pageConfig.width,
-      height: pageConfig.height,
-    })
+export async function exportAsPNG(
+  canvas: fabric.Canvas,
+  pageConfig: PageConfig,
+  multiplier = 2,
+  filename = 'design.png'
+) {
+  const el = await renderCanvasToRealElement(
+    canvas,
+    { left: 0, top: 0, width: pageConfig.width, height: pageConfig.height },
+    multiplier,
+    false
   );
-  const a = document.createElement('a');
-  a.href = dataURL;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
+  try {
+    const blob = await new Promise<Blob>((resolve) =>
+      el.toBlob((b) => resolve(b || new Blob()), 'image/png')
+    );
+    triggerDownloadBlob(blob, filename);
+  } finally {
+    releaseCanvas(el);
+  }
 }
 
 export function exportAsPDF(canvas: fabric.Canvas, pageConfig: PageConfig, filename = 'design.pdf') {

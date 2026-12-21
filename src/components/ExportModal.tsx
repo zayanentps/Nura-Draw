@@ -28,6 +28,11 @@ import {
   exportWithSettings,
   NdrProjectExtraData,
 } from '../utils/exportUtils';
+import {
+  BASE_CSS_DPI,
+  MAX_EXPORT_DPI,
+  computeSafeExportScale,
+} from '../utils/canvasLimits';
 
 interface ExportModalProps {
   canvas: fabric.Canvas | null;
@@ -437,7 +442,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <span className="flex items-center gap-2 font-normal text-[12px]">
               {isSaveMode && (
                 <img
-                  src="/assets/aistudio/favicon_39c2b125.png"
+                  src="/assets/aistudio/file_icon_4603f4b9.png"
                   alt=""
                   className="w-4 h-4 object-contain shrink-0"
                   draggable={false}
@@ -589,7 +594,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                         >
                           {isNdr ? (
                             <img
-                              src="/assets/aistudio/favicon_39c2b125.png"
+                              src="/assets/aistudio/file_icon_4603f4b9.png"
                               alt={entry.name}
                               className="w-11 h-12 object-contain mb-1.5"
                               draggable={false}
@@ -637,7 +642,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                         <span className="col-span-6 truncate flex items-center gap-1.5">
                           {entry.name.toLowerCase().endsWith('.ndr') ? (
                             <img
-                              src="/assets/aistudio/favicon_39c2b125.png"
+                              src="/assets/aistudio/file_icon_4603f4b9.png"
                               alt=""
                               className="w-3.5 h-3.5 object-contain shrink-0"
                               draggable={false}
@@ -716,7 +721,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   <span className="truncate flex items-center gap-1.5">
                     {selectedFormat.ext === 'ndr' && (
                       <img
-                        src="/assets/aistudio/favicon_39c2b125.png"
+                        src="/assets/aistudio/file_icon_4603f4b9.png"
                         alt=""
                         className="w-3.5 h-3.5 object-contain shrink-0"
                         draggable={false}
@@ -753,7 +758,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                         >
                           {fmt.ext === 'ndr' && (
                             <img
-                              src="/assets/aistudio/favicon_39c2b125.png"
+                              src="/assets/aistudio/file_icon_4603f4b9.png"
                               alt=""
                               className="w-3.5 h-3.5 object-contain shrink-0"
                               draggable={false}
@@ -798,10 +803,68 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <div className="grid grid-cols-12 items-center gap-2">
                 <div className="col-span-2" />
                 <div className={`col-span-10 text-[10.5px] leading-snug ${isDark ? 'text-sky-300' : 'text-[#0066cc]'}`}>
-                  CorelDRAW compatible SVG 1.1: in CorelDRAW choose File → Open/Import (Files of type: SVG), or export .svg / .pdf.
+                  Standard SVG 1.1 vector format: open directly in NuraDraw or any SVG-compatible editor (choose File → Open/Import), or export .svg / .pdf.
                 </div>
               </div>
             )}
+
+            {selectedFormat.kind === 'raster' && (() => {
+              const res = computeSafeExportScale(
+                Math.max(16, pageConfig.width),
+                Math.max(16, pageConfig.height),
+                settings.colorDpi / BASE_CSS_DPI
+              );
+              const presets = [96, 300, 600, 1200, MAX_EXPORT_DPI];
+              return (
+                <div className="grid grid-cols-12 items-center gap-2">
+                  <div className="col-span-2 text-right pr-1 text-[11px] opacity-80">Resolution:</div>
+                  <div className="col-span-10 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-1">
+                      {presets.map((dpiVal) => {
+                        const active = Math.abs(settings.colorDpi - dpiVal) <= 1;
+                        return (
+                          <button
+                            key={dpiVal}
+                            type="button"
+                            onClick={() => setSettings((s) => ({ ...s, colorDpi: dpiVal }))}
+                            className={`px-1.5 py-0.5 border text-[10.5px] cursor-pointer transition ${
+                              active
+                                ? 'bg-[#0078d7] text-white border-[#0078d7] font-semibold'
+                                : winBtn
+                            }`}
+                          >
+                            {dpiVal}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        title={`Set maximum safe resolution for this browser (${res.maxAllowedDpi} dpi)`}
+                        onClick={() => setSettings((s) => ({ ...s, colorDpi: res.maxAllowedDpi }))}
+                        className={`px-1.5 py-0.5 border text-[10.5px] font-semibold cursor-pointer transition ${winBtn}`}
+                      >
+                        MAX
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2 tabular-nums">
+                      <span className="font-medium">
+                        {res.outWidth.toLocaleString()} × {res.outHeight.toLocaleString()} px
+                      </span>
+                      <span className="opacity-70">({res.totalMegapixels} MP)</span>
+                      {res.clamped && (
+                        <span
+                          title={`Hardware canvas limit: ${res.maxSide} px max side. Effective DPI: ${res.effectiveDpi}`}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300 text-[10px]"
+                        >
+                          <AlertTriangle className="w-3 h-3" />
+                          Capped {res.effectiveDpi} dpi
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             {isSaveMode ? (
               <div className="pt-1 space-y-2">
@@ -1548,12 +1611,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                               <input
                                 type="number"
                                 min={36}
-                                max={1200}
+                                max={MAX_EXPORT_DPI}
                                 value={settings[row.valKey]}
                                 onChange={(e) =>
                                   setSettings((s) => ({
                                     ...s,
-                                    [row.valKey]: Math.max(36, Number(e.target.value) || 72),
+                                    [row.valKey]: Math.max(36, Math.min(MAX_EXPORT_DPI, Number(e.target.value) || 72)),
                                   }))
                                 }
                                 className={`w-16 px-1.5 py-0.5 border text-[11.5px] ${winInput}`}

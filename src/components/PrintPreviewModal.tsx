@@ -136,7 +136,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         document.title = savedTitleRef.current;
         savedTitleRef.current = null;
       }
-      setPrintSheetsDataUrls([]);
+      setPrintSheetsDataUrls((prev) => (prev.length === 0 ? prev : []));
       return;
     }
 
@@ -146,7 +146,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     setSingleSheetPreset('doc_size');
     setPrintScaleMode('actual');
     setCustomScalePct(100);
-    setPrintSheetsDataUrls([]);
+    setPrintSheetsDataUrls((prev) => (prev.length === 0 ? prev : []));
 
     if (total > 1 && !defaultImposition && clampedActive > 0) {
       setPrintRangeMode('current');
@@ -275,8 +275,9 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   ]);
 
   useEffect(() => {
-    setPrintSheetsDataUrls([]);
-  }, [layoutGeometry, impositionEnabled, cropMarks, selectedPageEntries]);
+    if (!isOpen) return;
+    setPrintSheetsDataUrls((prev) => (prev.length === 0 ? prev : []));
+  }, [isOpen, layoutGeometry, impositionEnabled, cropMarks, selectedPageEntries]);
 
   if (!isOpen) return null;
 

@@ -620,6 +620,253 @@ export function findAxisAlignedOsnapTarget(
   return best ? best.pt : null;
 }
 
+export interface ExtraOtrackPoint {
+  x: number;
+  y: number;
+  label?: string;
+  type?: SnapMarker['type'];
+  source?: 'object' | 'page' | 'grid';
+}
+
+export interface DrawingOtrackResult {
+  point: { x: number; y: number };
+  polarGuide: PolarGuide | null;
+  snapMarkers: SnapMarker[];
+  snapLines: SnapGuideline[];
+  directOsnap: CalculatedSnapPoint | null;
+}
+
+/**
+ * Resolves a drawing point with AutoCAD-style OSNAP + Ortho/Polar + Object Snap Tracking (OTRACK).
+ * Allows live alignment to other objects' corners/endpoints/midpoints/centers AND current polyline/chain vertices
+ * along both Ortho/Polar rays and free X/Y tracking axes, emitting dashed reference snap lines and markers.
+ */
+export function resolveDrawingPointWithOtrack(
+  origin: { x: number; y: number },
+  rawCursor: { x: number; y: number },
+  allObjects: fabric.FabricObject[],
+  excludeObj: fabric.FabricObject | null,
+  pageConfig: PageConfig,
+  snapConfig: SnapConfig | null | undefined,
+  zoomLevel: number = 1,
+  orthoActive: boolean = false,
+  extraCandidatePoints?: ExtraOtrackPoint[],
+  tagPrefix: string = 'otrack'
+): DrawingOtrackResult {
+  const z = zoomLevel || 1;
+  const snapEnabled = Boolean(snapConfig?.enabled);
+  const baseScreenThreshold = snapConfig?.snapThreshold || 14;
+  const threshold = Math.min(120, Math.max(2.5, baseScreenThreshold / z));
+
+  const extraCandidates: CalculatedSnapPoint[] = (extraCandidatePoints || [])
+    .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y))
+    .map((p) => ({
+      x: p.x,
+      y: p.y,
+      type: p.type || 'node',
+      label: p.label || 'Endpoint',
+      source: p.source || 'object',
+    }));
+
+  // Helper to check if point is distinct from current segment origin
+  const isDistinctFromOrigin = (p: { x: number; y: number }) =>
+    Math.hypot(p.x - origin.x, p.y - origin.y) >= 1;
+
+  // Priority 1: Direct 2D OSNAP (objects/page/guidelines/grid + extra chain points)
+  let directOsnap: CalculatedSnapPoint | null = null;
+  if (snapEnabled && snapConfig) {
+    directOsnap = findNearestOsnapPoint(
+      rawCursor.x,
+      rawCursor.y,
+      allObjects,
+      excludeObj,
+      pageConfig,
+      snapConfig,
+      z,
+      origin
+    );
+    const extraMatch = pickBestOsnapTarget(
+      rawCursor.x,
+      rawCursor.y,
+      extraCandidates.filter(isDistinctFromOrigin),
+      threshold,
+      z
+    );
+    if (extraMatch) {
+      const directDist = directOsnap
+        ? Math.hypot(directOsnap.x - rawCursor.x, directOsnap.y - rawCursor.y)
+        : Infinity;
+      if (extraMatch.dist <= directDist) {
+        directOsnap = extraMatch.target;
+      }
+    }
+  }
+
+  // Priority 2: Polar / Ortho projection
+  const polar = projectPointWithOrthoAndOsnap(
+    origin,
+    rawCursor,
+    directOsnap ? { x: directOsnap.x, y: directOsnap.y } : null,
+    orthoActive,
+    snapEnabled,
+    z
+  );
+
+  let endPt = polar.point;
+  let polarGuide = polar.polarGuide;
+  const snapMarkers: SnapMarker[] = [];
+  const snapLines: SnapGuideline[] = [];
+
+  if (!snapEnabled || !snapConfig) {
+    return { point: endPt, polarGuide, snapMarkers, snapLines, directOsnap: null };
+  }
+
+  // If a direct 2D OSNAP was caught:
+  if (directOsnap) {
+    snapMarkers.push({
+      id: `${tagPrefix}-osnap-${directOsnap.type}-${Math.round(directOsnap.x)}-${Math.round(directOsnap.y)}`,
+      x: directOsnap.x,
+      y: directOsnap.y,
+      type: directOsnap.type,
+      label: directOsnap.label,
+    });
+    // When Ortho projected the OSNAP point onto the ray, draw a tracking line connecting them!
+    if (Math.abs(endPt.x - directOsnap.x) > 0.75) {
+      snapLines.push({
+        id: `${tagPrefix}-proj-h-${Math.round(directOsnap.y)}`,
+        type: 'horizontal',
+        pos: directOsnap.y,
+        label: directOsnap.label,
+        source: directOsnap.source,
+      });
+    }
+    if (Math.abs(endPt.y - directOsnap.y) > 0.75) {
+      snapLines.push({
+        id: `${tagPrefix}-proj-v-${Math.round(directOsnap.x)}`,
+        type: 'vertical',
+        pos: directOsnap.x,
+        label: directOsnap.label,
+        source: directOsnap.source,
+      });
+    }
+    return { point: endPt, polarGuide, snapMarkers, snapLines, directOsnap };
+  }
+
+  // Priority 3: Object Snap Tracking (OTRACK) — align to other objects' & current chain's points
+  const baseCandidates = collectCandidateOsnapPoints(
+    allObjects,
+    excludeObj,
+    pageConfig,
+    snapConfig,
+    origin
+  );
+  const allCandidates = [...baseCandidates, ...extraCandidates].filter(isDistinctFromOrigin);
+
+  // Also include visible horizontal/vertical guidelines as tracking targets
+  if (snapConfig.snapToGuidelines !== false) {
+    for (const g of getVisibleGuidelines(allObjects, excludeObj)) {
+      if (Math.abs(g.uy) < 0.01) {
+        allCandidates.push({ x: rawCursor.x, y: g.cy, type: 'perpendicular', label: 'Guideline', source: 'page' });
+      } else if (Math.abs(g.ux) < 0.01) {
+        allCandidates.push({ x: g.cx, y: rawCursor.y, type: 'perpendicular', label: 'Guideline', source: 'page' });
+      }
+    }
+  }
+
+  const isHorizRay =
+    polarGuide && (Math.abs(polarGuide.angleDeg) === 0 || Math.abs(polarGuide.angleDeg) === 180);
+  const isVertRay = polarGuide && Math.abs(polarGuide.angleDeg) === 90;
+
+  let trackedX: CalculatedSnapPoint | null = null;
+  let trackedY: CalculatedSnapPoint | null = null;
+
+  if (isHorizRay) {
+    trackedX = findAxisAlignedOsnapTarget(
+      endPt.x,
+      'x',
+      allCandidates.filter((c) => Math.abs(c.x - origin.x) >= 1),
+      threshold,
+      z
+    );
+    if (trackedX) {
+      endPt = { x: trackedX.x, y: origin.y };
+      polarGuide = polarGuide ? { ...polarGuide, point: endPt } : null;
+    }
+  } else if (isVertRay) {
+    trackedY = findAxisAlignedOsnapTarget(
+      endPt.y,
+      'y',
+      allCandidates.filter((c) => Math.abs(c.y - origin.y) >= 1),
+      threshold,
+      z
+    );
+    if (trackedY) {
+      endPt = { x: origin.x, y: trackedY.y };
+      polarGuide = polarGuide ? { ...polarGuide, point: endPt } : null;
+    }
+  } else if (!polarGuide) {
+    trackedX = findAxisAlignedOsnapTarget(
+      endPt.x,
+      'x',
+      allCandidates.filter((c) => Math.abs(c.x - origin.x) >= 1),
+      threshold,
+      z
+    );
+    trackedY = findAxisAlignedOsnapTarget(
+      endPt.y,
+      'y',
+      allCandidates.filter((c) => Math.abs(c.y - origin.y) >= 1),
+      threshold,
+      z
+    );
+    if (trackedX) endPt = { ...endPt, x: trackedX.x };
+    if (trackedY) endPt = { ...endPt, y: trackedY.y };
+  }
+
+  const seenMarkers = new Set<string>();
+  const pushMarker = (pt: CalculatedSnapPoint, tag: string) => {
+    const key = `${Math.round(pt.x)}:${Math.round(pt.y)}`;
+    if (seenMarkers.has(key)) return;
+    seenMarkers.add(key);
+    snapMarkers.push({
+      id: `${tagPrefix}-${tag}-${pt.type}-${Math.round(pt.x)}-${Math.round(pt.y)}`,
+      x: pt.x,
+      y: pt.y,
+      type: pt.type,
+      label: pt.label,
+    });
+  };
+
+  if (trackedX) {
+    pushMarker(trackedX, 'tx');
+    snapLines.push({
+      id: `${tagPrefix}-v-${Math.round(trackedX.x)}`,
+      type: 'vertical',
+      pos: trackedX.x,
+      label: trackedX.label,
+      source: trackedX.source,
+    });
+  }
+  if (trackedY) {
+    pushMarker(trackedY, 'ty');
+    snapLines.push({
+      id: `${tagPrefix}-h-${Math.round(trackedY.y)}`,
+      type: 'horizontal',
+      pos: trackedY.y,
+      label: trackedY.label,
+      source: trackedY.source,
+    });
+  }
+
+  return {
+    point: endPt,
+    polarGuide,
+    snapMarkers,
+    snapLines,
+    directOsnap: null,
+  };
+}
+
 interface ParsedGuideline {
   obj: fabric.FabricObject;
   cx: number;

@@ -127,23 +127,23 @@ export const TopRuler: React.FC<RulersProps> = ({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // 1. Desk background (outside page) — 70% black cool charcoal
-    ctx.fillStyle = isDark ? '#474a50' : '#e6e7eb';
+    // 1. Desk background (outside page) — Navy Panel in dark, Cool Frost in light
+    ctx.fillStyle = isDark ? '#111A2E' : '#EEF2F7';
     ctx.fillRect(0, 0, width, height);
 
-    // 2. Page span highlight (minor lighter charcoal shift for active page width)
+    // 2. Page span highlight
     const pageStartX = pan.x;
     const pageEndX = pan.x + pageWidth * zoom;
     const drawPageStart = Math.max(0, pageStartX);
     const drawPageEnd = Math.min(width, pageEndX);
 
     if (drawPageEnd > drawPageStart) {
-      ctx.fillStyle = isDark ? '#5c6068' : '#ffffff';
+      ctx.fillStyle = isDark ? '#1A2742' : '#FFFFFF';
       ctx.fillRect(drawPageStart, 0, drawPageEnd - drawPageStart, height);
     }
 
     // 3. Ruler bottom baseline border
-    ctx.strokeStyle = isDark ? '#6c717a' : '#c5c8cf';
+    ctx.strokeStyle = isDark ? '#2B3B59' : '#CBD5E1';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, height - 0.5);
@@ -179,8 +179,8 @@ export const TopRuler: React.FC<RulersProps> = ({
 
       // Major tick line
       ctx.strokeStyle = isPageBoundary
-        ? isDark ? '#38bdf8' : '#0284c7'
-        : isDark ? '#d1d5db' : '#525660';
+        ? isDark ? '#3B6EF5' : '#2563EB'
+        : isDark ? '#94A3B8' : '#475569';
       ctx.lineWidth = isPageBoundary ? 1.5 : 1;
 
       ctx.beginPath();
@@ -191,14 +191,14 @@ export const TopRuler: React.FC<RulersProps> = ({
       // Major Label
       if (px >= 10 && px <= width - 10) {
         ctx.fillStyle = isPageBoundary
-          ? isDark ? '#38bdf8' : '#0284c7'
-          : isDark ? '#f1f5f9' : '#1e293b';
+          ? isDark ? '#14B8A6' : '#0D9488'
+          : isDark ? '#F1F5F9' : '#0F172A';
         ctx.fillText(unitVal, px, 2);
       }
 
       // Minor Sub-divisions
       if (subDivisions > 1 && screenStep > 25) {
-        ctx.strokeStyle = isDark ? '#94a3b8' : '#a1a6b0';
+        ctx.strokeStyle = isDark ? '#2B3B59' : '#CBD5E1';
         ctx.lineWidth = 1;
         const subStep = screenStep / subDivisions;
 
@@ -220,7 +220,7 @@ export const TopRuler: React.FC<RulersProps> = ({
     // 5. Cursor Indicator (Hairline + triangle marker)
     const cursorScreenX = Math.floor(pan.x + cursorPos.x * zoom) + 0.5;
     if (cursorScreenX >= 0 && cursorScreenX <= width) {
-      const accent = isDark ? '#38bdf8' : '#0066cc';
+      const accent = isDark ? '#14B8A6' : '#0D9488';
       ctx.strokeStyle = accent;
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -243,7 +243,7 @@ export const TopRuler: React.FC<RulersProps> = ({
     ctx.font = '9px "Segoe UI", Tahoma, sans-serif';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'top';
-    ctx.fillStyle = isDark ? '#d4d8e0' : '#64748b';
+    ctx.fillStyle = isDark ? '#94A3B8' : '#475569';
     ctx.fillText(unitName, width - 8, 3);
 
     ctx.restore();
@@ -302,23 +302,23 @@ export const LeftRuler: React.FC<RulersProps> = ({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // 1. Desk background (outside page) — 70% black cool charcoal
-    ctx.fillStyle = isDark ? '#474a50' : '#e6e7eb';
+    // 1. Desk background (outside page) — Navy Panel in dark, Cool Frost in light
+    ctx.fillStyle = isDark ? '#111A2E' : '#EEF2F7';
     ctx.fillRect(0, 0, width, height);
 
-    // 2. Page span highlight (minor lighter charcoal shift for active page height)
+    // 2. Page span highlight
     const pageStartY = pan.y;
     const pageEndY = pan.y + pageHeight * zoom;
     const drawPageStart = Math.max(0, pageStartY);
     const drawPageEnd = Math.min(height, pageEndY);
 
     if (drawPageEnd > drawPageStart) {
-      ctx.fillStyle = isDark ? '#5c6068' : '#ffffff';
+      ctx.fillStyle = isDark ? '#1A2742' : '#FFFFFF';
       ctx.fillRect(0, drawPageStart, width, drawPageEnd - drawPageStart);
     }
 
     // 3. Ruler right baseline border
-    ctx.strokeStyle = isDark ? '#6c717a' : '#c5c8cf';
+    ctx.strokeStyle = isDark ? '#2B3B59' : '#CBD5E1';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(width - 0.5, 0);
@@ -352,8 +352,8 @@ export const LeftRuler: React.FC<RulersProps> = ({
 
       // Major tick line
       ctx.strokeStyle = isPageBoundary
-        ? isDark ? '#38bdf8' : '#0284c7'
-        : isDark ? '#d1d5db' : '#525660';
+        ? isDark ? '#3B6EF5' : '#2563EB'
+        : isDark ? '#94A3B8' : '#475569';
       ctx.lineWidth = isPageBoundary ? 1.5 : 1;
 
       ctx.beginPath();
@@ -367,15 +367,15 @@ export const LeftRuler: React.FC<RulersProps> = ({
         ctx.translate(5, py);
         ctx.rotate(-Math.PI / 2);
         ctx.fillStyle = isPageBoundary
-          ? isDark ? '#38bdf8' : '#0284c7'
-          : isDark ? '#f1f5f9' : '#1e293b';
+          ? isDark ? '#14B8A6' : '#0D9488'
+          : isDark ? '#F1F5F9' : '#0F172A';
         ctx.fillText(unitVal, 0, 0);
         ctx.restore();
       }
 
       // Minor Sub-divisions
       if (subDivisions > 1 && screenStep > 25) {
-        ctx.strokeStyle = isDark ? '#94a3b8' : '#a1a6b0';
+        ctx.strokeStyle = isDark ? '#2B3B59' : '#CBD5E1';
         ctx.lineWidth = 1;
         const subStep = screenStep / subDivisions;
 
@@ -397,7 +397,7 @@ export const LeftRuler: React.FC<RulersProps> = ({
     // 5. Cursor Indicator (Hairline + triangle marker)
     const cursorScreenY = Math.floor(pan.y + cursorPos.y * zoom) + 0.5;
     if (cursorScreenY >= 0 && cursorScreenY <= height) {
-      const accent = isDark ? '#38bdf8' : '#0066cc';
+      const accent = isDark ? '#14B8A6' : '#0D9488';
       ctx.strokeStyle = accent;
       ctx.lineWidth = 1;
       ctx.beginPath();

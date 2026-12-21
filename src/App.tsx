@@ -108,9 +108,15 @@ import { formatCmykComponents, normalizeHex, resolveColorName } from './utils/co
 import { IconFitTextToPath, IconPowerClip, IconSymmetryCreate } from './components/NuraTopPanelIcons';
 import { TextToolsModals, TextDialogKind } from './components/TextToolsModals';
 import { FitTextToPathModal } from './components/FitTextToPathModal';
-import { EffectToolsModal, EffectDialogState } from './components/EffectToolsModal';
-import { AdjustEffectModal, runInstantAdjustEffect } from './components/AdjustEffectModal';
+import type { EffectDialogState } from './components/EffectToolsModal';
+import { runInstantAdjustEffect } from './components/AdjustEffectModal';
 import type { AdjustEffectId } from './utils/adjustEngine';
+import {
+  HISTORY_MAX_BYTES,
+  HISTORY_MAX_STEPS,
+  HISTORY_MIN_STEPS,
+  estimateStringBytes,
+} from './utils/canvasLimits';
 import { BitmapToolsModal, BitmapToolModalState } from './components/BitmapToolsModal';
 import {
   removeJpegArtifactsOnObject,
@@ -240,6 +246,8 @@ interface DocTabSnapshot {
   activePageJson: string;
 }
 
+const EMPTY_DOCUMENT_PALETTE: DocumentPaletteSwatch[] = [];
+
 export default function App() {
   // Document metadata & pages (Exact match with TraceDraw image_2b0a935b.png)
   const [documentName, setDocumentName] = useState<string>('Untitled-1');
@@ -333,7 +341,7 @@ export default function App() {
   const [showPaletteEditor, setShowPaletteEditor] = useState<boolean>(false);
   const [paletteEditorSelectedIndex, setPaletteEditorSelectedIndex] = useState<number>(0);
 
-  const currentDocumentPalette = docPalettes[activeDocTab] || [];
+  const currentDocumentPalette = docPalettes[activeDocTab] || EMPTY_DOCUMENT_PALETTE;
 
   const recordDocumentColor = useCallback(
     (rawColor: string) => {
@@ -451,10 +459,13 @@ export default function App() {
   const [workspaceBg, setWorkspaceBg] = useState<string>(() => {
     const saved = localStorage.getItem('nuradraw_workspace_bg');
     const savedTheme = (localStorage.getItem('nuradraw_theme') as ThemeMode) || 'light';
-    if (savedTheme === 'dark' && (!saved || saved === '#1f2226')) {
-      return '#3f4248';
+    if (savedTheme === 'dark' && (!saved || saved === '#1f2226' || saved === '#3f4248' || saved === '#ede7dc' || saved === '#e9eaed' || saved === '#060A13' || saved === '#E2E8F0')) {
+      return '#060A12';
     }
-    return saved || (savedTheme === 'dark' ? '#3f4248' : '#e9eaed');
+    if (savedTheme === 'light' && (!saved || saved === '#e9eaed' || saved === '#ede7dc' || saved === '#060A13' || saved === '#060A12')) {
+      return '#E2E8F0';
+    }
+    return saved || (savedTheme === 'dark' ? '#060A12' : '#E2E8F0');
   });
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>('appearance');
@@ -472,12 +483,12 @@ export default function App() {
   const handleThemeChange = (newTheme: ThemeMode) => {
     setTheme(newTheme);
     localStorage.setItem('nuradraw_theme', newTheme);
-    if (newTheme === 'dark' && (workspaceBg === '#e9eaed' || workspaceBg === '#1f2226')) {
-      setWorkspaceBg('#3f4248');
-      localStorage.setItem('nuradraw_workspace_bg', '#3f4248');
-    } else if (newTheme === 'light' && (workspaceBg === '#3f4248' || workspaceBg === '#1f2226')) {
-      setWorkspaceBg('#e9eaed');
-      localStorage.setItem('nuradraw_workspace_bg', '#e9eaed');
+    if (newTheme === 'dark' && (workspaceBg === '#e9eaed' || workspaceBg === '#ede7dc' || workspaceBg === '#E2E8F0' || workspaceBg === '#3f4248' || workspaceBg === '#1f2226' || workspaceBg === '#060A13')) {
+      setWorkspaceBg('#060A12');
+      localStorage.setItem('nuradraw_workspace_bg', '#060A12');
+    } else if (newTheme === 'light' && (workspaceBg === '#3f4248' || workspaceBg === '#060A13' || workspaceBg === '#060A12' || workspaceBg === '#1f2226' || workspaceBg === '#e9eaed' || workspaceBg === '#ede7dc')) {
+      setWorkspaceBg('#E2E8F0');
+      localStorage.setItem('nuradraw_workspace_bg', '#E2E8F0');
     }
   };
 
@@ -841,6 +852,7 @@ export default function App() {
   // History stack for Undo / Redo + Edit Menu state
   const canvasRef = useRef<fabric.Canvas | null>(null);
   const historyRef = useRef<string[]>([]);
+  const historyBytesRef = useRef<number[]>([]);
   const parametricHistoryRef = useRef<string[]>([]);
   const undoLabelsRef = useRef<string[]>(['']);
   const historyIndexRef = useRef<number>(-1);
@@ -1349,6 +1361,9 @@ export default function App() {
     'isLocked',
     'isCurve',
     'isCombinedCurve',
+    'cornersOriginalPath',
+    'cornersBaseMatrix',
+    'cornersConfig',
     'fillRule',
     'nodeTypes',
     'isSymbol',
@@ -1403,6 +1418,30 @@ export default function App() {
     'embossSourceId',
     'embossSourceDataUrl',
     'preEmbossObjectJson',
+    'rotate3dConfig',
+    'rotate3dSourceId',
+    'rotate3dSourceDataUrl',
+    'preRotate3DObjectJson',
+    'cylinderConfig',
+    'cylinderSourceId',
+    'cylinderSourceDataUrl',
+    'preCylinderObjectJson',
+    'pageCurlConfig',
+    'pageCurlSourceId',
+    'pageCurlSourceDataUrl',
+    'prePageCurlObjectJson',
+    'pinchPunchConfig',
+    'pinchPunchSourceId',
+    'pinchPunchSourceDataUrl',
+    'prePinchPunchObjectJson',
+    'sphereConfig',
+    'sphereSourceId',
+    'sphereSourceDataUrl',
+    'preSphereObjectJson',
+    'zigZagConfig',
+    'zigZagSourceId',
+    'zigZagSourceDataUrl',
+    'preZigZagObjectJson',
     'printMergeField',
     'printMergeType',
     'isNotchedObject',
@@ -1434,17 +1473,25 @@ export default function App() {
         return;
       }
       const newHistory = historyRef.current.slice(0, historyIndexRef.current + 1);
+      const newBytes = historyBytesRef.current.slice(0, historyIndexRef.current + 1);
       const newParamHistory = parametricHistoryRef.current.slice(0, historyIndexRef.current + 1);
       const newLabels = undoLabelsRef.current.slice(0, historyIndexRef.current + 1);
       newHistory.push(json);
+      newBytes.push(estimateStringBytes(json) + estimateStringBytes(paramJson));
       newParamHistory.push(paramJson);
       newLabels.push(label);
-      if (newHistory.length > 50) {
+      let totalBytes = newBytes.reduce((sum, b) => sum + b, 0);
+      while (
+        newHistory.length > HISTORY_MAX_STEPS ||
+        (totalBytes > HISTORY_MAX_BYTES && newHistory.length > HISTORY_MIN_STEPS)
+      ) {
+        totalBytes -= newBytes.shift() || 0;
         newHistory.shift();
         newParamHistory.shift();
         newLabels.shift();
       }
       historyRef.current = newHistory;
+      historyBytesRef.current = newBytes;
       parametricHistoryRef.current = newParamHistory;
       undoLabelsRef.current = newLabels;
       historyIndexRef.current = newHistory.length - 1;
@@ -1502,8 +1549,10 @@ export default function App() {
     setTimeout(() => {
       try {
         const json = JSON.stringify(canvasInstance.toObject(SERIALIZE_PROPERTIES as any));
+        const paramJson = JSON.stringify(parametricStateRef.current);
         historyRef.current = [json];
-        parametricHistoryRef.current = [JSON.stringify(parametricStateRef.current)];
+        historyBytesRef.current = [estimateStringBytes(json) + estimateStringBytes(paramJson)];
+        parametricHistoryRef.current = [paramJson];
         undoLabelsRef.current = [''];
         historyIndexRef.current = 0;
         lastSavedSnapshotRef.current = json;
@@ -4386,7 +4435,9 @@ export default function App() {
         if (isTextSelectionObj(curObj)) {
           handleToggleTextStyle('bold');
         } else if (curObj) {
+          setActiveEffectDialog(null);
           setActiveAdjustEffect('light');
+          openOrFocusDocker('properties');
         } else {
           showToast('Select text for Bold or an object for Brightness/Contrast');
         }
@@ -4456,7 +4507,9 @@ export default function App() {
         e.preventDefault();
         e.stopPropagation();
         if (canvas?.getActiveObject()) {
+          setActiveEffectDialog(null);
           setActiveAdjustEffect('light');
+          openOrFocusDocker('properties');
         } else {
           showToast('Select an object or image first');
         }
@@ -4468,7 +4521,9 @@ export default function App() {
         e.preventDefault();
         e.stopPropagation();
         if (canvas?.getActiveObject()) {
+          setActiveEffectDialog(null);
           setActiveAdjustEffect('hsl');
+          openOrFocusDocker('properties');
         } else {
           showToast('Select an object or image first');
         }
@@ -4483,7 +4538,9 @@ export default function App() {
         if (isTextSelectionObj(curObj)) {
           handleToggleTextStyle('linethrough');
         } else if (curObj) {
+          setActiveEffectDialog(null);
           setActiveAdjustEffect('color_balance');
+          openOrFocusDocker('properties');
         } else {
           showToast('Select text for Strikethrough or an object for Color Balance');
         }
@@ -5040,21 +5097,27 @@ export default function App() {
       // Ctrl+F9 = Contour Effect
       if (isCtrlOrCmd && !e.shiftKey && !e.altKey && (e.key === 'F9' || e.code === 'F9')) {
         e.preventDefault();
+        setActiveAdjustEffect(null);
         setActiveEffectDialog({ kind: 'contour' });
+        openOrFocusDocker('properties');
         return;
       }
 
       // Ctrl+F7 = Envelope Effect
       if (isCtrlOrCmd && !e.shiftKey && !e.altKey && (e.key === 'F7' || e.code === 'F7')) {
         e.preventDefault();
+        setActiveAdjustEffect(null);
         setActiveEffectDialog({ kind: 'envelope' });
+        openOrFocusDocker('properties');
         return;
       }
 
       // Alt+F3 = Lens Effect
       if (e.altKey && !isCtrlOrCmd && (e.key === 'F3' || e.code === 'F3')) {
         e.preventDefault();
+        setActiveAdjustEffect(null);
         setActiveEffectDialog({ kind: 'lens' });
+        openOrFocusDocker('properties');
         return;
       }
 
@@ -5448,12 +5511,21 @@ export default function App() {
   // Sync property UI state from canvas selection/modification without mutating Fabric objects or pushing history
   const handleSyncPropertiesFromCanvas = useCallback(
     (newProps: Partial<PropertyState>) => {
-      setProperties((prev) => ({ ...prev, ...newProps }));
+      setProperties((prev) => {
+        let changed = false;
+        for (const key of Object.keys(newProps) as (keyof PropertyState)[]) {
+          if (prev[key] !== newProps[key]) {
+            changed = true;
+            break;
+          }
+        }
+        return changed ? { ...prev, ...newProps } : prev;
+      });
       if (newProps.fill !== undefined) {
-        setCurrentFill(newProps.fill);
+        setCurrentFill((prev) => (prev === newProps.fill ? prev : newProps.fill!));
       }
       if (newProps.stroke !== undefined) {
-        setCurrentStroke(newProps.stroke);
+        setCurrentStroke((prev) => (prev === newProps.stroke ? prev : newProps.stroke!));
       }
     },
     []
@@ -8916,9 +8988,10 @@ export default function App() {
     if (activeDocTab) {
       saveCurrentTabSnapshot(activeDocTab);
     }
-    let newIdx = docTabs.length + 1;
+    const existingTabs = docTabsRef.current;
+    let newIdx = existingTabs.length + 1;
     let newName = `Untitled-${newIdx}`;
-    while (docTabs.includes(newName)) {
+    while (existingTabs.includes(newName)) {
       newIdx++;
       newName = `Untitled-${newIdx}`;
     }
@@ -9467,6 +9540,52 @@ export default function App() {
   const handleTextActionRef = useRef(handleTextAction);
   handleTextActionRef.current = handleTextAction;
 
+  const handleFlattenEffectsToRaster = useCallback(async () => {
+    if (!canvas) return;
+    const active = canvas.getActiveObject();
+    if (!active) {
+      showToast('Select an object with effects to flatten');
+      return;
+    }
+    try {
+      const bound = active.getBoundingRect();
+      const dataUrl = active.toDataURL({
+        format: 'png',
+        multiplier: 2,
+        withoutShadow: false,
+        enableRetinaScaling: false,
+      });
+      const img = await fabric.FabricImage.fromURL(dataUrl);
+      img.set({
+        left: bound.left,
+        top: bound.top,
+        scaleX: bound.width / Math.max(1, img.width || 1),
+        scaleY: bound.height / Math.max(1, img.height || 1),
+        originX: 'left',
+        originY: 'top',
+        objectCaching: false,
+      });
+      ensureObjectId(img, 'Flattened Effect');
+      if (active.type === 'activeselection') {
+        const items = [...(active as fabric.ActiveSelection).getObjects()];
+        canvas.discardActiveObject();
+        items.forEach((o) => canvas.remove(o));
+      } else {
+        canvas.discardActiveObject();
+        canvas.remove(active);
+      }
+      canvas.add(img);
+      canvas.setActiveObject(img);
+      setSelectedObject(img);
+      canvas.requestRenderAll();
+      pushHistory('Flatten Effects');
+      socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+      showToast('Flattened effects into crisp raster object');
+    } catch (err) {
+      console.error('Failed to flatten effects', err);
+    }
+  }, [canvas, pushHistory, showToast]);
+
   // NuraDraw Effects Menu Handler
   const handleEffectAction = useCallback(
     async (action: string, payload?: any) => {
@@ -9481,46 +9600,12 @@ export default function App() {
 
       if (action === 'flatten_effects') {
         if (!active) {
-          showToast('Select an object with effects to flatten');
+          showToast('Select an object first');
           return;
         }
-        try {
-          const bound = active.getBoundingRect();
-          const dataUrl = active.toDataURL({
-            format: 'png',
-            multiplier: 2,
-            withoutShadow: false,
-            enableRetinaScaling: false,
-          });
-          const img = await fabric.FabricImage.fromURL(dataUrl);
-          img.set({
-            left: bound.left,
-            top: bound.top,
-            scaleX: bound.width / Math.max(1, img.width || 1),
-            scaleY: bound.height / Math.max(1, img.height || 1),
-            originX: 'left',
-            originY: 'top',
-            objectCaching: false,
-          });
-          ensureObjectId(img, 'Flattened Effect');
-          if (active.type === 'activeselection') {
-            const items = [...(active as fabric.ActiveSelection).getObjects()];
-            canvas.discardActiveObject();
-            items.forEach((o) => canvas.remove(o));
-          } else {
-            canvas.discardActiveObject();
-            canvas.remove(active);
-          }
-          canvas.add(img);
-          canvas.setActiveObject(img);
-          setSelectedObject(img);
-          canvas.requestRenderAll();
-          pushHistory('Flatten Effects');
-          socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
-          showToast('Flattened effects into crisp raster object');
-        } catch (err) {
-          console.error('Failed to flatten effects', err);
-        }
+        setActiveAdjustEffect(null);
+        setActiveEffectDialog({ kind: 'flatten_effects' });
+        openOrFocusDocker('properties');
         return;
       }
 
@@ -9544,7 +9629,9 @@ export default function App() {
           }
           return;
         }
+        setActiveEffectDialog(null);
         setActiveAdjustEffect(adjustId);
+        openOrFocusDocker('properties');
         return;
       }
 
@@ -9553,11 +9640,13 @@ export default function App() {
           handleOpenImageAdjustmentLab();
           return;
         }
+        setActiveAdjustEffect(null);
         setActiveEffectDialog({
           kind: 'filter',
           category: payload.category || 'Effects',
           effectName: payload.effectName,
         });
+        openOrFocusDocker('properties');
         return;
       }
 
@@ -9571,10 +9660,12 @@ export default function App() {
         action === 'photococktail' ||
         action === 'pointillizer'
       ) {
+        setActiveAdjustEffect(null);
         setActiveEffectDialog({ kind: action });
+        openOrFocusDocker('properties');
       }
     },
-    [canvas, pushHistory, showToast, handleOpenImageAdjustmentLab]
+    [canvas, pushHistory, showToast, handleOpenImageAdjustmentLab, openOrFocusDocker]
   );
 
   // NuraDraw Bitmaps Menu Handler
@@ -9736,14 +9827,14 @@ export default function App() {
 
   // Throttled cursor broadcast
   const lastCursorEmitRef = useRef<number>(0);
-  const handleCursorMove = (pos: { x: number; y: number }) => {
-    setCursorPos(pos);
+  const handleCursorMove = useCallback((pos: { x: number; y: number }) => {
+    setCursorPos((prev) => (prev.x === pos.x && prev.y === pos.y ? prev : pos));
     const now = Date.now();
     if (now - lastCursorEmitRef.current > 40) {
       lastCursorEmitRef.current = now;
       socketService.sendCursor(pos.x, pos.y);
     }
-  };
+  }, []);
 
   // Selection string for status bar
   const selectionLabel = selectedObject
@@ -9783,7 +9874,7 @@ export default function App() {
     : 'bg-[#e1e1e1] border border-[#adadad] hover:bg-[#e5f1fb] hover:border-[#0078d7] text-zinc-900 cursor-pointer transition';
 
   return (
-    <div className={`flex flex-col h-screen w-screen overflow-hidden font-sans ${showPrintPreviewModal ? 'print:bg-white print:h-auto print:w-auto print:overflow-visible print:block' : ''} ${theme === 'dark' ? 'bg-[#484b51]' : 'bg-[#e9eaed]'}`}>
+    <div className={`flex flex-col h-screen w-screen overflow-hidden font-sans ${showPrintPreviewModal ? 'print:bg-white print:h-auto print:w-auto print:overflow-visible print:block' : ''} ${theme === 'dark' ? 'nura-dark-navy bg-[#0A101D] text-[#F1F5F9]' : 'nura-light-frost bg-[#EEF2F7] text-[#0F172A]'}`}>
       {/* Hidden file input for opening projects */}
       <input
         ref={fileInputRef}
@@ -10398,58 +10489,6 @@ export default function App() {
             }`}
           >
             <div className="max-w-5xl w-full space-y-8 my-auto">
-              {/* Header */}
-              <div
-                className={`flex flex-wrap items-center justify-between gap-4 pb-5 border-b ${
-                  theme === 'dark' ? 'border-[#555961]' : 'border-zinc-300'
-                }`}
-              >
-                <div className="flex items-center gap-3.5">
-                  <img
-                    src="/assets/aistudio/favicon_39c2b125.png"
-                    alt="NuraDraw"
-                    className="w-10 h-10 object-contain shrink-0"
-                    draggable={false}
-                  />
-                  <div>
-                    <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
-                      NuraDraw Home
-                    </h1>
-                    <p
-                      className={`text-xs mt-0.5 ${
-                        theme === 'dark' ? 'text-zinc-300' : 'text-zinc-600'
-                      }`}
-                    >
-                      Start a blank vector document, open an existing drawing, or pick up a recent file.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2.5">
-                  <button
-                    onClick={() => setShowTemplateModal(true)}
-                    className={`px-3.5 py-2 text-xs font-medium rounded border transition cursor-pointer whitespace-nowrap ${
-                      theme === 'dark'
-                        ? 'bg-[#494c53] border-[#61656f] text-zinc-200 hover:bg-[#545860]'
-                        : 'bg-white border-zinc-300 text-zinc-700 hover:bg-zinc-50'
-                    }`}
-                  >
-                    Templates
-                  </button>
-                  {docTabs.length > 0 && activeDocTab && (
-                    <button
-                      onClick={() => {
-                        setShow3DModelingTab(false);
-                        setShowWelcomeScreen(false);
-                      }}
-                      className="px-4 py-2 bg-[#0078d7] hover:bg-[#0063b1] text-white text-xs font-semibold rounded transition cursor-pointer whitespace-nowrap"
-                    >
-                      Open {activeDocTab}
-                    </button>
-                  )}
-                </div>
-              </div>
-
               {/* Primary Page-Icon Shortcuts: New File · Open File · Recent File */}
               <section aria-label="Quick Start Shortcuts">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
@@ -10767,7 +10806,7 @@ export default function App() {
                               </text>
                             </svg>
                             <img
-                              src="/assets/aistudio/favicon_39c2b125.png"
+                              src="/assets/aistudio/file_icon_4603f4b9.png"
                               alt=""
                               className="w-5 h-5 object-contain absolute left-1/2 top-[44%] -translate-x-1/2 -translate-y-1/2 pointer-events-none"
                               draggable={false}
@@ -10867,7 +10906,7 @@ export default function App() {
                         }`}
                       >
                         <img
-                          src="/assets/aistudio/favicon_39c2b125.png"
+                          src="/assets/aistudio/file_icon_4603f4b9.png"
                           alt=""
                           className="w-4 h-4 object-contain shrink-0"
                           draggable={false}
@@ -10930,6 +10969,22 @@ export default function App() {
           onResetDockers={resetDockers}
           onOpenAiSettings={() => openSettings('ai')}
           activeTool={activeTool}
+          activeEffectDialog={activeEffectDialog}
+          onCloseEffectDialog={() => setActiveEffectDialog(null)}
+          activeAdjustEffect={activeAdjustEffect}
+          onCloseAdjustEffect={() => setActiveAdjustEffect(null)}
+          documentUnit={pageConfig.units}
+          onFlattenToRaster={handleFlattenEffectsToRaster}
+          onEffectUpdated={(label, replacement) => {
+            pushHistory(label);
+            const activeAfter = replacement || canvas?.getActiveObject() || null;
+            setSelectedObject(activeAfter);
+            syncSelectedObjectProperties(activeAfter);
+            if (canvas) {
+              socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+            }
+          }}
+          onToast={showToast}
           onRefresh={() => {
             if (canvas) {
               const pSt = parametricStateRef.current;
@@ -11155,40 +11210,6 @@ export default function App() {
           }
           showToast('Fitted text to path');
         }}
-      />
-
-      {/* Effects Menu Dialogs (Bevel, Blend, Contour, Envelope, Extrude, Lens, PhotoCocktail, Pointillizer & Filters) */}
-      <EffectToolsModal
-        dialog={activeEffectDialog}
-        onClose={() => setActiveEffectDialog(null)}
-        canvas={canvas}
-        selectedObject={selectedObject}
-        theme={theme}
-        onCanvasUpdated={(label) => {
-          pushHistory(label);
-          setSelectedObject(canvas?.getActiveObject() || null);
-          if (canvas) {
-            socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
-          }
-        }}
-        onToast={showToast}
-      />
-
-      {/* Effects -> Adjust Full Suite Modal */}
-      <AdjustEffectModal
-        effectId={activeAdjustEffect}
-        onClose={() => setActiveAdjustEffect(null)}
-        canvas={canvas}
-        selectedObject={selectedObject}
-        theme={theme}
-        onCanvasUpdated={(label, replacement) => {
-          pushHistory(label);
-          setSelectedObject(replacement || canvas?.getActiveObject() || null);
-          if (canvas) {
-            socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
-          }
-        }}
-        onToast={showToast}
       />
 
       {/* Bitmaps Menu Dialogs (Edit Bitmap, Resample, Manually Inflate, Centerline/Outline Trace, Bitmap Mask) */}

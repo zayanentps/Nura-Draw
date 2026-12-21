@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-/* 70% Black Charcoal Dark Theme Overrides for NuraDraw Command & Property Bars */
+/* Deep Navy-Slate Dark Theme Overrides for NuraDRAW Command & Property Bars */
 .nura-dark-bar {
   color: #f1f5f9;
 }
@@ -10,7 +10,7 @@
 .nura-dark-bar .text-zinc-700,
 .nura-dark-bar .text-zinc-600,
 .nura-dark-bar .text-zinc-500 {
-  color: #e2e8f0;
+  color: #94a3b8;
 }
 
 /* Keep crisp dark text inside light input/select boxes and light pill containers */
@@ -26,15 +26,522 @@
 .nura-dark-bar .bg-\[\#cce8ff\] *,
 .nura-dark-bar .bg-\[\#dcfce7\],
 .nura-dark-bar .bg-\[\#dcfce7\] * {
-  color: #18181b;
+  color: #0f172a;
 }
 
 .nura-dark-bar button:not([class*="bg-white"]):not([class*="bg-[#"]):hover {
-  background-color: #60646d;
+  background-color: #1a2742;
 }
 
 .nura-dark-bar .bg-\[\#c2c5cb\] {
-  background-color: #6b707a;
+  background-color: #2b3b59;
+}
+
+/* ==========================================================================
+   Deep Navy-Slate Dark Theme (Icon-matched Blue-Indigo #3B6EF5 & Teal #14B8A6)
+   Scoped strictly to .nura-dark-navy so .nura-light-frost & print stay intact
+   ========================================================================== */
+.nura-dark-navy {
+  --dn-app-bg: #0a101d;
+  --dn-panel-bg: #111a2e;
+  --dn-elevated-bg: #1a2742;
+  --dn-border: #2b3b59;
+  --dn-text-primary: #f1f5f9;
+  --dn-text-secondary: #94a3b8;
+  --dn-accent: #3b6ef5;
+  --dn-accent-hover: #5b87f7;
+  --dn-accent-secondary: #14b8a6;
+  --dn-desk-bg: #060a12;
+  --dn-status-amber: #f59e0b;
+  --dn-status-rose: #f43f5e;
+  background-color: var(--dn-app-bg);
+  color: var(--dn-text-primary);
+}
+
+/* App Background — Deep Navy-Slate (#0A101D) */
+.nura-dark-navy .bg-\[\#3b3e44\],
+.nura-dark-navy .bg-\[\#3d4046\],
+.nura-dark-navy .bg-\[\#36393f\],
+.nura-dark-navy .bg-\[\#31343a\],
+.nura-dark-navy .bg-\[\#25282e\],
+.nura-dark-navy .bg-\[\#24272b\],
+.nura-dark-navy .bg-\[\#26292e\],
+.nura-dark-navy .bg-\[\#2a2d33\],
+.nura-dark-navy .bg-\[\#2a2d32\],
+.nura-dark-navy .bg-\[\#353940\],
+.nura-dark-navy .bg-\[\#383b41\],
+.nura-dark-navy .bg-\[\#3c3f45\] {
+  background-color: #0a101d;
+}
+
+/* Panels / Dockers / Toolbars — Navy Panel (#111A2E) */
+.nura-dark-navy .bg-\[\#484b51\],
+.nura-dark-navy .bg-\[\#4d5056\],
+.nura-dark-navy .bg-\[\#46494f\],
+.nura-dark-navy .bg-\[\#45484e\],
+.nura-dark-navy .bg-\[\#44474d\],
+.nura-dark-navy .bg-\[\#43464c\],
+.nura-dark-navy .bg-\[\#464a52\],
+.nura-dark-navy .bg-\[\#474a50\],
+.nura-dark-navy .bg-\[\#494c53\],
+.nura-dark-navy .bg-\[\#494d55\],
+.nura-dark-navy .bg-\[\#3d4047\],
+.nura-dark-navy .bg-\[\#3e4147\],
+.nura-dark-navy .bg-\[\#545860\],
+.nura-dark-navy .bg-\[\#4f5259\],
+.nura-dark-navy .bg-\[\#4f535b\] {
+  background-color: #111a2e;
+}
+
+/* Elevated Cards / Hover / Inputs / Modals — Navy Elevated (#1A2742) */
+.nura-dark-navy .bg-\[\#4e5157\],
+.nura-dark-navy .bg-\[\#565a62\],
+.nura-dark-navy .bg-\[\#575b63\],
+.nura-dark-navy .bg-\[\#5a5e66\],
+.nura-dark-navy .bg-\[\#5c6068\],
+.nura-dark-navy .bg-\[\#5d616a\],
+.nura-dark-navy .bg-\[\#646870\],
+.nura-dark-navy .bg-\[\#33363c\] {
+  background-color: #1a2742;
+}
+
+/* Hairline Borders — (#2B3B59) */
+.nura-dark-navy .border-\[\#6a6e77\],
+.nura-dark-navy .border-\[\#646870\],
+.nura-dark-navy .border-\[\#686c75\],
+.nura-dark-navy .border-\[\#60646c\],
+.nura-dark-navy .border-\[\#61656f\],
+.nura-dark-navy .border-\[\#616670\],
+.nura-dark-navy .border-\[\#5f646e\],
+.nura-dark-navy .border-\[\#5f636b\],
+.nura-dark-navy .border-\[\#5d616a\],
+.nura-dark-navy .border-\[\#595d66\],
+.nura-dark-navy .border-\[\#565a62\],
+.nura-dark-navy .border-\[\#555961\],
+.nura-dark-navy .border-\[\#555a64\],
+.nura-dark-navy .border-\[\#52565e\],
+.nura-dark-navy .border-\[\#525660\],
+.nura-dark-navy .border-\[\#4b4f58\],
+.nura-dark-navy .border-\[\#6c7079\],
+.nura-dark-navy .border-\[\#6c717a\],
+.nura-dark-navy .border-\[\#6b707a\],
+.nura-dark-navy .border-\[\#6e737d\],
+.nura-dark-navy .border-\[\#707070\],
+.nura-dark-navy .border-\[\#767a84\],
+.nura-dark-navy .border-\[\#7c7e83\],
+.nura-dark-navy .border-zinc-700,
+.nura-dark-navy .border-zinc-600 {
+  border-color: #2b3b59;
+}
+
+/* Text — Primary (#F1F5F9) & Secondary (#94A3B8) */
+.nura-dark-navy .text-zinc-100,
+.nura-dark-navy .text-zinc-200 {
+  color: #f1f5f9;
+}
+
+.nura-dark-navy .text-zinc-300,
+.nura-dark-navy .text-zinc-400,
+.nura-dark-navy .text-zinc-500 {
+  color: #94a3b8;
+}
+
+/* Primary Accent — Blue-Indigo (#3B6EF5) */
+.nura-dark-navy .bg-\[\#0078d7\],
+.nura-dark-navy .bg-\[\#0078d4\] {
+  background-color: #3b6ef5;
+}
+
+.nura-dark-navy .bg-\[\#0078d7\]\/10 {
+  background-color: rgba(59, 110, 245, 0.12);
+}
+
+.nura-dark-navy .bg-\[\#0078d7\]\/12 {
+  background-color: rgba(59, 110, 245, 0.14);
+}
+
+.nura-dark-navy .bg-\[\#0078d7\]\/15 {
+  background-color: rgba(59, 110, 245, 0.18);
+}
+
+.nura-dark-navy .bg-\[\#0078d7\]\/20 {
+  background-color: rgba(59, 110, 245, 0.22);
+}
+
+.nura-dark-navy .bg-\[\#0078d7\]\/25,
+.nura-dark-navy .bg-\[\#0078d4\]\/30,
+.nura-dark-navy .bg-\[\#0078d7\]\/30 {
+  background-color: rgba(59, 110, 245, 0.28);
+}
+
+.nura-dark-navy .border-\[\#0078d7\],
+.nura-dark-navy .border-\[\#50e6ff\]\/70 {
+  border-color: #3b6ef5;
+}
+
+.nura-dark-navy .border-\[\#005a9e\],
+.nura-dark-navy .border-\[\#7da2ce\] {
+  border-color: #5b87f7;
+}
+
+.nura-dark-navy .text-\[\#0078d7\],
+.nura-dark-navy .text-sky-300,
+.nura-dark-navy .text-sky-400 {
+  color: #5b87f7;
+}
+
+.nura-dark-navy .accent-\[\#0078d7\] {
+  accent-color: #3b6ef5;
+}
+
+.nura-dark-navy .ring-\[\#0078d7\] {
+  --tw-ring-color: #3b6ef5;
+}
+
+.nura-dark-navy .ring-\[\#0078d7\]\/30 {
+  --tw-ring-color: rgba(59, 110, 245, 0.35);
+}
+
+/* Secondary Accent (subtle highlights / badges) — Teal (#14B8A6) */
+.nura-dark-navy .text-\[\#50e6ff\],
+.nura-dark-navy .text-teal-400,
+.nura-dark-navy .text-emerald-400,
+.nura-dark-navy .text-emerald-500 {
+  color: #14b8a6;
+}
+
+.nura-dark-navy .bg-emerald-400,
+.nura-dark-navy .bg-emerald-500,
+.nura-dark-navy .bg-teal-500 {
+  background-color: #14b8a6;
+}
+
+.nura-dark-navy .text-amber-300,
+.nura-dark-navy .text-amber-400,
+.nura-dark-navy .text-amber-500 {
+  color: #f59e0b;
+}
+
+.nura-dark-navy .text-rose-400,
+.nura-dark-navy .text-rose-500,
+.nura-dark-navy .text-red-400 {
+  color: #f43f5e;
+}
+
+/* Hover States — Navy Elevated (#1A2742) & Blue-Indigo Bright */
+.nura-dark-navy .hover\:bg-\[\#0078d7\]:hover {
+  background-color: #3b6ef5;
+}
+
+.nura-dark-navy .hover\:bg-\[\#0063b1\]:hover {
+  background-color: #2f5ee0;
+}
+
+.nura-dark-navy .hover\:border-\[\#0078d7\]:hover,
+.nura-dark-navy .focus\:border-\[\#0078d7\]:focus {
+  border-color: #5b87f7;
+}
+
+.nura-dark-navy .hover\:border-\[\#767a84\]:hover {
+  border-color: #3c5076;
+}
+
+.nura-dark-navy .hover\:bg-\[\#50545d\]:hover,
+.nura-dark-navy .hover\:bg-\[\#505561\]:hover,
+.nura-dark-navy .hover\:bg-\[\#52565e\]:hover,
+.nura-dark-navy .hover\:bg-\[\#525761\]:hover,
+.nura-dark-navy .hover\:bg-\[\#545860\]:hover,
+.nura-dark-navy .hover\:bg-\[\#575b63\]:hover,
+.nura-dark-navy .hover\:bg-\[\#585c64\]:hover,
+.nura-dark-navy .hover\:bg-\[\#5a5e67\]:hover,
+.nura-dark-navy .hover\:bg-\[\#5b5f67\]:hover,
+.nura-dark-navy .hover\:bg-\[\#5c6068\]:hover,
+.nura-dark-navy .hover\:bg-\[\#5e636d\]:hover,
+.nura-dark-navy .hover\:bg-\[\#61656e\]:hover,
+.nura-dark-navy .hover\:bg-\[\#62666f\]:hover,
+.nura-dark-navy .hover\:bg-\[\#646972\]:hover,
+.nura-dark-navy .hover\:bg-\[\#666a73\]:hover,
+.nura-dark-navy .hover\:bg-zinc-700:hover {
+  background-color: #1a2742;
+}
+
+/* Focus Rings */
+.nura-dark-navy input:focus-visible,
+.nura-dark-navy select:focus-visible,
+.nura-dark-navy textarea:focus-visible {
+  outline-color: #3b6ef5;
+}
+
+/* Scrollbars — Deep Navy-Slate & Hairline Border */
+.nura-dark-navy ::-webkit-scrollbar-track {
+  background: #0a101d;
+}
+
+.nura-dark-navy ::-webkit-scrollbar-thumb {
+  background: #2b3b59;
+  border-radius: 9999px;
+}
+
+.nura-dark-navy ::-webkit-scrollbar-thumb:hover {
+  background: #3c5076;
+}
+
+/* ==========================================================================
+   Cool Frost / Ice Slate Light Theme (Icon-matched Blue #2563EB & Teal #0D9488)
+   Scoped strictly to .nura-light-frost so dark mode & print output stay intact
+   ========================================================================== */
+.nura-light-frost {
+  --cf-app-bg: #eef2f7;
+  --cf-panel-bg: #f8fafc;
+  --cf-elevated-bg: #ffffff;
+  --cf-border: #cbd5e1;
+  --cf-border-soft: #dce4ee;
+  --cf-text-primary: #0f172a;
+  --cf-text-secondary: #475569;
+  --cf-accent: #2563eb;
+  --cf-accent-hover: #1d4ed8;
+  --cf-accent-secondary: #0d9488;
+  --cf-desk-bg: #e2e8f0;
+  background-color: var(--cf-app-bg);
+  color: var(--cf-text-primary);
+}
+
+/* App Background & Chrome Surfaces — Cool Frost (#EEF2F7) & Panels (#F8FAFC) */
+.nura-light-frost .bg-\[\#f5f5f7\],
+.nura-light-frost .bg-\[\#f4f5f7\],
+.nura-light-frost .bg-\[\#f4f4f6\],
+.nura-light-frost .bg-\[\#f3f4f6\],
+.nura-light-frost .bg-\[\#f1f5f9\] {
+  background-color: #f8fafc;
+}
+
+.nura-light-frost .bg-\[\#f0f1f3\],
+.nura-light-frost .bg-\[\#f0f0f2\],
+.nura-light-frost .bg-\[\#f0f0f0\],
+.nura-light-frost .bg-\[\#ededef\],
+.nura-light-frost .bg-\[\#ebecee\],
+.nura-light-frost .bg-\[\#e9eaec\],
+.nura-light-frost .bg-\[\#e9eaed\] {
+  background-color: #eef2f7;
+}
+
+.nura-light-frost .bg-\[\#e6e8ec\],
+.nura-light-frost .bg-\[\#e6e6e6\],
+.nura-light-frost .bg-\[\#e4e5e8\],
+.nura-light-frost .bg-\[\#e5e7eb\],
+.nura-light-frost .bg-\[\#e1e1e1\],
+.nura-light-frost .bg-\[\#dfe2e6\],
+.nura-light-frost .bg-\[\#d4d6da\] {
+  background-color: #e2e8f0;
+}
+
+.nura-light-frost .bg-\[\#c9d0d8\],
+.nura-light-frost .bg-\[\#c2c5cb\] {
+  background-color: #cbd5e1;
+}
+
+/* Soft active/highlight tints -> crisp ice-blue tints */
+.nura-light-frost .bg-\[\#e5f1fb\],
+.nura-light-frost .bg-\[\#e5f3ff\],
+.nura-light-frost .bg-\[\#e0f2fe\] {
+  background-color: #eff6ff;
+}
+
+.nura-light-frost .bg-\[\#cce8ff\],
+.nura-light-frost .bg-\[\#dbeafe\],
+.nura-light-frost .bg-\[\#d0e1f9\] {
+  background-color: #dbeafe;
+}
+
+/* Borders — Ice Slate (#CBD5E1) */
+.nura-light-frost .border-\[\#dcdee2\],
+.nura-light-frost .border-\[\#dcdcdc\],
+.nura-light-frost .border-\[\#d8dadd\],
+.nura-light-frost .border-\[\#d0d3d8\],
+.nura-light-frost .border-\[\#cfd1d6\],
+.nura-light-frost .border-zinc-200 {
+  border-color: #dce4ee;
+}
+
+.nura-light-frost .border-\[\#c5c8cf\],
+.nura-light-frost .border-\[\#c4c8cf\],
+.nura-light-frost .border-\[\#c4c8d0\],
+.nura-light-frost .border-\[\#c2c5cb\],
+.nura-light-frost .border-\[\#c0c2c6\],
+.nura-light-frost .border-\[\#c8cad0\],
+.nura-light-frost .border-\[\#c8cacf\],
+.nura-light-frost .border-\[\#d4d4d8\],
+.nura-light-frost .border-\[\#b5b8bd\],
+.nura-light-frost .border-zinc-300 {
+  border-color: #cbd5e1;
+}
+
+.nura-light-frost .border-\[\#abadb3\],
+.nura-light-frost .border-\[\#adadad\],
+.nura-light-frost .border-\[\#ababab\],
+.nura-light-frost .border-\[\#9a9ea4\] {
+  border-color: #94a3b8;
+}
+
+.nura-light-frost .border-\[\#99d1ff\] {
+  border-color: #93c5fd;
+}
+
+/* Text — Primary (#0F172A) & Secondary (#475569) */
+.nura-light-frost .text-zinc-900,
+.nura-light-frost .text-zinc-800 {
+  color: #0f172a;
+}
+
+.nura-light-frost .text-zinc-700,
+.nura-light-frost .text-zinc-600,
+.nura-light-frost .text-zinc-500 {
+  color: #475569;
+}
+
+/* Primary Accent — Blue (#2563EB) */
+.nura-light-frost .bg-\[\#0078d7\] {
+  background-color: #2563eb;
+}
+
+.nura-light-frost .bg-\[\#0078d7\]\/10 {
+  background-color: rgba(37, 99, 235, 0.1);
+}
+
+.nura-light-frost .bg-\[\#0078d7\]\/12 {
+  background-color: rgba(37, 99, 235, 0.12);
+}
+
+.nura-light-frost .bg-\[\#0078d7\]\/15 {
+  background-color: rgba(37, 99, 235, 0.15);
+}
+
+.nura-light-frost .bg-\[\#0078d7\]\/20 {
+  background-color: rgba(37, 99, 235, 0.2);
+}
+
+.nura-light-frost .bg-\[\#0078d7\]\/25 {
+  background-color: rgba(37, 99, 235, 0.25);
+}
+
+.nura-light-frost .bg-\[\#0078d7\]\/30 {
+  background-color: rgba(37, 99, 235, 0.3);
+}
+
+.nura-light-frost .border-\[\#0078d7\] {
+  border-color: #2563eb;
+}
+
+.nura-light-frost .border-\[\#005a9e\] {
+  border-color: #1d4ed8;
+}
+
+.nura-light-frost .text-\[\#0078d7\],
+.nura-light-frost .text-\[\#0066cc\],
+.nura-light-frost .text-blue-600 {
+  color: #2563eb;
+}
+
+.nura-light-frost .text-\[\#005a9e\],
+.nura-light-frost .text-blue-700 {
+  color: #1d4ed8;
+}
+
+.nura-light-frost .accent-\[\#0078d7\] {
+  accent-color: #2563eb;
+}
+
+.nura-light-frost .ring-\[\#0078d7\] {
+  --tw-ring-color: #2563eb;
+}
+
+.nura-light-frost .ring-\[\#0078d7\]\/30 {
+  --tw-ring-color: rgba(37, 99, 235, 0.3);
+}
+
+/* Secondary Accent — Teal (#0D9488) */
+.nura-light-frost .text-teal-600,
+.nura-light-frost .text-emerald-600,
+.nura-light-frost .text-emerald-700 {
+  color: #0d9488;
+}
+
+.nura-light-frost .bg-emerald-500,
+.nura-light-frost .bg-emerald-600,
+.nura-light-frost .bg-teal-600 {
+  background-color: #0d9488;
+}
+
+/* Hover States */
+.nura-light-frost .hover\:bg-\[\#0078d7\]:hover {
+  background-color: #2563eb;
+}
+
+.nura-light-frost .hover\:bg-\[\#0063b1\]:hover {
+  background-color: #1d4ed8;
+}
+
+.nura-light-frost .hover\:border-\[\#0078d7\]:hover,
+.nura-light-frost .focus\:border-\[\#0078d7\]:focus {
+  border-color: #2563eb;
+}
+
+.nura-light-frost .hover\:border-\[\#99d1ff\]:hover {
+  border-color: #60a5fa;
+}
+
+.nura-light-frost .hover\:border-\[\#adadad\]:hover {
+  border-color: #94a3b8;
+}
+
+.nura-light-frost .hover\:bg-\[\#e5f1fb\]:hover,
+.nura-light-frost .hover\:bg-\[\#e5f3ff\]:hover {
+  background-color: #eff6ff;
+}
+
+.nura-light-frost .hover\:bg-\[\#cce8ff\]:hover {
+  background-color: #dbeafe;
+}
+
+.nura-light-frost .hover\:bg-\[\#dbe0e6\]:hover,
+.nura-light-frost .hover\:bg-\[\#dbe0e5\]:hover,
+.nura-light-frost .hover\:bg-\[\#e1e4e8\]:hover {
+  background-color: #e2e8f0;
+}
+
+.nura-light-frost .hover\:bg-\[\#c9ced4\]:hover,
+.nura-light-frost .hover\:bg-\[\#d8dadf\]:hover,
+.nura-light-frost .hover\:bg-\[\#d8d8d8\]:hover,
+.nura-light-frost .hover\:bg-\[\#d5d8de\]:hover,
+.nura-light-frost .hover\:bg-\[\#d4d6dc\]:hover,
+.nura-light-frost .hover\:bg-\[\#dcdcdc\]:hover {
+  background-color: #d8e1ec;
+}
+
+.nura-light-frost .hover\:bg-zinc-50:hover,
+.nura-light-frost .hover\:bg-zinc-100:hover {
+  background-color: #f1f5f9;
+}
+
+/* Form controls & crisp focus rings */
+.nura-light-frost input:focus-visible,
+.nura-light-frost select:focus-visible,
+.nura-light-frost textarea:focus-visible {
+  outline-color: #2563eb;
+}
+
+/* Scrollbars tuned for Cool Frost light chrome */
+.nura-light-frost ::-webkit-scrollbar-track {
+  background: #eef2f7;
+}
+
+.nura-light-frost ::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+
+.nura-light-frost ::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
 }
 
 @page {

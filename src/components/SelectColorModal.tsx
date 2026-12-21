@@ -264,13 +264,18 @@ export const SelectColorModal: React.FC<SelectColorModalProps> = ({
     }
   };
 
+  const updateSquareRef = useRef(updateFromSquarePointer);
+  updateSquareRef.current = updateFromSquarePointer;
+  const updateBarRef = useRef(updateFromBarPointer);
+  updateBarRef.current = updateFromBarPointer;
+
   useEffect(() => {
     if (!isOpen) return;
     const onPointerMove = (e: PointerEvent) => {
       if (draggingSquareRef.current) {
-        updateFromSquarePointer(e.clientX, e.clientY);
+        updateSquareRef.current(e.clientX, e.clientY);
       } else if (draggingBarRef.current) {
-        updateFromBarPointer(e.clientX);
+        updateBarRef.current(e.clientX);
       }
     };
     const onPointerUp = () => {
@@ -283,7 +288,7 @@ export const SelectColorModal: React.FC<SelectColorModalProps> = ({
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
     };
-  });
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

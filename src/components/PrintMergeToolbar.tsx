@@ -24,6 +24,8 @@ interface PrintMergeToolbarProps {
   theme?: ThemeMode;
 }
 
+const EMPTY_FIELDS: string[] = [];
+
 export const PrintMergeToolbar: React.FC<PrintMergeToolbarProps> = ({
   dataset,
   visible,
@@ -52,14 +54,14 @@ export const PrintMergeToolbar: React.FC<PrintMergeToolbarProps> = ({
   });
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
-  const fields = dataset?.fields || [];
+  const fields = dataset?.fields || EMPTY_FIELDS;
   const hasDataset = Boolean(dataset && fields.length > 0);
   const activeRecordsCount = dataset ? getActiveMergeRecords(dataset).length : 0;
 
   useEffect(() => {
     if (fields.length > 0 && !fields.includes(selectedField)) {
       setSelectedField(fields[0]);
-    } else if (fields.length === 0) {
+    } else if (fields.length === 0 && selectedField !== '') {
       setSelectedField('');
     }
   }, [fields, selectedField]);

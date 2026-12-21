@@ -218,6 +218,7 @@ interface AdjustEffectModalProps {
   theme?: ThemeMode;
   onCanvasUpdated: (label: string, replacement?: fabric.FabricObject) => void;
   onToast?: (msg: string) => void;
+  inline?: boolean;
 }
 
 const SliderRow: React.FC<{
@@ -259,6 +260,7 @@ export const AdjustEffectModal: React.FC<AdjustEffectModalProps> = ({
   theme = 'light',
   onCanvasUpdated,
   onToast,
+  inline = false,
 }) => {
   const isDark = theme === 'dark';
 
@@ -586,36 +588,39 @@ export const AdjustEffectModal: React.FC<AdjustEffectModalProps> = ({
     }));
   };
 
-  return (
+  const panelContent = (
     <div
-      className="fixed inset-0 z-[75] flex items-center justify-center bg-black/35 select-none font-sans"
-      onMouseDown={(e) => e.stopPropagation()}
+      className={
+        inline
+          ? `w-full flex flex-col border-b text-[12px] ${panelCls}`
+          : `w-[720px] max-w-[96vw] border shadow-2xl text-[12px] ${panelCls}`
+      }
     >
-      <div className={`w-[720px] max-w-[96vw] border shadow-2xl text-[12px] ${panelCls}`}>
-        {/* Title Bar */}
-        <div
-          className={`h-[32px] px-3 flex items-center justify-between border-b ${
-            isDark ? 'bg-[#3d4046] border-[#646870]' : 'bg-white border-[#dcdcdc]'
-          }`}
+      {/* Title Bar */}
+      <div
+        className={`h-[30px] px-3 flex items-center justify-between border-b ${
+          isDark ? 'bg-[#3d4046] border-[#646870]' : 'bg-white border-[#dcdcdc]'
+        }`}
+      >
+        <span className="font-semibold flex items-center gap-1.5 truncate pr-2">
+          <SlidersHorizontal className="w-3.5 h-3.5 text-[#0078d7] shrink-0" />
+          <span className="truncate">Adjust — {ADJUST_TITLES[effectId]}</span>
+        </span>
+        <button
+          type="button"
+          title="Close adjustment properties"
+          onClick={onClose}
+          className="w-6 h-6 -mr-1 flex items-center justify-center rounded-xs hover:bg-[#e81123] hover:text-white transition-colors shrink-0 cursor-pointer"
         >
-          <span className="font-semibold flex items-center gap-2">
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[#0078d7]" />
-            Adjust — {ADJUST_TITLES[effectId]}
-          </span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-7 h-7 -mr-1.5 flex items-center justify-center hover:bg-[#e81123] hover:text-white transition-colors"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
 
-        {/* Main Split Layout: Live Preview Left, Controls Right */}
-        <div className="p-4 grid grid-cols-12 gap-4">
-          {/* Left Preview Pane */}
-          <div className="col-span-6 flex flex-col gap-2">
-            <div className="w-full h-72 bg-[#2b2d31] border border-zinc-500 flex items-center justify-center overflow-hidden relative p-2">
+      {/* Main Layout: Stacked inside Properties docker, split side-by-side in modal */}
+      <div className={inline ? 'p-3 flex flex-col gap-3' : 'p-4 grid grid-cols-12 gap-4'}>
+        {/* Preview Pane */}
+        <div className={inline ? 'flex flex-col gap-2' : 'col-span-6 flex flex-col gap-2'}>
+          <div className={`w-full ${inline ? 'h-40' : 'h-72'} bg-[#2b2d31] border border-zinc-500 flex items-center justify-center overflow-hidden relative p-2`}>
               {previewSrcCanvas ? (
                 <canvas
                   ref={previewOutRef}
@@ -675,7 +680,7 @@ export const AdjustEffectModal: React.FC<AdjustEffectModalProps> = ({
           </div>
 
           {/* Right Tool-Specific Controls */}
-          <div className="col-span-6 flex flex-col justify-between space-y-3 max-h-[340px] overflow-y-auto pr-1">
+          <div className={inline ? 'flex flex-col justify-between space-y-3' : 'col-span-6 flex flex-col justify-between space-y-3 max-h-[340px] overflow-y-auto pr-1'}>
             {effectId === 'levels' && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
@@ -1200,7 +1205,7 @@ export const AdjustEffectModal: React.FC<AdjustEffectModalProps> = ({
         </div>
 
         {/* Footer Buttons */}
-        <div className="px-4 pb-3 pt-1 flex items-center justify-end gap-2 border-t border-zinc-400/30">
+        <div className={`${inline ? 'px-3 pb-3 pt-2' : 'px-4 pb-3 pt-1'} flex items-center justify-end gap-2 border-t border-zinc-400/30`}>
           <button
             type="button"
             disabled={!selectedObject || !fullSrcCanvas || isApplying}
@@ -1212,12 +1217,28 @@ export const AdjustEffectModal: React.FC<AdjustEffectModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-[78px] h-[25px] bg-[#e1e1e1] hover:bg-[#e5f1fb] border border-[#adadad] hover:border-[#0078d7] text-[#111] text-[12px] cursor-pointer"
+            className={`w-[78px] h-[25px] border text-[12px] cursor-pointer ${
+              isDark
+                ? 'bg-[#3e4147] hover:bg-[#52565e] border-[#686c75] text-zinc-100'
+                : 'bg-[#e1e1e1] hover:bg-[#e5f1fb] border-[#adadad] hover:border-[#0078d7] text-[#111]'
+            }`}
           >
             Cancel
           </button>
         </div>
-      </div>
+    </div>
+  );
+
+  if (inline) {
+    return panelContent;
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-[75] flex items-center justify-center bg-black/35 select-none font-sans"
+      onMouseDown={(e) => e.stopPropagation()}
+    >
+      {panelContent}
     </div>
   );
 };

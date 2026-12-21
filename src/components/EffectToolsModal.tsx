@@ -16,9 +16,92 @@ import {
   sampleCanvasPixelHex,
 } from '../utils/embossHelpers';
 import { EmbossControlsPanel } from './EmbossControlsPanel';
+import {
+  DEFAULT_ROTATE3D_PARAMS,
+  Rotate3DParams,
+  applyRotate3DParamsToTarget,
+  applyRotate3DToCanvas,
+  extractTargetRotate3DForUi,
+  removeRotate3DFromTarget,
+} from '../utils/rotate3dHelpers';
+import { Rotate3DControlsPanel } from './Rotate3DControlsPanel';
+import {
+  CylinderParams,
+  DEFAULT_CYLINDER_PARAMS,
+  applyCylinderParamsToTarget,
+  applyCylinderToCanvas,
+  extractTargetCylinderForUi,
+  removeCylinderFromTarget,
+} from '../utils/cylinderHelpers';
+import { CylinderControlsPanel } from './CylinderControlsPanel';
+import {
+  DEFAULT_PAGE_CURL_PARAMS,
+  PageCurlParams,
+  applyPageCurlParamsToTarget,
+  applyPageCurlToCanvas,
+  extractTargetPageCurlForUi,
+  removePageCurlFromTarget,
+} from '../utils/pageCurlHelpers';
+import { PageCurlControlsPanel } from './PageCurlControlsPanel';
+import {
+  DEFAULT_PINCH_PUNCH_PARAMS,
+  PinchPunchParams,
+  applyPinchPunchParamsToTarget,
+  applyPinchPunchToCanvas,
+  extractTargetPinchPunchForUi,
+  removePinchPunchFromTarget,
+} from '../utils/pinchPunchHelpers';
+import { PinchPunchControlsPanel } from './PinchPunchControlsPanel';
+import {
+  DEFAULT_SPHERE_PARAMS,
+  SphereParams,
+  applySphereParamsToTarget,
+  applySphereToCanvas,
+  extractTargetSphereForUi,
+  removeSphereFromTarget,
+} from '../utils/sphereHelpers';
+import { SphereControlsPanel } from './SphereControlsPanel';
+import {
+  DEFAULT_ZIG_ZAG_PARAMS,
+  ZigZagParams,
+  applyZigZagParamsToTarget,
+  applyZigZagToCanvas,
+  extractTargetZigZagForUi,
+  removeZigZagFromTarget,
+} from '../utils/zigZagHelpers';
+import { ZigZagControlsPanel } from './ZigZagControlsPanel';
+import { CornersPropertiesPanel } from './CornersPropertiesPanel';
+import {
+  CornersConfig,
+  DEFAULT_CORNERS_CONFIG,
+  applyCornersToCanvasSelection,
+  canApplyCornersToObject,
+  extractExistingCornersConfig,
+} from '../utils/cornersEngine';
+import { UnitType } from '../utils/units';
+import {
+  BlurEffectId,
+  BlurEffectParams,
+  DEFAULT_BLUR_PARAMS,
+  FeatherEdgeMode,
+  RadialBlurMode,
+  applyBlurEffect,
+  detectBlurEffectId,
+  getBlurAmountLabel,
+} from '../utils/blurEffectsEngine';
+import {
+  CameraEffectId,
+  CameraEffectsState,
+  applyCameraEffect,
+  createDefaultCameraState,
+  detectCameraEffectId,
+  isCameraEffectEnabled,
+} from '../utils/cameraEffectsEngine';
+import { CameraControlsPanel, LightingPreviewOverlay } from './CameraControlsPanel';
 
 export type EffectDialogState =
   | null
+  | { kind: 'flatten_effects' }
   | { kind: 'bevel' }
   | { kind: 'blend' }
   | { kind: 'contour' }
@@ -35,8 +118,11 @@ interface EffectToolsModalProps {
   canvas: fabric.Canvas | null;
   selectedObject: fabric.FabricObject | null;
   theme?: ThemeMode;
+  documentUnit?: UnitType;
+  onFlattenToRaster?: () => void;
   onCanvasUpdated: (label: string) => void;
   onToast?: (msg: string) => void;
+  inline?: boolean;
 }
 
 function interpolateHex(hexA: string, hexB: string, t: number): string {
@@ -1603,12 +1689,16 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
   canvas,
   selectedObject,
   theme = 'light',
+  documentUnit = 'in',
+  onFlattenToRaster,
   onCanvasUpdated,
   onToast,
+  inline = false,
 }) => {
   const isDark = theme === 'dark';
 
   // Vector Effect States
+  const [cornersConfig, setCornersConfig] = useState<CornersConfig>({ ...DEFAULT_CORNERS_CONFIG });
   const [steps, setSteps] = useState(5);
   const [offsetPx, setOffsetPx] = useState(10);
   const [contourMode, setContourMode] = useState<'outside' | 'inside' | 'center'>('outside');
@@ -1637,28 +1727,191 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
   const [filterAmount, setFilterAmount] = useState(50);
   const [embossParams, setEmbossParams] = useState<EmbossParams>({ ...DEFAULT_EMBOSS_PARAMS });
   const [embossEyedropper, setEmbossEyedropper] = useState(false);
+  const [rotate3dParams, setRotate3DParams] = useState<Rotate3DParams>({ ...DEFAULT_ROTATE3D_PARAMS });
+  const [cylinderParams, setCylinderParams] = useState<CylinderParams>({ ...DEFAULT_CYLINDER_PARAMS });
+  const [pageCurlParams, setPageCurlParams] = useState<PageCurlParams>({ ...DEFAULT_PAGE_CURL_PARAMS });
+  const [pageCurlEyedropper, setPageCurlEyedropper] = useState<'curlColor' | 'backgroundColor' | null>(null);
+  const [pinchPunchParams, setPinchPunchParams] = useState<PinchPunchParams>({
+    ...DEFAULT_PINCH_PUNCH_PARAMS,
+  });
+  const [pinchPunchPickCenter, setPinchPunchPickCenter] = useState(false);
+  const [sphereParams, setSphereParams] = useState<SphereParams>({ ...DEFAULT_SPHERE_PARAMS });
+  const [spherePickCenter, setSpherePickCenter] = useState(false);
+  const [zigZagParams, setZigZagParams] = useState<ZigZagParams>({ ...DEFAULT_ZIG_ZAG_PARAMS });
+  const [zigZagPickCenter, setZigZagPickCenter] = useState(false);
+  const [blurParams, setBlurParams] = useState<BlurEffectParams>({ ...DEFAULT_BLUR_PARAMS });
+  const [blurPickCenter, setBlurPickCenter] = useState(false);
+  const [cameraState, setCameraState] = useState<CameraEffectsState>(() =>
+    createDefaultCameraState()
+  );
+  const [cameraPickCenter, setCameraPickCenter] = useState(false);
+  const [cameraEyedropper, setCameraEyedropper] = useState(false);
+  const [fullSrcCanvas, setFullSrcCanvas] = useState<HTMLCanvasElement | null>(null);
   const [previewSrcCanvas, setPreviewSrcCanvas] = useState<HTMLCanvasElement | null>(null);
   const previewOutRef = useRef<HTMLCanvasElement | null>(null);
 
   const isEmbossDialog =
     dialog?.kind === 'filter' && dialog.effectName.toLowerCase().includes('emboss');
+  const isRotate3DDialog =
+    dialog?.kind === 'filter' && dialog.effectName.toLowerCase().includes('3d rotate');
+  const isCylinderDialog =
+    dialog?.kind === 'filter' && dialog.effectName.toLowerCase().includes('cylinder');
+  const isPageCurlDialog =
+    dialog?.kind === 'filter' && dialog.effectName.toLowerCase().includes('page curl');
+  const isPinchPunchDialog =
+    dialog?.kind === 'filter' && dialog.effectName.toLowerCase().includes('pinch');
+  const isSphereDialog =
+    dialog?.kind === 'filter' && dialog.effectName.toLowerCase().includes('sphere');
+  const isZigZagDialog =
+    dialog?.kind === 'filter' &&
+    (dialog.effectName.toLowerCase().includes('zigzag') ||
+      dialog.effectName.toLowerCase().includes('zig zag'));
+  const activeBlurId: BlurEffectId | null =
+    dialog?.kind === 'filter' ? detectBlurEffectId(dialog.effectName) : null;
+  const isBlurDialog = activeBlurId !== null;
+  const activeCameraId: CameraEffectId | null =
+    dialog?.kind === 'filter' ? detectCameraEffectId(dialog.effectName, dialog.category) : null;
+  const isCameraDialog = activeCameraId !== null;
 
   useEffect(() => {
+    if (dialog?.kind === 'flatten_effects') {
+      const existing = extractExistingCornersConfig(selectedObject);
+      if (existing) {
+        setCornersConfig(existing);
+      }
+      return;
+    }
     if (!dialog || dialog.kind !== 'filter' || !selectedObject) {
+      setFullSrcCanvas(null);
       setPreviewSrcCanvas(null);
       setEmbossEyedropper(false);
+      setPageCurlEyedropper(null);
+      setPinchPunchPickCenter(false);
+      setSpherePickCenter(false);
+      setZigZagPickCenter(false);
+      setBlurPickCenter(false);
+      setCameraPickCenter(false);
+      setCameraEyedropper(false);
       return;
     }
     setFilterAmount(50);
     setEmbossEyedropper(false);
-    if (dialog.effectName.toLowerCase().includes('emboss')) {
+    setPageCurlEyedropper(null);
+    setPinchPunchPickCenter(false);
+    setSpherePickCenter(false);
+    setZigZagPickCenter(false);
+    setBlurPickCenter(false);
+    setCameraPickCenter(false);
+    setCameraEyedropper(false);
+    const effLower = dialog.effectName.toLowerCase();
+    const isEmboss = effLower.includes('emboss');
+    const isRotate3D = effLower.includes('3d rotate');
+    const isCylinder = effLower.includes('cylinder');
+    const isPageCurl = effLower.includes('page curl');
+    const isPinchPunch = effLower.includes('pinch');
+    const isSphere = effLower.includes('sphere');
+    const isZigZag = effLower.includes('zigzag') || effLower.includes('zig zag');
+    const blurId = detectBlurEffectId(dialog.effectName);
+    const cameraId = detectCameraEffectId(dialog.effectName, dialog.category);
+    if (blurId) {
+      setBlurParams({ ...DEFAULT_BLUR_PARAMS });
+    }
+    if (cameraId) {
+      setCameraState(createDefaultCameraState());
+    }
+    if (isEmboss) {
       const existing = extractTargetEmbossForUi(selectedObject);
       setEmbossParams(existing.hasEmboss ? existing.params : { ...DEFAULT_EMBOSS_PARAMS });
     }
-    const existingSrcUrl = (selectedObject as any).embossSourceDataUrl as string | undefined;
+    if (isRotate3D) {
+      const existing = extractTargetRotate3DForUi(selectedObject);
+      setRotate3DParams(existing.hasRotate3D ? existing.params : { ...DEFAULT_ROTATE3D_PARAMS });
+    }
+    if (isCylinder) {
+      const existing = extractTargetCylinderForUi(selectedObject);
+      setCylinderParams(existing.hasCylinder ? existing.params : { ...DEFAULT_CYLINDER_PARAMS });
+    }
+    if (isPageCurl) {
+      const existing = extractTargetPageCurlForUi(selectedObject);
+      setPageCurlParams(existing.hasPageCurl ? existing.params : { ...DEFAULT_PAGE_CURL_PARAMS });
+    }
+    if (isPinchPunch) {
+      const existing = extractTargetPinchPunchForUi(selectedObject);
+      setPinchPunchParams(
+        existing.hasPinchPunch ? existing.params : { ...DEFAULT_PINCH_PUNCH_PARAMS }
+      );
+    }
+    if (isSphere) {
+      const existing = extractTargetSphereForUi(selectedObject);
+      setSphereParams(existing.hasSphere ? existing.params : { ...DEFAULT_SPHERE_PARAMS });
+    }
+    if (isZigZag) {
+      const existing = extractTargetZigZagForUi(selectedObject);
+      setZigZagParams(existing.hasZigZag ? existing.params : { ...DEFAULT_ZIG_ZAG_PARAMS });
+    }
+
+    // Fast synchronous canvas capture for Blur & Camera effects (avoids async image race conditions and gives crisp preview + full-res apply)
+    if ((blurId || cameraId) && typeof selectedObject.toCanvasElement === 'function') {
+      try {
+        const rawCanvas = selectedObject.toCanvasElement({
+          multiplier: 1,
+          withoutShadow: true,
+          enableRetinaScaling: false,
+        });
+        const maxApplySide = 2048;
+        const maxDim = Math.max(rawCanvas.width, rawCanvas.height);
+        let applyCanvas = rawCanvas;
+        if (maxDim > maxApplySide) {
+          const s = maxApplySide / maxDim;
+          applyCanvas = document.createElement('canvas');
+          applyCanvas.width = Math.max(1, Math.round(rawCanvas.width * s));
+          applyCanvas.height = Math.max(1, Math.round(rawCanvas.height * s));
+          applyCanvas.getContext('2d')!.drawImage(rawCanvas, 0, 0, applyCanvas.width, applyCanvas.height);
+        }
+        setFullSrcCanvas(applyCanvas);
+
+        const maxPreviewSide = 380;
+        const pMax = Math.max(applyCanvas.width, applyCanvas.height);
+        if (pMax > maxPreviewSide) {
+          const s = maxPreviewSide / pMax;
+          const prev = document.createElement('canvas');
+          prev.width = Math.max(1, Math.round(applyCanvas.width * s));
+          prev.height = Math.max(1, Math.round(applyCanvas.height * s));
+          prev.getContext('2d')!.drawImage(applyCanvas, 0, 0, prev.width, prev.height);
+          setPreviewSrcCanvas(prev);
+        } else {
+          setPreviewSrcCanvas(applyCanvas);
+        }
+        return;
+      } catch {
+        // Fall through to toDataURL fallback below
+      }
+    }
+
+    const existingEmbossSrcUrl = (selectedObject as any).embossSourceDataUrl as string | undefined;
+    const existingRotate3DSrcUrl = (selectedObject as any).rotate3dSourceDataUrl as string | undefined;
+    const existingCylinderSrcUrl = (selectedObject as any).cylinderSourceDataUrl as string | undefined;
+    const existingPageCurlSrcUrl = (selectedObject as any).pageCurlSourceDataUrl as string | undefined;
+    const existingPinchPunchSrcUrl = (selectedObject as any).pinchPunchSourceDataUrl as
+      | string
+      | undefined;
+    const existingSphereSrcUrl = (selectedObject as any).sphereSourceDataUrl as string | undefined;
+    const existingZigZagSrcUrl = (selectedObject as any).zigZagSourceDataUrl as string | undefined;
     const dataUrl =
-      dialog.effectName.toLowerCase().includes('emboss') && existingSrcUrl
-        ? existingSrcUrl
+      isEmboss && existingEmbossSrcUrl
+        ? existingEmbossSrcUrl
+        : isRotate3D && existingRotate3DSrcUrl
+        ? existingRotate3DSrcUrl
+        : isCylinder && existingCylinderSrcUrl
+        ? existingCylinderSrcUrl
+        : isPageCurl && existingPageCurlSrcUrl
+        ? existingPageCurlSrcUrl
+        : isPinchPunch && existingPinchPunchSrcUrl
+        ? existingPinchPunchSrcUrl
+        : isSphere && existingSphereSrcUrl
+        ? existingSphereSrcUrl
+        : isZigZag && existingZigZagSrcUrl
+        ? existingZigZagSrcUrl
         : selectedObject.toDataURL({
             format: 'png',
             multiplier: 1,
@@ -1672,6 +1925,7 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
       c.height = Math.max(1, img.height);
       const cx = c.getContext('2d')!;
       cx.drawImage(img, 0, 0);
+      setFullSrcCanvas(c);
       setPreviewSrcCanvas(c);
     };
     img.src = dataUrl;
@@ -1679,8 +1933,24 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
 
   useEffect(() => {
     if (!dialog || dialog.kind !== 'filter' || !previewSrcCanvas || !previewOutRef.current) return;
-    const processed = isEmbossDialog
+    const processed = isBlurDialog && activeBlurId
+      ? applyBlurEffect(previewSrcCanvas, activeBlurId, blurParams, true).canvas
+      : isCameraDialog && activeCameraId
+      ? applyCameraEffect(previewSrcCanvas, activeCameraId, cameraState)
+      : isEmbossDialog
       ? applyEmbossToCanvas(previewSrcCanvas, embossParams)
+      : isRotate3DDialog
+      ? applyRotate3DToCanvas(previewSrcCanvas, rotate3dParams)
+      : isCylinderDialog
+      ? applyCylinderToCanvas(previewSrcCanvas, cylinderParams)
+      : isPageCurlDialog
+      ? applyPageCurlToCanvas(previewSrcCanvas, pageCurlParams)
+      : isPinchPunchDialog
+      ? applyPinchPunchToCanvas(previewSrcCanvas, pinchPunchParams)
+      : isSphereDialog
+      ? applySphereToCanvas(previewSrcCanvas, sphereParams)
+      : isZigZagDialog
+      ? applyZigZagToCanvas(previewSrcCanvas, zigZagParams)
       : applyPixelEffectToCanvas(
           previewSrcCanvas,
           dialog.effectName,
@@ -1693,7 +1963,31 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
     const tctx = target.getContext('2d')!;
     tctx.clearRect(0, 0, target.width, target.height);
     tctx.drawImage(processed, 0, 0);
-  }, [dialog, previewSrcCanvas, filterAmount, isEmbossDialog, embossParams]);
+  }, [
+    dialog,
+    previewSrcCanvas,
+    filterAmount,
+    isBlurDialog,
+    activeBlurId,
+    blurParams,
+    isCameraDialog,
+    activeCameraId,
+    cameraState,
+    isEmbossDialog,
+    embossParams,
+    isRotate3DDialog,
+    rotate3dParams,
+    isCylinderDialog,
+    cylinderParams,
+    isPageCurlDialog,
+    pageCurlParams,
+    isPinchPunchDialog,
+    pinchPunchParams,
+    isSphereDialog,
+    sphereParams,
+    isZigZagDialog,
+    zigZagParams,
+  ]);
 
   if (!dialog || !canvas) return null;
 
@@ -2007,8 +2301,193 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
       onClose();
       return;
     }
+    if (isRotate3DDialog) {
+      if (!rotate3dParams.enabled && (selectedObject as any).rotate3dConfig) {
+        await removeRotate3DFromTarget(canvas, selectedObject);
+        onCanvasUpdated('Remove 3D Rotate');
+        onToast?.('Removed 3D Rotate effect');
+        onClose();
+        return;
+      }
+      if (!rotate3dParams.enabled) {
+        onClose();
+        return;
+      }
+      await applyRotate3DParamsToTarget(canvas, selectedObject, rotate3dParams);
+      onCanvasUpdated('3D Rotate');
+      onToast?.(
+        `Applied 3D Rotate (V: ${rotate3dParams.vertical}°, H: ${rotate3dParams.horizontal}°${
+          rotate3dParams.bestFit ? ', Best fit' : ''
+        })`
+      );
+      onClose();
+      return;
+    }
+    if (isCylinderDialog) {
+      if (!cylinderParams.enabled && (selectedObject as any).cylinderConfig) {
+        await removeCylinderFromTarget(canvas, selectedObject);
+        onCanvasUpdated('Remove Cylinder');
+        onToast?.('Removed Cylinder effect');
+        onClose();
+        return;
+      }
+      if (!cylinderParams.enabled) {
+        onClose();
+        return;
+      }
+      await applyCylinderParamsToTarget(canvas, selectedObject, cylinderParams);
+      onCanvasUpdated('Cylinder');
+      onToast?.(
+        `Applied Cylinder (${cylinderParams.mode === 'horizontal' ? 'Horizontal' : 'Vertical'}, ${
+          cylinderParams.percentage
+        }%)`
+      );
+      onClose();
+      return;
+    }
+    if (isPageCurlDialog) {
+      if (!pageCurlParams.enabled && (selectedObject as any).pageCurlConfig) {
+        await removePageCurlFromTarget(canvas, selectedObject);
+        onCanvasUpdated('Remove Page Curl');
+        onToast?.('Removed Page Curl effect');
+        onClose();
+        return;
+      }
+      if (!pageCurlParams.enabled) {
+        onClose();
+        return;
+      }
+      await applyPageCurlParamsToTarget(canvas, selectedObject, pageCurlParams);
+      onCanvasUpdated('Page Curl');
+      onToast?.(
+        `Applied Page Curl (${pageCurlParams.corner}, W: ${pageCurlParams.width}, H: ${pageCurlParams.height})`
+      );
+      onClose();
+      return;
+    }
+    if (isPinchPunchDialog) {
+      if (!pinchPunchParams.enabled && (selectedObject as any).pinchPunchConfig) {
+        await removePinchPunchFromTarget(canvas, selectedObject);
+        onCanvasUpdated('Remove Pinch/Punch');
+        onToast?.('Removed Pinch/Punch effect');
+        onClose();
+        return;
+      }
+      if (!pinchPunchParams.enabled) {
+        onClose();
+        return;
+      }
+      await applyPinchPunchParamsToTarget(canvas, selectedObject, pinchPunchParams);
+      onCanvasUpdated('Pinch/Punch');
+      onToast?.(`Applied Pinch/Punch (${pinchPunchParams.amount})`);
+      onClose();
+      return;
+    }
+    if (isSphereDialog) {
+      if (!sphereParams.enabled && (selectedObject as any).sphereConfig) {
+        await removeSphereFromTarget(canvas, selectedObject);
+        onCanvasUpdated('Remove Sphere');
+        onToast?.('Removed Sphere effect');
+        onClose();
+        return;
+      }
+      if (!sphereParams.enabled) {
+        onClose();
+        return;
+      }
+      await applySphereParamsToTarget(canvas, selectedObject, sphereParams);
+      onCanvasUpdated('Sphere');
+      onToast?.(`Applied Sphere (${sphereParams.percentage}%, ${sphereParams.optimize})`);
+      onClose();
+      return;
+    }
+    if (isZigZagDialog) {
+      if (!zigZagParams.enabled && (selectedObject as any).zigZagConfig) {
+        await removeZigZagFromTarget(canvas, selectedObject);
+        onCanvasUpdated('Remove Zig Zag');
+        onToast?.('Removed Zig Zag effect');
+        onClose();
+        return;
+      }
+      if (!zigZagParams.enabled) {
+        onClose();
+        return;
+      }
+      await applyZigZagParamsToTarget(canvas, selectedObject, zigZagParams);
+      onCanvasUpdated('Zig Zag');
+      onToast?.(`Applied Zig Zag (Waves: ${zigZagParams.waves}, Strength: ${zigZagParams.strength})`);
+      onClose();
+      return;
+    }
+    if (isBlurDialog && activeBlurId) {
+      const sourceCanvas = fullSrcCanvas || previewSrcCanvas;
+      const { canvas: blurred, padX, padY } = applyBlurEffect(
+        sourceCanvas,
+        activeBlurId,
+        blurParams,
+        true
+      );
+      const dataUrl = blurred.toDataURL('image/png');
+      const bound = selectedObject.getBoundingRect();
+      const origW = Math.max(1, sourceCanvas.width);
+      const origH = Math.max(1, sourceCanvas.height);
+      const padSceneX = (padX / origW) * bound.width;
+      const padSceneY = (padY / origH) * bound.height;
+      const imgObj = await fabric.FabricImage.fromURL(dataUrl);
+      imgObj.set({
+        left: bound.left - padSceneX,
+        top: bound.top - padSceneY,
+        scaleX: (bound.width + padSceneX * 2) / Math.max(1, imgObj.width || 1),
+        scaleY: (bound.height + padSceneY * 2) / Math.max(1, imgObj.height || 1),
+        originX: 'left',
+        originY: 'top',
+        objectCaching: false,
+      });
+      (imgObj as any).hasEffects = true;
+      ensureObjectId(imgObj, `${dialog.effectName.replace(/\.\.\.$/, '')} Effect`);
+      disableObjectCaching(imgObj);
+      removeSelectedTarget(canvas, selectedObject);
+      canvas.add(imgObj);
+      canvas.setActiveObject(imgObj);
+      canvas.requestRenderAll();
+      onCanvasUpdated(dialog.effectName);
+      onToast?.(`Applied ${dialog.effectName.replace(/\.\.\.$/, '')}`);
+      onClose();
+      return;
+    }
+    if (isCameraDialog && activeCameraId) {
+      if (!isCameraEffectEnabled(activeCameraId, cameraState)) {
+        onClose();
+        return;
+      }
+      const sourceCanvas = fullSrcCanvas || previewSrcCanvas;
+      const processed = applyCameraEffect(sourceCanvas, activeCameraId, cameraState);
+      const dataUrl = processed.toDataURL('image/png');
+      const bound = selectedObject.getBoundingRect();
+      const imgObj = await fabric.FabricImage.fromURL(dataUrl);
+      imgObj.set({
+        left: bound.left,
+        top: bound.top,
+        scaleX: bound.width / Math.max(1, imgObj.width || 1),
+        scaleY: bound.height / Math.max(1, imgObj.height || 1),
+        originX: 'left',
+        originY: 'top',
+        objectCaching: false,
+      });
+      (imgObj as any).hasEffects = true;
+      ensureObjectId(imgObj, `${dialog.effectName.replace(/\.\.\.$/, '')} Effect`);
+      disableObjectCaching(imgObj);
+      removeSelectedTarget(canvas, selectedObject);
+      canvas.add(imgObj);
+      canvas.setActiveObject(imgObj);
+      canvas.requestRenderAll();
+      onCanvasUpdated(dialog.effectName);
+      onToast?.(`Applied ${dialog.effectName.replace(/\.\.\.$/, '')}`);
+      onClose();
+      return;
+    }
     const processed = applyPixelEffectToCanvas(
-      previewSrcCanvas,
+      fullSrcCanvas || previewSrcCanvas,
       dialog.effectName,
       dialog.category,
       filterAmount
@@ -2038,6 +2517,7 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
   };
 
   const titleMap: Record<string, string> = {
+    flatten_effects: 'Corners',
     bevel: 'Bevel Effect',
     blend: 'Blend Effect',
     contour: 'Contour (Ctrl+F9)',
@@ -2053,8 +2533,35 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
       ? `${dialog.category} — ${dialog.effectName.replace(/\.\.\.$/, '')}`
       : titleMap[dialog.kind] || 'Effect';
 
+  const applyCorners = () => {
+    if (!selectedObject) return;
+    const res = applyCornersToCanvasSelection(canvas, selectedObject, cornersConfig);
+    if (res.ok) {
+      const modeName =
+        cornersConfig.mode === 'fillet'
+          ? 'Fillet'
+          : cornersConfig.mode === 'scallop'
+          ? 'Scallop'
+          : 'Chamfer';
+      onCanvasUpdated(`Flatten Effects — ${modeName}`);
+    }
+    onToast?.(res.message);
+  };
+
+  const hasRasterEffects = Boolean(
+    selectedObject &&
+      (selectedObject.shadow ||
+        (selectedObject.opacity ?? 1) < 0.99 ||
+        (selectedObject as any).hasEffects ||
+        (selectedObject as any).metallicEffectConfig ||
+        typeof selectedObject.fill === 'object' ||
+        selectedObject.type === 'group' ||
+        selectedObject.type === 'activeselection')
+  );
+
   const handleConfirm = () => {
-    if (dialog.kind === 'contour') applyContour();
+    if (dialog.kind === 'flatten_effects') applyCorners();
+    else if (dialog.kind === 'contour') applyContour();
     else if (dialog.kind === 'bevel') applyBevel();
     else if (dialog.kind === 'blend') applyBlend();
     else if (dialog.kind === 'envelope') applyEnvelope();
@@ -2065,66 +2572,281 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
     else if (dialog.kind === 'filter') applyFilterEffect();
   };
 
-  return (
+  const isCornersDialog = dialog.kind === 'flatten_effects';
+
+  const bodyContent = (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/35 select-none font-sans"
-      onMouseDown={(e) => e.stopPropagation()}
+      className={
+        inline
+          ? `w-full flex flex-col border-b text-[12px] ${panelCls}`
+          : `${isCornersDialog ? 'w-[304px]' : 'w-[390px]'} max-h-[94vh] flex flex-col border shadow-2xl text-[12px] ${panelCls}`
+      }
     >
-      <div className={`w-[390px] border shadow-2xl text-[12px] ${panelCls}`}>
-        <div
-          className={`h-[30px] px-3 flex items-center justify-between border-b ${
-            isDark ? 'bg-[#44474d] border-[#646870]' : 'bg-white border-[#dcdcdc]'
-          }`}
+      <div
+        className={`h-[30px] shrink-0 px-3 flex items-center justify-between border-b ${
+          isDark ? 'bg-[#44474d] border-[#646870]' : 'bg-white border-[#dcdcdc]'
+        }`}
+      >
+        <span className="font-semibold flex items-center gap-1.5 truncate pr-2">
+          {!isCornersDialog && <Sparkles className="w-3.5 h-3.5 text-[#0078d7] shrink-0" />}
+          <span className="truncate">{modalTitle}</span>
+        </span>
+        <button
+          type="button"
+          title="Close effect properties"
+          onClick={onClose}
+          className={`w-6 h-6 -mr-1 flex items-center justify-center shrink-0 rounded-xs hover:bg-[#e81123] hover:text-white transition-colors cursor-pointer`}
         >
-          <span className="font-medium flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-[#0078d7]" />
-            {modalTitle}
-          </span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-7 h-7 -mr-1.5 flex items-center justify-center hover:bg-[#e81123] hover:text-white transition-colors"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
 
-        <div className="p-4 space-y-3">
-          {!selectedObject && (
-            <div className="p-2 bg-amber-500/10 border border-amber-500/40 text-amber-600 dark:text-amber-300 text-[11px]">
-              Select an object on the canvas first to apply this effect.
-            </div>
-          )}
+      <div className={`${inline ? 'p-3' : isCornersDialog ? 'p-3' : 'p-4'} space-y-3 ${inline ? '' : 'overflow-y-auto'}`}>
+        {!selectedObject && (
+          <div className="p-2 bg-amber-500/10 border border-amber-500/40 text-amber-600 dark:text-amber-300 text-[11px]">
+            Select an object on the canvas first to apply this effect.
+          </div>
+        )}
 
-          {dialog.kind === 'filter' && (
-            <div className="space-y-3">
-              <div className="w-full h-44 bg-[#444] border border-zinc-500 flex items-center justify-center overflow-hidden p-2 relative">
+        {isCornersDialog && (
+          <CornersPropertiesPanel
+            config={cornersConfig}
+            onChange={setCornersConfig}
+            documentUnit={documentUnit}
+            theme={theme}
+            canApply={canApplyCornersToObject(selectedObject)}
+            onApply={applyCorners}
+            hasRasterEffects={hasRasterEffects}
+            onFlattenToRaster={
+              onFlattenToRaster
+                ? () => {
+                    onFlattenToRaster();
+                    onClose();
+                  }
+                : undefined
+            }
+          />
+        )}
+
+        {dialog.kind === 'filter' && (
+          <div className="space-y-3">
+            <div
+              className={`w-full ${
+                isCameraDialog && activeCameraId === 'lighting_effects'
+                  ? inline
+                    ? 'h-48'
+                    : 'h-56'
+                  : inline
+                  ? 'h-36'
+                  : 'h-44'
+              } border border-zinc-500 flex items-center justify-center overflow-hidden p-4 relative ${
+                isBlurDialog ? '' : isDark ? 'bg-[#060A12]' : 'bg-[#EEF2F7]'
+              }`}
+              style={
+                isBlurDialog
+                  ? {
+                      backgroundColor: isDark ? '#1e293b' : '#ffffff',
+                      backgroundImage: isDark
+                        ? 'linear-gradient(45deg, #334155 25%, transparent 25%), linear-gradient(-45deg, #334155 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #334155 75%), linear-gradient(-45deg, transparent 75%, #334155 75%)'
+                        : 'linear-gradient(45deg, #e2e8f0 25%, transparent 25%), linear-gradient(-45deg, #e2e8f0 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #e2e8f0 75%), linear-gradient(-45deg, transparent 75%, #e2e8f0 75%)',
+                      backgroundSize: '12px 12px',
+                      backgroundPosition: '0 0, 0 6px, 6px -6px, -6px 0',
+                    }
+                  : undefined
+              }
+            >
+              <div className="relative inline-flex items-center justify-center max-w-full max-h-full">
                 <canvas
                   ref={previewOutRef}
                   onClick={(e) => {
-                    if (!isEmbossDialog || !embossEyedropper || !previewSrcCanvas || !previewOutRef.current) return;
-                    const sampled = sampleCanvasPixelHex(
-                      previewSrcCanvas,
-                      e.clientX,
-                      e.clientY,
-                      previewOutRef.current
-                    );
-                    if (sampled) {
-                      setEmbossParams((prev) => ({
-                        ...prev,
-                        colorMode: 'other',
-                        otherColor: sampled,
-                      }));
+                    if (isCameraDialog && cameraPickCenter && previewOutRef.current) {
+                      const rect = previewOutRef.current.getBoundingClientRect();
+                      if (rect.width > 0 && rect.height > 0) {
+                        const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                        const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                        if (activeCameraId === 'lens_flare') {
+                          setCameraState((prev) => ({
+                            ...prev,
+                            lens_flare: { ...prev.lens_flare, centerX: nx, centerY: ny },
+                          }));
+                        } else if (activeCameraId === 'spot_filter') {
+                          setCameraState((prev) => ({
+                            ...prev,
+                            spot_filter: { ...prev.spot_filter, centerX: nx, centerY: ny },
+                          }));
+                        }
+                      }
+                      setCameraPickCenter(false);
+                      return;
                     }
-                    setEmbossEyedropper(false);
+                    if (isCameraDialog && cameraEyedropper && previewSrcCanvas && previewOutRef.current) {
+                      const sampled = sampleCanvasPixelHex(
+                        previewSrcCanvas,
+                        e.clientX,
+                        e.clientY,
+                        previewOutRef.current
+                      );
+                      if (sampled) {
+                        setCameraState((prev) => ({
+                          ...prev,
+                          lens_flare: { ...prev.lens_flare, color: sampled },
+                        }));
+                      }
+                      setCameraEyedropper(false);
+                      return;
+                    }
+                    if (isBlurDialog && blurPickCenter && previewOutRef.current) {
+                      const rect = previewOutRef.current.getBoundingClientRect();
+                      if (rect.width > 0 && rect.height > 0) {
+                        const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                        const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                        setBlurParams((prev) => ({ ...prev, centerX: nx, centerY: ny }));
+                      }
+                      setBlurPickCenter(false);
+                      return;
+                    }
+                    if (isEmbossDialog && embossEyedropper && previewSrcCanvas && previewOutRef.current) {
+                      const sampled = sampleCanvasPixelHex(
+                        previewSrcCanvas,
+                        e.clientX,
+                        e.clientY,
+                        previewOutRef.current
+                      );
+                      if (sampled) {
+                        setEmbossParams((prev) => ({
+                          ...prev,
+                          colorMode: 'other',
+                          otherColor: sampled,
+                        }));
+                      }
+                      setEmbossEyedropper(false);
+                      return;
+                    }
+                    if (isPageCurlDialog && pageCurlEyedropper && previewSrcCanvas && previewOutRef.current) {
+                      const sampled = sampleCanvasPixelHex(
+                        previewSrcCanvas,
+                        e.clientX,
+                        e.clientY,
+                        previewOutRef.current
+                      );
+                      if (sampled) {
+                        setPageCurlParams((prev) => ({
+                          ...prev,
+                          [pageCurlEyedropper]: sampled,
+                        }));
+                      }
+                      setPageCurlEyedropper(null);
+                      return;
+                    }
+                    if (isPinchPunchDialog && pinchPunchPickCenter && previewOutRef.current) {
+                      const rect = previewOutRef.current.getBoundingClientRect();
+                      if (rect.width > 0 && rect.height > 0) {
+                        const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                        const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                        setPinchPunchParams((prev) => ({ ...prev, centerX: nx, centerY: ny }));
+                      }
+                      setPinchPunchPickCenter(false);
+                      return;
+                    }
+                    if (isSphereDialog && spherePickCenter && previewOutRef.current) {
+                      const rect = previewOutRef.current.getBoundingClientRect();
+                      if (rect.width > 0 && rect.height > 0) {
+                        const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                        const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                        setSphereParams((prev) => ({ ...prev, centerX: nx, centerY: ny }));
+                      }
+                      setSpherePickCenter(false);
+                      return;
+                    }
+                    if (isZigZagDialog && zigZagPickCenter && previewOutRef.current) {
+                      const rect = previewOutRef.current.getBoundingClientRect();
+                      if (rect.width > 0 && rect.height > 0) {
+                        const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                        const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                        setZigZagParams((prev) => ({ ...prev, centerX: nx, centerY: ny }));
+                      }
+                      setZigZagPickCenter(false);
+                    }
                   }}
-                  className={`max-w-full max-h-full object-contain ${
-                    isEmbossDialog && embossEyedropper ? 'cursor-crosshair' : ''
+                  className={`${
+                    isCameraDialog && activeCameraId === 'lighting_effects'
+                      ? 'w-auto h-auto max-w-full max-h-full block'
+                      : 'max-w-full max-h-full object-contain block'
+                  } ${
+                    (isCameraDialog && (cameraPickCenter || cameraEyedropper)) ||
+                    (isBlurDialog && blurPickCenter) ||
+                    (isEmbossDialog && embossEyedropper) ||
+                    (isPageCurlDialog && pageCurlEyedropper) ||
+                    (isPinchPunchDialog && pinchPunchPickCenter) ||
+                    (isSphereDialog && spherePickCenter) ||
+                    (isZigZagDialog && zigZagPickCenter)
+                      ? 'cursor-crosshair'
+                      : ''
                   }`}
                 />
+                {isCameraDialog && activeCameraId === 'lighting_effects' && cameraState.lighting_effects.enabled && (
+                  <LightingPreviewOverlay
+                    lights={cameraState.lighting_effects.lights}
+                    activeLightId={cameraState.lighting_effects.activeLightId}
+                    onSelectLight={(id) =>
+                      setCameraState((prev) => ({
+                        ...prev,
+                        lighting_effects: { ...prev.lighting_effects, activeLightId: id },
+                      }))
+                    }
+                    onUpdateLight={(id, patch) =>
+                      setCameraState((prev) => ({
+                        ...prev,
+                        lighting_effects: {
+                          ...prev.lighting_effects,
+                          lights: prev.lighting_effects.lights.map((l) =>
+                            l.id === id ? { ...l, ...patch } : l
+                          ),
+                        },
+                      }))
+                    }
+                  />
+                )}
+              </div>
+                {isCameraDialog && cameraPickCenter && (
+                  <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] pointer-events-none">
+                    Click preview to place {activeCameraId === 'lens_flare' ? 'flare' : 'spot'} center
+                  </div>
+                )}
+                {isCameraDialog && cameraEyedropper && (
+                  <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] pointer-events-none">
+                    Click preview to sample flare color
+                  </div>
+                )}
+                {isBlurDialog && blurPickCenter && (
+                  <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] pointer-events-none">
+                    Click preview to set blur center
+                  </div>
+                )}
                 {isEmbossDialog && embossEyedropper && (
                   <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] pointer-events-none">
                     Click preview to sample Emboss color
+                  </div>
+                )}
+                {isPageCurlDialog && pageCurlEyedropper && (
+                  <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] pointer-events-none">
+                    Click preview to sample{' '}
+                    {pageCurlEyedropper === 'curlColor' ? 'Curl Color' : 'Background Color'}
+                  </div>
+                )}
+                {isPinchPunchDialog && pinchPunchPickCenter && (
+                  <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] pointer-events-none">
+                    Click preview to set Pinch/Punch center
+                  </div>
+                )}
+                {isSphereDialog && spherePickCenter && (
+                  <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] pointer-events-none">
+                    Click preview to set Sphere center
+                  </div>
+                )}
+                {isZigZagDialog && zigZagPickCenter && (
+                  <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] pointer-events-none">
+                    Click preview to set Zig Zag center
                   </div>
                 )}
               </div>
@@ -2158,6 +2880,257 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
                       }
                     }
                     setEmbossEyedropper(true);
+                  }}
+                />
+              ) : isRotate3DDialog ? (
+                <Rotate3DControlsPanel
+                  params={rotate3dParams}
+                  onChange={(next) => setRotate3DParams(next)}
+                  onReset={() => setRotate3DParams({ ...DEFAULT_ROTATE3D_PARAMS })}
+                  theme={theme}
+                  collapsible={false}
+                />
+              ) : isCylinderDialog ? (
+                <CylinderControlsPanel
+                  params={cylinderParams}
+                  onChange={(next) => setCylinderParams(next)}
+                  onReset={() => setCylinderParams({ ...DEFAULT_CYLINDER_PARAMS })}
+                  theme={theme}
+                  collapsible={false}
+                />
+              ) : isPageCurlDialog ? (
+                <PageCurlControlsPanel
+                  params={pageCurlParams}
+                  onChange={(next) => setPageCurlParams(next)}
+                  onReset={() => setPageCurlParams({ ...DEFAULT_PAGE_CURL_PARAMS })}
+                  theme={theme}
+                  collapsible={false}
+                  activeEyedropperTarget={pageCurlEyedropper}
+                  onTriggerEyedropper={async (field) => {
+                    if (pageCurlEyedropper === field) {
+                      setPageCurlEyedropper(null);
+                      return;
+                    }
+                    const EyeDropperCtor = (window as any).EyeDropper;
+                    if (typeof EyeDropperCtor === 'function') {
+                      try {
+                        const res = await new EyeDropperCtor().open();
+                        if (res?.sRGBHex) {
+                          setPageCurlParams((prev) => ({
+                            ...prev,
+                            [field]: res.sRGBHex,
+                          }));
+                          return;
+                        }
+                      } catch {
+                        // Fall back to canvas preview sampler
+                      }
+                    }
+                    setPageCurlEyedropper(field);
+                  }}
+                />
+              ) : isPinchPunchDialog ? (
+                <PinchPunchControlsPanel
+                  params={pinchPunchParams}
+                  onChange={(next) => setPinchPunchParams(next)}
+                  onReset={() => setPinchPunchParams({ ...DEFAULT_PINCH_PUNCH_PARAMS })}
+                  centerPickActive={pinchPunchPickCenter}
+                  onToggleCenterPick={() => setPinchPunchPickCenter((prev) => !prev)}
+                  theme={theme}
+                  collapsible={false}
+                />
+              ) : isSphereDialog ? (
+                <SphereControlsPanel
+                  params={sphereParams}
+                  onChange={(next) => setSphereParams(next)}
+                  onReset={() => setSphereParams({ ...DEFAULT_SPHERE_PARAMS })}
+                  centerPickActive={spherePickCenter}
+                  onToggleCenterPick={() => setSpherePickCenter((prev) => !prev)}
+                  theme={theme}
+                  collapsible={false}
+                />
+              ) : isZigZagDialog ? (
+                <ZigZagControlsPanel
+                  params={zigZagParams}
+                  onChange={(next) => setZigZagParams(next)}
+                  onReset={() => setZigZagParams({ ...DEFAULT_ZIG_ZAG_PARAMS })}
+                  centerPickActive={zigZagPickCenter}
+                  onToggleCenterPick={() => setZigZagPickCenter((prev) => !prev)}
+                  theme={theme}
+                  collapsible={false}
+                />
+              ) : isBlurDialog && activeBlurId ? (
+                <div className="space-y-3">
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] mb-1">
+                      <span>{getBlurAmountLabel(activeBlurId)}</span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={1}
+                          max={100}
+                          value={blurParams.amount}
+                          onChange={(e) => {
+                            const val = Math.max(1, Math.min(100, Number(e.target.value) || 1));
+                            setBlurParams((prev) => ({ ...prev, amount: val }));
+                          }}
+                          className={`w-12 h-5 px-1 border text-right font-mono text-[11px] ${inputCls}`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setBlurParams({ ...DEFAULT_BLUR_PARAMS })}
+                          className={`px-1.5 h-5 text-[10px] border cursor-pointer ${inputCls}`}
+                          title="Reset blur settings"
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={100}
+                      value={blurParams.amount}
+                      onChange={(e) =>
+                        setBlurParams((prev) => ({ ...prev, amount: Number(e.target.value) }))
+                      }
+                      className="w-full accent-[#0078d7] cursor-pointer"
+                    />
+                  </div>
+
+                  {(activeBlurId === 'motion_blur' || activeBlurId === 'directional_smooth') && (
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] mb-1">
+                        <span>Direction Angle</span>
+                        <span className="font-mono">{blurParams.angle}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={360}
+                        value={blurParams.angle}
+                        onChange={(e) =>
+                          setBlurParams((prev) => ({ ...prev, angle: Number(e.target.value) }))
+                        }
+                        className="w-full accent-[#0078d7] cursor-pointer"
+                      />
+                    </div>
+                  )}
+
+                  {activeBlurId === 'smart_blur' && (
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] mb-1">
+                        <span>Edge Threshold</span>
+                        <span className="font-mono">{blurParams.threshold}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={100}
+                        value={blurParams.threshold}
+                        onChange={(e) =>
+                          setBlurParams((prev) => ({
+                            ...prev,
+                            threshold: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full accent-[#0078d7] cursor-pointer"
+                      />
+                    </div>
+                  )}
+
+                  {activeBlurId === 'feather' && (
+                    <div className="space-y-1">
+                      <div className="text-[11px]">Edge Profile</div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(['linear', 'curved', 'smooth'] as FeatherEdgeMode[]).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setBlurParams((prev) => ({ ...prev, edgeMode: mode }))}
+                            className={`h-6 text-[11px] border capitalize cursor-pointer ${
+                              blurParams.edgeMode === mode
+                                ? 'bg-[#0078d7] text-white border-[#0078d7]'
+                                : inputCls
+                            }`}
+                          >
+                            {mode}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {activeBlurId === 'radial_blur' && (
+                    <div className="space-y-1">
+                      <div className="text-[11px]">Radial Mode</div>
+                      <div className="grid grid-cols-2 gap-1">
+                        {(['spin', 'zoom'] as RadialBlurMode[]).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() =>
+                              setBlurParams((prev) => ({ ...prev, radialMode: mode }))
+                            }
+                            className={`h-6 text-[11px] border capitalize cursor-pointer ${
+                              blurParams.radialMode === mode
+                                ? 'bg-[#0078d7] text-white border-[#0078d7]'
+                                : inputCls
+                            }`}
+                          >
+                            {mode}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {(activeBlurId === 'radial_blur' || activeBlurId === 'zoom_blur') && (
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span>
+                        Center: <span className="font-mono">{Math.round(blurParams.centerX * 100)}%, {Math.round(blurParams.centerY * 100)}%</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setBlurPickCenter((prev) => !prev)}
+                        className={`px-2 h-6 text-[11px] border cursor-pointer ${
+                          blurPickCenter
+                            ? 'bg-[#0078d7] text-white border-[#0078d7]'
+                            : inputCls
+                        }`}
+                      >
+                        {blurPickCenter ? 'Cancel' : 'Pick Center'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : isCameraDialog && activeCameraId ? (
+                <CameraControlsPanel
+                  effectId={activeCameraId}
+                  state={cameraState}
+                  onChange={setCameraState}
+                  isDark={isDark}
+                  pickCenterActive={cameraPickCenter}
+                  onTogglePickCenter={() => {
+                    setCameraEyedropper(false);
+                    setCameraPickCenter((prev) => !prev);
+                  }}
+                  eyedropperActive={cameraEyedropper}
+                  onToggleEyedropper={() => {
+                    setCameraPickCenter(false);
+                    setCameraEyedropper((prev) => !prev);
+                  }}
+                  onNativeEyedropper={async () => {
+                    const EyeDropperCtor = (window as any).EyeDropper;
+                    if (typeof EyeDropperCtor === 'function') {
+                      try {
+                        const res = await new EyeDropperCtor().open();
+                        if (res?.sRGBHex) return res.sRGBHex as string;
+                      } catch {
+                        // Fall through to canvas preview sampler
+                      }
+                    }
+                    return null;
                   }}
                 />
               ) : (
@@ -2471,24 +3444,42 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
           )}
         </div>
 
-        <div className="px-4 pb-3 pt-1 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            disabled={!selectedObject}
-            onClick={handleConfirm}
-            className="w-[74px] h-[24px] bg-[#e1e1e1] hover:bg-[#e5f1fb] border border-[#0078d7] text-[#111] text-[12px] disabled:opacity-40"
-          >
-            Apply
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-[74px] h-[24px] bg-[#e1e1e1] hover:bg-[#e5f1fb] border border-[#adadad] hover:border-[#0078d7] text-[#111] text-[12px]"
-          >
-            Cancel
-          </button>
-        </div>
-      </div>
+        {!isCornersDialog && (
+          <div className={`${inline ? 'px-3 pb-3 pt-2 border-t' : 'px-4 pb-3 pt-1'} flex items-center justify-end gap-2 ${isDark ? 'border-[#646870]' : 'border-[#dcdcdc]'}`}>
+            <button
+              type="button"
+              disabled={!selectedObject}
+              onClick={handleConfirm}
+              className="w-[74px] h-[25px] bg-[#0078d7] hover:bg-[#0063b1] text-white text-[12px] font-medium disabled:opacity-40 cursor-pointer"
+            >
+              Apply
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className={`w-[74px] h-[25px] border text-[12px] cursor-pointer ${
+                isDark
+                  ? 'bg-[#3e4147] hover:bg-[#52565e] border-[#686c75] text-zinc-100'
+                  : 'bg-[#e1e1e1] hover:bg-[#e5f1fb] border-[#adadad] hover:border-[#0078d7] text-[#111]'
+              }`}
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+    </div>
+  );
+
+  if (inline) {
+    return bodyContent;
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/35 select-none font-sans"
+      onMouseDown={(e) => e.stopPropagation()}
+    >
+      {bodyContent}
     </div>
   );
 };
