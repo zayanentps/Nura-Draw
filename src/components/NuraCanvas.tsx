@@ -3126,6 +3126,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       }
     });
     canvas.on('object:added', (e: any) => {
+      if ((e?.target as any)?.isLiveEffectPreview) return;
       const isBatch = Boolean((canvas as any).__batchAdding);
       if (!isBatch) {
         onObjectsCountChange?.(canvas.getObjects().length);
@@ -3157,7 +3158,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       onObjectsCountChange?.(canvas.getObjects().length);
       keepGuidelinesOnTop(canvas);
     });
-    canvas.on('object:removed', () => {
+    canvas.on('object:removed', (e: any) => {
+      if ((e?.target as any)?.isLiveEffectPreview) return;
       onObjectsCountChange?.(canvas.getObjects().length);
       setParamOverlayTick((t) => (t + 1) % 10000);
     });
@@ -14236,28 +14238,12 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
 
           {/* Interactive Import Placement Window Preview */}
           {importMarquee && pendingImport && (() => {
-            const sx1 = pan.x + importMarquee.dragX1 * zoomLevel;
-            const sy1 = pan.y + importMarquee.dragY1 * zoomLevel;
-            const sw = Math.max(1, (importMarquee.dragX2 - importMarquee.dragX1) * zoomLevel);
-            const sh = Math.max(1, (importMarquee.dragY2 - importMarquee.dragY1) * zoomLevel);
             const fx = pan.x + importMarquee.fitX * zoomLevel;
             const fy = pan.y + importMarquee.fitY * zoomLevel;
             const fw = Math.max(1, importMarquee.fitW * zoomLevel);
             const fh = Math.max(1, importMarquee.fitH * zoomLevel);
             return (
               <svg className="absolute inset-0 w-full h-full pointer-events-none z-30 overflow-visible">
-                {!importMarquee.freeStretch && (Math.abs(sw - fw) > 2 || Math.abs(sh - fh) > 2) && (
-                  <rect
-                    x={sx1}
-                    y={sy1}
-                    width={sw}
-                    height={sh}
-                    fill="none"
-                    stroke="rgba(148, 163, 184, 0.65)"
-                    strokeWidth="1"
-                    strokeDasharray="3 3"
-                  />
-                )}
                 <rect
                   x={fx}
                   y={fy}
@@ -14268,7 +14254,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                   strokeWidth="1.5"
                   strokeDasharray="5 3"
                 />
-                {/* Crosshair diagonals inside placement window */}
+                {/* Crosshair diagonals inside proportional placement window */}
                 <line x1={fx} y1={fy} x2={fx + fw} y2={fy + fh} stroke="rgba(0, 120, 215, 0.35)" strokeWidth="1" />
                 <line x1={fx + fw} y1={fy} x2={fx} y2={fy + fh} stroke="rgba(0, 120, 215, 0.35)" strokeWidth="1" />
               </svg>

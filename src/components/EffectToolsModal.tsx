@@ -98,6 +98,14 @@ import {
   isCameraEffectEnabled,
 } from '../utils/cameraEffectsEngine';
 import { CameraControlsPanel, LightingPreviewOverlay } from './CameraControlsPanel';
+import {
+  EffectParamValues,
+  EffectSchema,
+  detectCatalogEffectSchema,
+  getDefaultEffectValues,
+} from '../utils/effectsCatalog';
+import { applyCatalogEffect } from '../utils/corelEffectsEngine';
+import { EffectsPropertyPanel } from './EffectsPropertyPanel';
 
 export type EffectDialogState =
   | null
@@ -1746,9 +1754,48 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
   );
   const [cameraPickCenter, setCameraPickCenter] = useState(false);
   const [cameraEyedropper, setCameraEyedropper] = useState(false);
+  const [catalogValues, setCatalogValues] = useState<EffectParamValues>({ enabled: true });
+  const [catalogPickCenter, setCatalogPickCenter] = useState(false);
+  const [catalogEyedropperKey, setCatalogEyedropperKey] = useState<string | null>(null);
   const [fullSrcCanvas, setFullSrcCanvas] = useState<HTMLCanvasElement | null>(null);
   const [previewSrcCanvas, setPreviewSrcCanvas] = useState<HTMLCanvasElement | null>(null);
   const previewOutRef = useRef<HTMLCanvasElement | null>(null);
+  const livePreviewImgRef = useRef<fabric.FabricImage | null>(null);
+  const livePreviewTargetRef = useRef<{
+    obj: fabric.FabricObject;
+    origVisible: boolean;
+    canvas: fabric.Canvas;
+  } | null>(null);
+  const fullRefineTimerRef = useRef<number | null>(null);
+
+  const clearLiveCanvasPreview = () => {
+    if (fullRefineTimerRef.current !== null) {
+      window.clearTimeout(fullRefineTimerRef.current);
+      fullRefineTimerRef.current = null;
+    }
+    const prevImg = livePreviewImgRef.current;
+    const targetInfo = livePreviewTargetRef.current;
+    livePreviewImgRef.current = null;
+    livePreviewTargetRef.current = null;
+
+    if (prevImg && targetInfo?.canvas) {
+      const c = targetInfo.canvas;
+      const wasBatch = (c as any).__batchAdding;
+      (c as any).__batchAdding = true;
+      try {
+        c.remove(prevImg);
+      } finally {
+        (c as any).__batchAdding = wasBatch;
+      }
+    }
+    if (targetInfo?.obj) {
+      targetInfo.obj.set({ visible: targetInfo.origVisible });
+      targetInfo.obj.dirty = true;
+    }
+    if (targetInfo?.canvas) {
+      targetInfo.canvas.requestRenderAll();
+    }
+  };
 
   const isEmbossDialog =
     dialog?.kind === 'filter' && dialog.effectName.toLowerCase().includes('emboss');
@@ -1772,6 +1819,21 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
   const activeCameraId: CameraEffectId | null =
     dialog?.kind === 'filter' ? detectCameraEffectId(dialog.effectName, dialog.category) : null;
   const isCameraDialog = activeCameraId !== null;
+  const isSpecializedDialog =
+    isEmbossDialog ||
+    isRotate3DDialog ||
+    isCylinderDialog ||
+    isPageCurlDialog ||
+    isPinchPunchDialog ||
+    isSphereDialog ||
+    isZigZagDialog ||
+    isBlurDialog ||
+    isCameraDialog;
+  const activeCatalogSchema: EffectSchema | null =
+    dialog?.kind === 'filter' && !isSpecializedDialog
+      ? detectCatalogEffectSchema(dialog.effectName, dialog.category)
+      : null;
+  const isCatalogDialog = activeCatalogSchema !== null;
 
   useEffect(() => {
     if (dialog?.kind === 'flatten_effects') {
@@ -1803,6 +1865,8 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
     setBlurPickCenter(false);
     setCameraPickCenter(false);
     setCameraEyedropper(false);
+    setCatalogPickCenter(false);
+    setCatalogEyedropperKey(null);
     const effLower = dialog.effectName.toLowerCase();
     const isEmboss = effLower.includes('emboss');
     const isRotate3D = effLower.includes('3d rotate');
@@ -1813,11 +1877,19 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
     const isZigZag = effLower.includes('zigzag') || effLower.includes('zig zag');
     const blurId = detectBlurEffectId(dialog.effectName);
     const cameraId = detectCameraEffectId(dialog.effectName, dialog.category);
+    const isOtherSpecial =
+      isEmboss || isRotate3D || isCylinder || isPageCurl || isPinchPunch || isSphere || isZigZag || blurId || cameraId;
+    const catSchema = !isOtherSpecial
+      ? detectCatalogEffectSchema(dialog.effectName, dialog.category)
+      : null;
     if (blurId) {
       setBlurParams({ ...DEFAULT_BLUR_PARAMS });
     }
     if (cameraId) {
       setCameraState(createDefaultCameraState());
+    }
+    if (catSchema) {
+      setCatalogValues(getDefaultEffectValues(catSchema));
     }
     if (isEmboss) {
       const existing = extractTargetEmbossForUi(selectedObject);
@@ -1850,15 +1922,39 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
       setZigZagParams(existing.hasZigZag ? existing.params : { ...DEFAULT_ZIG_ZAG_PARAMS });
     }
 
-    // Fast synchronous canvas capture for Blur & Camera effects (avoids async image race conditions and gives crisp preview + full-res apply)
-    if ((blurId || cameraId) && typeof selectedObject.toCanvasElement === 'function') {
+    // Fast synchronous canvas capture for Blur, Camera & all CorelDRAW catalog effects (avoids async image race conditions and gives crisp preview + full-res apply)
+    if ((blurId || cameraId || catSchema) && typeof selectedObject.toCanvasElement === 'function') {
       try {
-        const rawCanvas = selectedObject.toCanvasElement({
-          multiplier: 1,
-          withoutShadow: true,
-          enableRetinaScaling: false,
-        });
+        const dispW = Math.max(
+          1,
+          typeof selectedObject.getScaledWidth === 'function'
+            ? selectedObject.getScaledWidth()
+            : (selectedObject.width || 1) * Math.abs(selectedObject.scaleX || 1)
+        );
+        const dispH = Math.max(
+          1,
+          typeof selectedObject.getScaledHeight === 'function'
+            ? selectedObject.getScaledHeight()
+            : (selectedObject.height || 1) * Math.abs(selectedObject.scaleY || 1)
+        );
+        const nativeMax = Math.max(dispW, dispH);
+        const minApplySide = 1200;
         const maxApplySide = 2048;
+        const desiredMax = Math.min(maxApplySide, Math.max(minApplySide, nativeMax * 2));
+        const captureMult = Math.max(1, Math.min(10, desiredMax / nativeMax));
+
+        const wasObjVisible = selectedObject.visible;
+        let rawCanvas: HTMLCanvasElement;
+        try {
+          selectedObject.visible = true;
+          rawCanvas = selectedObject.toCanvasElement({
+            multiplier: captureMult,
+            withoutShadow: true,
+            enableRetinaScaling: false,
+          });
+        } finally {
+          selectedObject.visible = wasObjVisible;
+        }
         const maxDim = Math.max(rawCanvas.width, rawCanvas.height);
         let applyCanvas = rawCanvas;
         if (maxDim > maxApplySide) {
@@ -1866,18 +1962,24 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
           applyCanvas = document.createElement('canvas');
           applyCanvas.width = Math.max(1, Math.round(rawCanvas.width * s));
           applyCanvas.height = Math.max(1, Math.round(rawCanvas.height * s));
-          applyCanvas.getContext('2d')!.drawImage(rawCanvas, 0, 0, applyCanvas.width, applyCanvas.height);
+          const actx = applyCanvas.getContext('2d')!;
+          actx.imageSmoothingEnabled = true;
+          actx.imageSmoothingQuality = 'high';
+          actx.drawImage(rawCanvas, 0, 0, applyCanvas.width, applyCanvas.height);
         }
         setFullSrcCanvas(applyCanvas);
 
-        const maxPreviewSide = 380;
+        const maxPreviewSide = 560;
         const pMax = Math.max(applyCanvas.width, applyCanvas.height);
         if (pMax > maxPreviewSide) {
           const s = maxPreviewSide / pMax;
           const prev = document.createElement('canvas');
           prev.width = Math.max(1, Math.round(applyCanvas.width * s));
           prev.height = Math.max(1, Math.round(applyCanvas.height * s));
-          prev.getContext('2d')!.drawImage(applyCanvas, 0, 0, prev.width, prev.height);
+          const pctx = prev.getContext('2d')!;
+          pctx.imageSmoothingEnabled = true;
+          pctx.imageSmoothingQuality = 'high';
+          pctx.drawImage(applyCanvas, 0, 0, prev.width, prev.height);
           setPreviewSrcCanvas(prev);
         } else {
           setPreviewSrcCanvas(applyCanvas);
@@ -1932,40 +2034,191 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
   }, [dialog, selectedObject]);
 
   useEffect(() => {
+    return () => {
+      clearLiveCanvasPreview();
+    };
+  }, [dialog, selectedObject, canvas]);
+
+  useEffect(() => {
     if (!dialog || dialog.kind !== 'filter' || !previewSrcCanvas || !previewOutRef.current) return;
-    const processed = isBlurDialog && activeBlurId
-      ? applyBlurEffect(previewSrcCanvas, activeBlurId, blurParams, true).canvas
+
+    const isEffectEnabled = isCatalogDialog
+      ? catalogValues.enabled !== false
       : isCameraDialog && activeCameraId
-      ? applyCameraEffect(previewSrcCanvas, activeCameraId, cameraState)
+      ? Boolean(cameraState[activeCameraId]?.enabled ?? true)
       : isEmbossDialog
-      ? applyEmbossToCanvas(previewSrcCanvas, embossParams)
+      ? embossParams.enabled
       : isRotate3DDialog
-      ? applyRotate3DToCanvas(previewSrcCanvas, rotate3dParams)
+      ? rotate3dParams.enabled
       : isCylinderDialog
-      ? applyCylinderToCanvas(previewSrcCanvas, cylinderParams)
+      ? cylinderParams.enabled
       : isPageCurlDialog
-      ? applyPageCurlToCanvas(previewSrcCanvas, pageCurlParams)
+      ? pageCurlParams.enabled
       : isPinchPunchDialog
-      ? applyPinchPunchToCanvas(previewSrcCanvas, pinchPunchParams)
+      ? pinchPunchParams.enabled
       : isSphereDialog
-      ? applySphereToCanvas(previewSrcCanvas, sphereParams)
+      ? sphereParams.enabled
       : isZigZagDialog
-      ? applyZigZagToCanvas(previewSrcCanvas, zigZagParams)
-      : applyPixelEffectToCanvas(
-          previewSrcCanvas,
-          dialog.effectName,
-          dialog.category,
-          filterAmount
-        );
-    const target = previewOutRef.current;
-    target.width = processed.width;
-    target.height = processed.height;
-    const tctx = target.getContext('2d')!;
-    tctx.clearRect(0, 0, target.width, target.height);
-    tctx.drawImage(processed, 0, 0);
+      ? zigZagParams.enabled
+      : true;
+
+    const runFilterOnCanvas = (
+      src: HTMLCanvasElement
+    ): { canvas: HTMLCanvasElement; padX: number; padY: number; srcW: number; srcH: number } => {
+      if (!isEffectEnabled) {
+        return { canvas: src, padX: 0, padY: 0, srcW: src.width, srcH: src.height };
+      }
+      if (isBlurDialog && activeBlurId) {
+        const res = applyBlurEffect(src, activeBlurId, blurParams, true);
+        return { canvas: res.canvas, padX: res.padX, padY: res.padY, srcW: src.width, srcH: src.height };
+      }
+      const processed =
+        isCameraDialog && activeCameraId
+          ? applyCameraEffect(src, activeCameraId, cameraState)
+          : isCatalogDialog && activeCatalogSchema
+          ? applyCatalogEffect(src, activeCatalogSchema.id, catalogValues)
+          : isEmbossDialog
+          ? applyEmbossToCanvas(src, embossParams)
+          : isRotate3DDialog
+          ? applyRotate3DToCanvas(src, rotate3dParams)
+          : isCylinderDialog
+          ? applyCylinderToCanvas(src, cylinderParams)
+          : isPageCurlDialog
+          ? applyPageCurlToCanvas(src, pageCurlParams)
+          : isPinchPunchDialog
+          ? applyPinchPunchToCanvas(src, pinchPunchParams)
+          : isSphereDialog
+          ? applySphereToCanvas(src, sphereParams)
+          : isZigZagDialog
+          ? applyZigZagToCanvas(src, zigZagParams)
+          : applyPixelEffectToCanvas(src, dialog.effectName, dialog.category, filterAmount);
+      return { canvas: processed, padX: 0, padY: 0, srcW: src.width, srcH: src.height };
+    };
+
+    const drawToDockerPreview = (processed: HTMLCanvasElement) => {
+      const target = previewOutRef.current;
+      if (!target) return;
+      target.width = processed.width;
+      target.height = processed.height;
+      const tctx = target.getContext('2d');
+      if (!tctx) return;
+      tctx.imageSmoothingEnabled = true;
+      tctx.imageSmoothingQuality = 'high';
+      tctx.clearRect(0, 0, target.width, target.height);
+      tctx.drawImage(processed, 0, 0);
+    };
+
+    const syncLiveMainCanvas = (
+      processed: HTMLCanvasElement,
+      padX: number,
+      padY: number,
+      srcW: number,
+      srcH: number
+    ) => {
+      if (!canvas || !selectedObject) return;
+      if (!isEffectEnabled) {
+        clearLiveCanvasPreview();
+        return;
+      }
+      const objects = canvas.getObjects();
+      if (!objects.includes(selectedObject)) return;
+
+      const bound = selectedObject.getBoundingRect();
+      const padSceneX = (padX / Math.max(1, srcW)) * bound.width;
+      const padSceneY = (padY / Math.max(1, srcH)) * bound.height;
+      const nextLeft = bound.left - padSceneX;
+      const nextTop = bound.top - padSceneY;
+      const nextScaleX = (bound.width + padSceneX * 2) / Math.max(1, processed.width);
+      const nextScaleY = (bound.height + padSceneY * 2) / Math.max(1, processed.height);
+
+      let previewImg = livePreviewImgRef.current;
+      const prevTarget = livePreviewTargetRef.current;
+      if (previewImg && prevTarget && (prevTarget.obj !== selectedObject || prevTarget.canvas !== canvas)) {
+        clearLiveCanvasPreview();
+        previewImg = null;
+      }
+
+      if (!previewImg) {
+        const origVisible = selectedObject.visible !== false;
+        previewImg = new fabric.FabricImage(processed, {
+          left: nextLeft,
+          top: nextTop,
+          scaleX: nextScaleX,
+          scaleY: nextScaleY,
+          originX: 'left',
+          originY: 'top',
+          selectable: false,
+          evented: false,
+          hasControls: false,
+          hasBorders: false,
+          excludeFromExport: true,
+          objectCaching: false,
+        });
+        (previewImg as any).isLiveEffectPreview = true;
+        const targetIdx = Math.max(0, objects.indexOf(selectedObject));
+        const wasBatch = (canvas as any).__batchAdding;
+        (canvas as any).__batchAdding = true;
+        try {
+          canvas.insertAt(targetIdx + 1, previewImg);
+        } finally {
+          (canvas as any).__batchAdding = wasBatch;
+        }
+        selectedObject.set({ visible: false });
+        selectedObject.dirty = true;
+        livePreviewImgRef.current = previewImg;
+        livePreviewTargetRef.current = { obj: selectedObject, origVisible, canvas };
+      } else {
+        previewImg.setElement(processed);
+        previewImg.set({
+          left: nextLeft,
+          top: nextTop,
+          scaleX: nextScaleX,
+          scaleY: nextScaleY,
+          dirty: true,
+        });
+        previewImg.setCoords();
+      }
+      canvas.requestRenderAll();
+    };
+
+    // Instant live preview pass (560px) for smooth real-time slider dragging
+    const fastRes = runFilterOnCanvas(previewSrcCanvas);
+    drawToDockerPreview(fastRes.canvas);
+    syncLiveMainCanvas(fastRes.canvas, fastRes.padX, fastRes.padY, fastRes.srcW, fastRes.srcH);
+
+    // Debounced high-resolution refine pass (1200–2048px) so live preview matches Apply 1:1
+    if (fullRefineTimerRef.current !== null) {
+      window.clearTimeout(fullRefineTimerRef.current);
+      fullRefineTimerRef.current = null;
+    }
+    if (
+      isEffectEnabled &&
+      fullSrcCanvas &&
+      (fullSrcCanvas.width > previewSrcCanvas.width || fullSrcCanvas.height > previewSrcCanvas.height)
+    ) {
+      let cancelled = false;
+      fullRefineTimerRef.current = window.setTimeout(() => {
+        fullRefineTimerRef.current = null;
+        if (cancelled) return;
+        const hiRes = runFilterOnCanvas(fullSrcCanvas);
+        if (cancelled) return;
+        drawToDockerPreview(hiRes.canvas);
+        syncLiveMainCanvas(hiRes.canvas, hiRes.padX, hiRes.padY, hiRes.srcW, hiRes.srcH);
+      }, 90);
+      return () => {
+        cancelled = true;
+        if (fullRefineTimerRef.current !== null) {
+          window.clearTimeout(fullRefineTimerRef.current);
+          fullRefineTimerRef.current = null;
+        }
+      };
+    }
   }, [
     dialog,
+    canvas,
+    selectedObject,
     previewSrcCanvas,
+    fullSrcCanvas,
     filterAmount,
     isBlurDialog,
     activeBlurId,
@@ -1973,6 +2226,9 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
     isCameraDialog,
     activeCameraId,
     cameraState,
+    isCatalogDialog,
+    activeCatalogSchema,
+    catalogValues,
     isEmbossDialog,
     embossParams,
     isRotate3DDialog,
@@ -2281,6 +2537,7 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
 
   const applyFilterEffect = async () => {
     if (!selectedObject || dialog.kind !== 'filter' || !previewSrcCanvas) return;
+    clearLiveCanvasPreview();
     if (isEmbossDialog) {
       if (!embossParams.enabled && (selectedObject as any).embossConfig) {
         await removeEmbossFromTarget(canvas, selectedObject);
@@ -2486,6 +2743,37 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
       onClose();
       return;
     }
+    if (isCatalogDialog && activeCatalogSchema) {
+      if (catalogValues.enabled === false) {
+        onClose();
+        return;
+      }
+      const sourceCanvas = fullSrcCanvas || previewSrcCanvas;
+      const processed = applyCatalogEffect(sourceCanvas, activeCatalogSchema.id, catalogValues);
+      const dataUrl = processed.toDataURL('image/png');
+      const bound = selectedObject.getBoundingRect();
+      const imgObj = await fabric.FabricImage.fromURL(dataUrl);
+      imgObj.set({
+        left: bound.left,
+        top: bound.top,
+        scaleX: bound.width / Math.max(1, imgObj.width || 1),
+        scaleY: bound.height / Math.max(1, imgObj.height || 1),
+        originX: 'left',
+        originY: 'top',
+        objectCaching: false,
+      });
+      (imgObj as any).hasEffects = true;
+      ensureObjectId(imgObj, `${activeCatalogSchema.label} Effect`);
+      disableObjectCaching(imgObj);
+      removeSelectedTarget(canvas, selectedObject);
+      canvas.add(imgObj);
+      canvas.setActiveObject(imgObj);
+      canvas.requestRenderAll();
+      onCanvasUpdated(dialog.effectName);
+      onToast?.(`Applied ${activeCatalogSchema.category} → ${activeCatalogSchema.label}`);
+      onClose();
+      return;
+    }
     const processed = applyPixelEffectToCanvas(
       fullSrcCanvas || previewSrcCanvas,
       dialog.effectName,
@@ -2659,6 +2947,34 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
                 <canvas
                   ref={previewOutRef}
                   onClick={(e) => {
+                    if (
+                      isCatalogDialog &&
+                      catalogEyedropperKey &&
+                      previewSrcCanvas &&
+                      previewOutRef.current
+                    ) {
+                      const sampled = sampleCanvasPixelHex(
+                        previewSrcCanvas,
+                        e.clientX,
+                        e.clientY,
+                        previewOutRef.current
+                      );
+                      if (sampled) {
+                        setCatalogValues((prev) => ({ ...prev, [catalogEyedropperKey]: sampled }));
+                      }
+                      setCatalogEyedropperKey(null);
+                      return;
+                    }
+                    if (isCatalogDialog && catalogPickCenter && previewOutRef.current) {
+                      const rect = previewOutRef.current.getBoundingClientRect();
+                      if (rect.width > 0 && rect.height > 0) {
+                        const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                        const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                        setCatalogValues((prev) => ({ ...prev, center: [nx, ny] }));
+                      }
+                      setCatalogPickCenter(false);
+                      return;
+                    }
                     if (isCameraDialog && cameraPickCenter && previewOutRef.current) {
                       const rect = previewOutRef.current.getBoundingClientRect();
                       if (rect.width > 0 && rect.height > 0) {
@@ -2773,6 +3089,7 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
                       ? 'w-auto h-auto max-w-full max-h-full block'
                       : 'max-w-full max-h-full object-contain block'
                   } ${
+                    (isCatalogDialog && (catalogPickCenter || catalogEyedropperKey)) ||
                     (isCameraDialog && (cameraPickCenter || cameraEyedropper)) ||
                     (isBlurDialog && blurPickCenter) ||
                     (isEmbossDialog && embossEyedropper) ||
@@ -2808,6 +3125,11 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
                   />
                 )}
               </div>
+                {isCatalogDialog && catalogPickCenter && (
+                  <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] pointer-events-none">
+                    Click preview to place {activeCatalogSchema?.label} center
+                  </div>
+                )}
                 {isCameraDialog && cameraPickCenter && (
                   <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] pointer-events-none">
                     Click preview to place {activeCameraId === 'lens_flare' ? 'flare' : 'spot'} center
@@ -3132,6 +3454,19 @@ export const EffectToolsModal: React.FC<EffectToolsModalProps> = ({
                     }
                     return null;
                   }}
+                />
+              ) : isCatalogDialog && activeCatalogSchema ? (
+                <EffectsPropertyPanel
+                  schema={activeCatalogSchema}
+                  values={catalogValues}
+                  onChange={setCatalogValues}
+                  isDark={isDark}
+                  pickCenterActive={catalogPickCenter}
+                  onTogglePickCenter={() => setCatalogPickCenter((prev) => !prev)}
+                  eyedropperKey={catalogEyedropperKey}
+                  onToggleEyedropper={(key) =>
+                    setCatalogEyedropperKey((prev) => (prev === key ? null : key))
+                  }
                 />
               ) : (
                 <div>

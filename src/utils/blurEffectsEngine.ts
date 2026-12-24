@@ -161,6 +161,7 @@ function boxesForGauss(sigma: number, n: number): number[] {
   const wIdeal = Math.sqrt((12 * sigma * sigma) / n + 1);
   let wl = Math.floor(wIdeal);
   if (wl % 2 === 0) wl--;
+  if (wl < 1) wl = 1;
   const wu = wl + 2;
   const mIdeal =
     (12 * sigma * sigma - n * wl * wl - 4 * n * wl - 3 * n) / (-4 * wl - 4);
@@ -179,78 +180,49 @@ function boxBlurH(
   h: number,
   r: number
 ): void {
-  if (r <= 0) {
+  if (r <= 0 || w <= 1) {
     dst.set(src);
     return;
   }
+  const maxX = w - 1;
   const iarr = 1 / (r + r + 1);
   for (let y = 0; y < h; y++) {
-    const rowOff = y * w;
-    let ti = rowOff * 4;
-    let li = ti;
-    let ri = (rowOff + Math.min(w - 1, r)) * 4;
+    const rowBase = y * w;
+    const firstIdx = rowBase * 4;
+    let val0 = (r + 1) * src[firstIdx];
+    let val1 = (r + 1) * src[firstIdx + 1];
+    let val2 = (r + 1) * src[firstIdx + 2];
+    let val3 = (r + 1) * src[firstIdx + 3];
 
-    const fv0 = src[ti];
-    const fv1 = src[ti + 1];
-    const fv2 = src[ti + 2];
-    const fv3 = src[ti + 3];
-    const lastIdx = (rowOff + w - 1) * 4;
-    const lv0 = src[lastIdx];
-    const lv1 = src[lastIdx + 1];
-    const lv2 = src[lastIdx + 2];
-    const lv3 = src[lastIdx + 3];
-
-    let val0 = (r + 1) * fv0;
-    let val1 = (r + 1) * fv1;
-    let val2 = (r + 1) * fv2;
-    let val3 = (r + 1) * fv3;
-
-    for (let j = 0; j < r; j++) {
-      const idx = (rowOff + Math.min(w - 1, j)) * 4;
+    for (let k = 1; k <= r; k++) {
+      const cx = k < maxX ? k : maxX;
+      const idx = (rowBase + cx) * 4;
       val0 += src[idx];
       val1 += src[idx + 1];
       val2 += src[idx + 2];
       val3 += src[idx + 3];
     }
 
-    for (let j = 0; j <= r && j < w; j++) {
-      const idx = (rowOff + Math.min(w - 1, j + r)) * 4;
-      val0 += src[idx] - fv0;
-      val1 += src[idx + 1] - fv1;
-      val2 += src[idx + 2] - fv2;
-      val3 += src[idx + 3] - fv3;
-      dst[ti] = val0 * iarr;
-      dst[ti + 1] = val1 * iarr;
-      dst[ti + 2] = val2 * iarr;
-      dst[ti + 3] = val3 * iarr;
-      ti += 4;
-    }
+    dst[firstIdx] = val0 * iarr;
+    dst[firstIdx + 1] = val1 * iarr;
+    dst[firstIdx + 2] = val2 * iarr;
+    dst[firstIdx + 3] = val3 * iarr;
 
-    for (let j = r + 1; j < w - r; j++) {
-      val0 += src[ri] - src[li];
-      val1 += src[ri + 1] - src[li + 1];
-      val2 += src[ri + 2] - src[li + 2];
-      val3 += src[ri + 3] - src[li + 3];
-      dst[ti] = val0 * iarr;
-      dst[ti + 1] = val1 * iarr;
-      dst[ti + 2] = val2 * iarr;
-      dst[ti + 3] = val3 * iarr;
-      li += 4;
-      ri += 4;
-      ti += 4;
-    }
+    for (let x = 1; x < w; x++) {
+      const addX = x + r < maxX ? x + r : maxX;
+      const subX = x - r - 1 > 0 ? x - r - 1 : 0;
+      const addIdx = (rowBase + addX) * 4;
+      const subIdx = (rowBase + subX) * 4;
+      val0 += src[addIdx] - src[subIdx];
+      val1 += src[addIdx + 1] - src[subIdx + 1];
+      val2 += src[addIdx + 2] - src[subIdx + 2];
+      val3 += src[addIdx + 3] - src[subIdx + 3];
 
-    for (let j = Math.max(r + 1, w - r); j < w; j++) {
-      val0 += lv0 - src[li];
-      val1 += lv1 - src[li + 1];
-      val2 += lv2 - src[li + 2];
-      val3 += lv3 - src[li + 3];
-      dst[ti] = val0 * iarr;
-      dst[ti + 1] = val1 * iarr;
-      dst[ti + 2] = val2 * iarr;
-      dst[ti + 3] = val3 * iarr;
-      li += 4;
-      ti += 4;
+      const di = (rowBase + x) * 4;
+      dst[di] = val0 * iarr;
+      dst[di + 1] = val1 * iarr;
+      dst[di + 2] = val2 * iarr;
+      dst[di + 3] = val3 * iarr;
     }
   }
 }
@@ -262,78 +234,49 @@ function boxBlurV(
   h: number,
   r: number
 ): void {
-  if (r <= 0) {
+  if (r <= 0 || h <= 1) {
     dst.set(src);
     return;
   }
   const stride = w * 4;
+  const maxY = h - 1;
   const iarr = 1 / (r + r + 1);
   for (let x = 0; x < w; x++) {
-    let ti = x * 4;
-    let li = ti;
-    let ri = ti + Math.min(h - 1, r) * stride;
+    const colBase = x * 4;
+    let val0 = (r + 1) * src[colBase];
+    let val1 = (r + 1) * src[colBase + 1];
+    let val2 = (r + 1) * src[colBase + 2];
+    let val3 = (r + 1) * src[colBase + 3];
 
-    const fv0 = src[ti];
-    const fv1 = src[ti + 1];
-    const fv2 = src[ti + 2];
-    const fv3 = src[ti + 3];
-    const lastIdx = ti + (h - 1) * stride;
-    const lv0 = src[lastIdx];
-    const lv1 = src[lastIdx + 1];
-    const lv2 = src[lastIdx + 2];
-    const lv3 = src[lastIdx + 3];
-
-    let val0 = (r + 1) * fv0;
-    let val1 = (r + 1) * fv1;
-    let val2 = (r + 1) * fv2;
-    let val3 = (r + 1) * fv3;
-
-    for (let j = 0; j < r; j++) {
-      const idx = ti + Math.min(h - 1, j) * stride;
+    for (let k = 1; k <= r; k++) {
+      const cy = k < maxY ? k : maxY;
+      const idx = colBase + cy * stride;
       val0 += src[idx];
       val1 += src[idx + 1];
       val2 += src[idx + 2];
       val3 += src[idx + 3];
     }
 
-    for (let j = 0; j <= r && j < h; j++) {
-      const idx = ti + Math.min(h - 1, j + r) * stride;
-      val0 += src[idx] - fv0;
-      val1 += src[idx + 1] - fv1;
-      val2 += src[idx + 2] - fv2;
-      val3 += src[idx + 3] - fv3;
-      dst[ti] = val0 * iarr;
-      dst[ti + 1] = val1 * iarr;
-      dst[ti + 2] = val2 * iarr;
-      dst[ti + 3] = val3 * iarr;
-      ti += stride;
-    }
+    dst[colBase] = val0 * iarr;
+    dst[colBase + 1] = val1 * iarr;
+    dst[colBase + 2] = val2 * iarr;
+    dst[colBase + 3] = val3 * iarr;
 
-    for (let j = r + 1; j < h - r; j++) {
-      val0 += src[ri] - src[li];
-      val1 += src[ri + 1] - src[li + 1];
-      val2 += src[ri + 2] - src[li + 2];
-      val3 += src[ri + 3] - src[li + 3];
-      dst[ti] = val0 * iarr;
-      dst[ti + 1] = val1 * iarr;
-      dst[ti + 2] = val2 * iarr;
-      dst[ti + 3] = val3 * iarr;
-      li += stride;
-      ri += stride;
-      ti += stride;
-    }
+    for (let y = 1; y < h; y++) {
+      const addY = y + r < maxY ? y + r : maxY;
+      const subY = y - r - 1 > 0 ? y - r - 1 : 0;
+      const addIdx = colBase + addY * stride;
+      const subIdx = colBase + subY * stride;
+      val0 += src[addIdx] - src[subIdx];
+      val1 += src[addIdx + 1] - src[subIdx + 1];
+      val2 += src[addIdx + 2] - src[subIdx + 2];
+      val3 += src[addIdx + 3] - src[subIdx + 3];
 
-    for (let j = Math.max(r + 1, h - r); j < h; j++) {
-      val0 += lv0 - src[li];
-      val1 += lv1 - src[li + 1];
-      val2 += lv2 - src[li + 2];
-      val3 += lv3 - src[li + 3];
-      dst[ti] = val0 * iarr;
-      dst[ti + 1] = val1 * iarr;
-      dst[ti + 2] = val2 * iarr;
-      dst[ti + 3] = val3 * iarr;
-      li += stride;
-      ti += stride;
+      const di = colBase + y * stride;
+      dst[di] = val0 * iarr;
+      dst[di + 1] = val1 * iarr;
+      dst[di + 2] = val2 * iarr;
+      dst[di + 3] = val3 * iarr;
     }
   }
 }
