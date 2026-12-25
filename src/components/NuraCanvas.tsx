@@ -1230,6 +1230,7 @@ interface NuraCanvasProps {
   symmetryEditingConfig?: SymmetryConfig | null;
   onUpdateSymmetryConfig?: (cfg: Partial<SymmetryConfig>) => void;
   onCreateSymbol?: () => void;
+  onAddTo3DTray?: () => void;
   // Curve editing state & action registration
   onCurveStateChange?: (state: CurveEditState) => void;
   onRegisterCurveActionHandler?: (handler: (action: CurveActionType) => void) => void;
@@ -1346,6 +1347,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   symmetryEditingConfig = null,
   onUpdateSymmetryConfig,
   onCreateSymbol,
+  onAddTo3DTray,
   onCurveStateChange,
   onRegisterCurveActionHandler,
   onRegisterCurveNudgeHandler,
@@ -14478,6 +14480,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           onBreakSymmetryLink={onBreakSymmetryLink}
           isSymmetryEditing={!!symmetryEditingConfig}
           onCreateSymbol={onCreateSymbol}
+          onAddTo3DTray={onAddTo3DTray}
         />
       )}
     </div>

@@ -7175,6 +7175,12 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                       checked: activeDockers.includes('tray'),
                       onClick: () => onToggleDocker('tray'),
                     },
+                    {
+                      type: 'item' as const,
+                      label: '3D Tray',
+                      checked: activeDockers.includes('three_d_tray'),
+                      onClick: () => onToggleDocker('three_d_tray'),
+                    },
                     { type: 'sep' as const },
                     {
                       type: 'item' as const,

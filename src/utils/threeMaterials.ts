@@ -307,12 +307,112 @@ export function getProceduralTexture(
   return tex;
 }
 
+const customImageCache = new Map<string, HTMLImageElement>();
+const customTextureCache = new Map<string, THREE.CanvasTexture>();
+
+function paintCustomArtworkOnCanvas(
+  canvas: HTMLCanvasElement,
+  img: HTMLImageElement,
+  baseColorHex: string
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const size = canvas.width;
+  ctx.clearRect(0, 0, size, size);
+  ctx.fillStyle = baseColorHex || '#ffffff';
+  ctx.fillRect(0, 0, size, size);
+
+  const iw = img.naturalWidth || img.width || size;
+  const ih = img.naturalHeight || img.height || size;
+  const scale = Math.min(size / iw, size / ih);
+  const dw = iw * scale;
+  const dh = ih * scale;
+  const dx = (size - dw) / 2;
+  const dy = (size - dh) / 2;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, dx, dy, dw, dh);
+}
+
+export function getCustomTrayTexture(
+  dataUrl: string,
+  baseColorHex: string,
+  scale: number,
+  maxAnisotropy: number,
+  onTextureLoaded?: () => void
+): THREE.CanvasTexture | null {
+  if (!dataUrl || typeof document === 'undefined') return null;
+  const repeat = Math.max(1, Math.min(12, Math.round(scale || 1)));
+  const bg = baseColorHex || '#ffffff';
+  const key = `${dataUrl.slice(0, 64)}_${dataUrl.length}_${bg}`;
+
+  let tex = customTextureCache.get(key);
+  if (tex) {
+    tex.repeat.set(repeat, repeat);
+    tex.anisotropy = Math.max(1, maxAnisotropy);
+    return tex;
+  }
+
+  const size = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, size, size);
+  }
+
+  tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeat, repeat);
+  tex.anisotropy = Math.max(1, maxAnisotropy);
+  tex.needsUpdate = true;
+  customTextureCache.set(key, tex);
+
+  const cachedImg = customImageCache.get(dataUrl);
+  if (cachedImg && cachedImg.complete && cachedImg.naturalWidth > 0) {
+    paintCustomArtworkOnCanvas(canvas, cachedImg, bg);
+    tex.needsUpdate = true;
+    onTextureLoaded?.();
+  } else {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      customImageCache.set(dataUrl, img);
+      const currentTex = customTextureCache.get(key);
+      if (currentTex) {
+        paintCustomArtworkOnCanvas(canvas, img, bg);
+        currentTex.needsUpdate = true;
+        onTextureLoaded?.();
+      }
+    };
+    img.src = dataUrl;
+  }
+
+  return tex;
+}
+
 export function buildPhysicalMaterialFromConfig(
   cfg: Material3DConfig,
   isSoftwareGl: boolean,
-  maxAnisotropy: number
+  maxAnisotropy: number,
+  onTextureLoaded?: () => void
 ): THREE.MeshPhysicalMaterial {
-  const tex = getProceduralTexture(cfg.pattern, cfg.color, cfg.patternScale, maxAnisotropy);
+  const customTex = cfg.customTextureUrl
+    ? getCustomTrayTexture(
+        cfg.customTextureUrl,
+        cfg.color || '#ffffff',
+        cfg.patternScale || 1,
+        maxAnisotropy,
+        onTextureLoaded
+      )
+    : null;
+  const tex =
+    customTex ||
+    getProceduralTexture(cfg.pattern, cfg.color, cfg.patternScale, maxAnisotropy);
   const useTrans = !isSoftwareGl && cfg.transmission > 0.02;
   const fallbackGlassOpacity =
     isSoftwareGl && cfg.transmission > 0.1
@@ -347,4 +447,9 @@ export function disposeCachedProceduralTextures(): void {
     tex.dispose();
   }
   textureCache.clear();
+  for (const tex of customTextureCache.values()) {
+    tex.dispose();
+  }
+  customTextureCache.clear();
+  customImageCache.clear();
 }

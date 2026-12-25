@@ -27,15 +27,18 @@ import {
   FolderOpen,
   Inbox,
   Link2,
+  Box,
 } from 'lucide-react';
 import * as fabric from 'fabric';
 import { PageConfig, PropertyState, ThemeMode } from '../../types';
+import { Custom3DTrayItem } from '../../types/three3d';
 import { TransformDocker } from './TransformDocker';
 import { PropertiesDocker } from './PropertiesDocker';
 import { ObjectsDocker } from './ObjectsDocker';
 import { AlignDocker } from './AlignDocker';
 import { HintsDocker } from './HintsDocker';
 import { AiGenerateDocker } from './AiGenerateDocker';
+import { Tray3DDocker } from './Tray3DDocker';
 import { ExtendedWindowDockers, ExtendedDockerId } from './ExtendedWindowDockers';
 import type { ShapeOperation } from '../../utils/shapingEngine';
 import type { EffectDialogState } from '../EffectToolsModal';
@@ -49,6 +52,7 @@ export type DockerId =
   | 'align'
   | 'hints'
   | 'ai_generate'
+  | 'three_d_tray'
   | ExtendedDockerId;
 
 export const DEFAULT_OPEN_DOCKERS: DockerId[] = ['hints', 'properties', 'objects', 'ai_generate'];
@@ -79,6 +83,7 @@ export const DOCKER_LABELS: Record<DockerId, string> = {
   color_styles: 'Color Styles',
   assets: 'Assets',
   tray: 'Tray',
+  three_d_tray: '3D Tray',
   links: 'Links and Rollovers',
 };
 
@@ -147,6 +152,7 @@ const DOCKER_CATALOG_GROUPS: DockerCatalogGroup[] = [
     items: [
       { id: 'assets' },
       { id: 'tray' },
+      { id: 'three_d_tray' },
       { id: 'links' },
     ],
   },
@@ -188,6 +194,14 @@ interface DockersSidebarProps {
   onFlattenToRaster?: () => void;
   onEffectUpdated?: (label: string, replacement?: fabric.FabricObject) => void;
   onToast?: (msg: string) => void;
+  tray3DItems?: Custom3DTrayItem[];
+  onAddSelectedTo3DTray?: () => void;
+  onAddImageFileTo3DTray?: (file: File) => void;
+  onApply3DTrayItem?: (item: Custom3DTrayItem) => void;
+  onRename3DTrayItem?: (id: string, name: string) => void;
+  onDelete3DTrayItem?: (id: string) => void;
+  onClear3DTray?: () => void;
+  onOpen3DModeling?: () => void;
 }
 
 function renderDockerIcon(id: DockerId): React.ReactNode {
@@ -271,6 +285,8 @@ function renderDockerIcon(id: DockerId): React.ReactNode {
       return <FolderOpen className="w-3.5 h-3.5" />;
     case 'tray':
       return <Inbox className="w-3.5 h-3.5" />;
+    case 'three_d_tray':
+      return <Box className="w-3.5 h-3.5 text-[#0078d7]" />;
     case 'links':
       return <Link2 className="w-3.5 h-3.5" />;
     default:
@@ -321,6 +337,14 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
   onFlattenToRaster,
   onEffectUpdated,
   onToast,
+  tray3DItems = [],
+  onAddSelectedTo3DTray,
+  onAddImageFileTo3DTray,
+  onApply3DTrayItem,
+  onRename3DTrayItem,
+  onDelete3DTrayItem,
+  onClear3DTray,
+  onOpen3DModeling,
 }) => {
   const isDark = theme === 'dark';
   const [showAddMenu, setShowAddMenu] = useState(false);
@@ -383,7 +407,8 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
     activeDockerId === 'objects' ||
     activeDockerId === 'align' ||
     activeDockerId === 'hints' ||
-    activeDockerId === 'ai_generate';
+    activeDockerId === 'ai_generate' ||
+    activeDockerId === 'three_d_tray';
 
   return (
     <div
@@ -514,6 +539,21 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
                 theme={theme}
                 onRefresh={onRefresh}
                 onOpenAiSettings={onOpenAiSettings}
+              />
+            )}
+
+            {activeDockerId === 'three_d_tray' && (
+              <Tray3DDocker
+                theme={theme}
+                items={tray3DItems}
+                hasActive2DObject={Boolean(selectedObject)}
+                onAddSelected2D={() => onAddSelectedTo3DTray?.()}
+                onAddImageFile={(f) => onAddImageFileTo3DTray?.(f)}
+                onApplyTo3D={(item) => onApply3DTrayItem?.(item)}
+                onRenameItem={(id, name) => onRename3DTrayItem?.(id, name)}
+                onDeleteItem={(id) => onDelete3DTrayItem?.(id)}
+                onClearAll={() => onClear3DTray?.()}
+                onOpen3DModeling={onOpen3DModeling}
               />
             )}
 

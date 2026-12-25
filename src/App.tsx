@@ -141,6 +141,7 @@ import {
 import { Studio3DWorkspace, Studio3DWorkspaceHandle } from './components/Studio3DWorkspace';
 import type {
   Camera3DPreset,
+  Custom3DTrayItem,
   Material3DConfig,
   MaterialPresetId,
   ModifierItem,
@@ -225,7 +226,7 @@ import {
 import { extractColorsFromImageElement } from './utils/imageColorExtractor';
 import { PrintMergeWizardModal } from './components/PrintMergeWizardModal';
 import { PrintMergeToolbar } from './components/PrintMergeToolbar';
-import { PrintPreviewModal } from './components/PrintPreviewModal';
+import { PrintDialogModal } from './components/PrintDialogModal';
 import {
   PrintMergeDataset,
   PrintMergeFieldType,
@@ -579,6 +580,32 @@ export default function App() {
 
   const activeDockers = openDockers;
 
+  // 3D Tray (persistent bridge from 2D designs -> 3D Custom Materials)
+  const [tray3DItems, setTray3DItems] = useState<Custom3DTrayItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('nuradraw_3d_tray');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const pendingCustomTrayItemRef = useRef<Custom3DTrayItem | null>(null);
+  const trayStorageWarnedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('nuradraw_3d_tray', JSON.stringify(tray3DItems));
+      trayStorageWarnedRef.current = false;
+    } catch {
+      if (!trayStorageWarnedRef.current) {
+        trayStorageWarnedRef.current = true;
+        console.warn('3D Tray storage quota reached; newest items remain in memory for this session.');
+      }
+    }
+  }, [tray3DItems]);
+
   // Export Modal
   const [showExportModal, setShowExportModal] = useState<boolean>(false);
   const [exportDefaultFormat, setExportDefaultFormat] = useState<'ndr' | 'dwg' | 'svg' | 'pdf' | 'png' | 'json'>('ndr');
@@ -609,10 +636,11 @@ export default function App() {
   // File Menu Modals & Persistence State (Templates, Cloud, Print Preview, Print Merge, Recent Files, Save/Revert)
   const [showTemplateModal, setShowTemplateModal] = useState<boolean>(false);
   const [showCloudModal, setShowCloudModal] = useState<boolean>(false);
-  const [showPrintPreviewModal, setShowPrintPreviewModal] = useState<boolean>(false);
+  const [showPrintDialogModal, setShowPrintDialogModal] = useState<boolean>(false);
   const [printPreviewImages, setPrintPreviewImages] = useState<string[]>([]);
-  const [printPreviewImpositionDefault, setPrintPreviewImpositionDefault] = useState<boolean>(false);
+  const [printSelectionImage, setPrintSelectionImage] = useState<string | null>(null);
   const handleOpenPrintPreviewRef = useRef<() => void>(() => {});
+  const handleOpenPrintDialogRef = useRef<() => void>(() => {});
   const handleSaveDocumentRef = useRef<() => void>(() => {});
   const handleSaveAsRef = useRef<() => void>(() => {});
   const handleCloseDocumentRef = useRef<() => void>(() => {});
@@ -4488,7 +4516,7 @@ export default function App() {
               (activeObj as any).exitEditing();
               canvas.requestRenderAll();
             }
-            handleOpenPrintPreviewRef.current();
+            handleOpenPrintDialogRef.current();
             return;
           }
           if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'L') {
@@ -4675,10 +4703,10 @@ export default function App() {
         return;
       }
 
-      // Ctrl+P = Print Preview & Imposition Layout
+      // Ctrl+P = Classic 6-tab Print Dialog
       if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'P') {
         e.preventDefault();
-        handleOpenPrintPreviewRef.current();
+        handleOpenPrintDialogRef.current();
         return;
       }
 
@@ -8839,9 +8867,8 @@ export default function App() {
       const urls = await renderPageJsonsToDataUrls(mergedJsons, pageConfig, printMult);
       if (urls.length === 0) return;
       setPrintPreviewImages(urls);
-      setPrintPreviewImpositionDefault(false);
-      setShowPrintPreviewModal(true);
-      showToast(`Prepared ${urls.length} merged pages for Print Preview & Imposition`);
+      setShowPrintDialogModal(true);
+      showToast(`Prepared ${urls.length} merged pages for Print`);
     } catch {
       showToast('Failed to prepare merged print pages');
     } finally {
@@ -8899,8 +8926,7 @@ export default function App() {
     if (pages.length <= 1) {
       const url = renderLiveCanvasToPageDataUrl(canvas, pageConfig, printMult);
       setPrintPreviewImages([url]);
-      setPrintPreviewImpositionDefault(false);
-      setShowPrintPreviewModal(true);
+      setShowPrintDialogModal(true);
       return;
     }
 
@@ -8913,12 +8939,65 @@ export default function App() {
       printMult
     );
     setPrintPreviewImages(urls);
-    setPrintPreviewImpositionDefault(false);
-    setShowPrintPreviewModal(true);
+    setShowPrintDialogModal(true);
   }, [canvas, activePageIndex, pages, pageConfig, handleExitGroupEdit]);
 
   handleOpenPrintPreviewRef.current = () => {
     void handleOpenPrintPreview();
+  };
+
+  const handleOpenPrintDialog = useCallback(async () => {
+    if (!canvas) return;
+    if (groupEditStackRef.current.length > 0) handleExitGroupEdit(true);
+
+    const activeObj = canvas.getActiveObject() as any;
+    if (activeObj && activeObj.isEditing && typeof activeObj.exitEditing === 'function') {
+      activeObj.exitEditing();
+      canvas.requestRenderAll();
+    }
+
+    // Capture selected object standalone image for "Selection" print range option
+    if (activeObj && typeof activeObj.toCanvasElement === 'function') {
+      try {
+        const rect = activeObj.getBoundingRect();
+        const maxDim = Math.max(rect.width || 1, rect.height || 1, 1);
+        const mult = Math.min(3, Math.max(0.5, 1200 / maxDim));
+        const selCanvas = activeObj.toCanvasElement({ multiplier: mult });
+        setPrintSelectionImage(selCanvas.toDataURL('image/png'));
+      } catch {
+        setPrintSelectionImage(null);
+      }
+    } else {
+      setPrintSelectionImage(null);
+    }
+
+    const activeJson = JSON.stringify(canvas.toObject(SERIALIZE_PROPERTIES as any));
+    pageCanvasesRef.current[activePageIndex] = activeJson;
+
+    const maxDim = Math.max(pageConfig.width, pageConfig.height);
+    const printMult = maxDim > 4000 ? 1 : maxDim > 2200 ? 1.5 : 2.5;
+
+    if (pages.length <= 1) {
+      const url = renderLiveCanvasToPageDataUrl(canvas, pageConfig, printMult);
+      setPrintPreviewImages([url]);
+      setShowPrintDialogModal(true);
+      return;
+    }
+
+    const emptyPageJson = JSON.stringify({ version: '7.0.0', objects: [] });
+    const allJsons = pages.map((_, idx) => pageCanvasesRef.current[idx] || emptyPageJson);
+    const urls = await renderPageJsonsToDataUrls(allJsons, pages, printMult);
+    urls[activePageIndex] = renderLiveCanvasToPageDataUrl(
+      canvas,
+      pages[activePageIndex] || pageConfig,
+      printMult
+    );
+    setPrintPreviewImages(urls);
+    setShowPrintDialogModal(true);
+  }, [canvas, activePageIndex, pages, pageConfig, handleExitGroupEdit]);
+
+  handleOpenPrintDialogRef.current = () => {
+    void handleOpenPrintDialog();
   };
 
   const handleCloseDocument = useCallback(() => {
@@ -9135,6 +9214,220 @@ export default function App() {
       setShowWelcomeScreen(true);
     }
   }, []);
+
+  const addItemTo3DTray = useCallback((item: Custom3DTrayItem) => {
+    setTray3DItems((prev) => [item, ...prev].slice(0, 40));
+    openOrFocusDocker('three_d_tray');
+    showToast(`Added "${item.name}" to 3D Tray`);
+  }, [openOrFocusDocker, showToast]);
+
+  const handleAddSelectedTo3DTray = useCallback(() => {
+    if (!canvas) {
+      showToast('Select a 2D object first');
+      return;
+    }
+    const active = canvas.getActiveObject();
+    if (!active) {
+      showToast('Select a 2D object to add to 3D Tray');
+      return;
+    }
+
+    try {
+      const rect = active.getBoundingRect();
+      const maxDim = Math.max(rect.width || 1, rect.height || 1, 1);
+      const maxSide = 768;
+      const multiplier = Math.min(3, Math.max(0.25, maxSide / maxDim));
+      const captured = active.toCanvasElement({ multiplier });
+
+      let outCanvas = captured;
+      if (captured.width > maxSide || captured.height > maxSide) {
+        const scale = Math.min(maxSide / captured.width, maxSide / captured.height);
+        const scaled = document.createElement('canvas');
+        scaled.width = Math.max(1, Math.round(captured.width * scale));
+        scaled.height = Math.max(1, Math.round(captured.height * scale));
+        const sctx = scaled.getContext('2d');
+        if (sctx) {
+          sctx.drawImage(captured, 0, 0, scaled.width, scaled.height);
+          outCanvas = scaled;
+        }
+      }
+
+      const dataUrl = outCanvas.toDataURL('image/png');
+      const rawName = String((active as any).name || (active as any).label || '').trim();
+      const textSnippet =
+        typeof (active as any).text === 'string'
+          ? String((active as any).text).trim().replace(/\s+/g, ' ').slice(0, 20)
+          : '';
+      const defaultLabel =
+        rawName ||
+        textSnippet ||
+        `${String(active.type || 'Design').replace(/^\w/, (c) => c.toUpperCase())} ${tray3DItems.length + 1}`;
+
+      addItemTo3DTray({
+        id: `tray3d_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        name: defaultLabel,
+        dataUrl,
+        width: outCanvas.width,
+        height: outCanvas.height,
+        createdAt: Date.now(),
+      });
+    } catch (err) {
+      console.error('Failed to capture object for 3D Tray:', err);
+      showToast('Could not add selected object to 3D Tray');
+    }
+  }, [canvas, tray3DItems.length, addItemTo3DTray, showToast]);
+
+  const handleAddImageFileTo3DTray = useCallback(
+    (file: File) => {
+      if (!file || !file.type.startsWith('image/')) {
+        showToast('Please drop an image file');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const src = String(reader.result || '');
+        if (!src) return;
+        const img = new Image();
+        img.onload = () => {
+          const maxSide = 768;
+          let w = img.naturalWidth || img.width || 256;
+          let h = img.naturalHeight || img.height || 256;
+          if (w > maxSide || h > maxSide) {
+            const scale = Math.min(maxSide / w, maxSide / h);
+            w = Math.max(1, Math.round(w * scale));
+            h = Math.max(1, Math.round(h * scale));
+          }
+          const off = document.createElement('canvas');
+          off.width = w;
+          off.height = h;
+          const ctx = off.getContext('2d');
+          if (!ctx) return;
+          ctx.drawImage(img, 0, 0, w, h);
+          const cleanName = file.name.replace(/\.[^.]+$/, '').trim() || 'Image';
+          addItemTo3DTray({
+            id: `tray3d_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            name: cleanName,
+            dataUrl: off.toDataURL('image/png'),
+            width: w,
+            height: h,
+            createdAt: Date.now(),
+          });
+        };
+        img.src = src;
+      };
+      reader.readAsDataURL(file);
+    },
+    [addItemTo3DTray, showToast]
+  );
+
+  const handleApply3DTrayItem = useCallback(
+    (item: Custom3DTrayItem) => {
+      const handle = studio3DRef.current;
+      if (show3DModelingTab && handle) {
+        handle.applyCustomMaterial(item);
+        showToast(`Applied "${item.name}" to 3D object`);
+        return;
+      }
+      pendingCustomTrayItemRef.current = item;
+      setIs3DTabOpen(true);
+      setShowWelcomeScreen(false);
+      setHasOpened3DTab(true);
+      setShow3DModelingTab(true);
+      showToast(`Applied "${item.name}" to 3D object`);
+    },
+    [show3DModelingTab, showToast]
+  );
+
+  useEffect(() => {
+    if (!hasOpened3DTab || !show3DModelingTab || !pendingCustomTrayItemRef.current) return;
+    const queued = pendingCustomTrayItemRef.current;
+    const id = window.requestAnimationFrame(() => {
+      if (studio3DRef.current) {
+        studio3DRef.current.applyCustomMaterial(queued);
+        pendingCustomTrayItemRef.current = null;
+      }
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [hasOpened3DTab, show3DModelingTab]);
+
+  const handleRename3DTrayItem = useCallback((id: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    setTray3DItems((prev) => prev.map((it) => (it.id === id ? { ...it, name: trimmed } : it)));
+  }, []);
+
+  const handleDelete3DTrayItem = useCallback((id: string) => {
+    setTray3DItems((prev) => prev.filter((it) => it.id !== id));
+  }, []);
+
+  const handleClear3DTray = useCallback(() => {
+    setTray3DItems([]);
+    showToast('3D Tray cleared');
+  }, [showToast]);
+
+  // Allow dragging a selected 2D object from canvas and releasing over the 3D Tray docker
+  useEffect(() => {
+    if (!canvas) return;
+    let dragOrigin: { obj: fabric.FabricObject; left: number; top: number; moved: boolean } | null = null;
+
+    const onMouseDown = (opt: any) => {
+      const target = opt?.target as fabric.FabricObject | undefined;
+      if (target) {
+        dragOrigin = {
+          obj: target,
+          left: target.left ?? 0,
+          top: target.top ?? 0,
+          moved: false,
+        };
+      } else {
+        dragOrigin = null;
+      }
+    };
+
+    const onPointerMove = () => {
+      const t = (canvas as any)._currentTransform;
+      if (t && t.action === 'drag' && t.target) {
+        if (!dragOrigin || dragOrigin.obj !== t.target) {
+          dragOrigin = {
+            obj: t.target,
+            left: t.original?.left ?? t.target.left ?? 0,
+            top: t.original?.top ?? t.target.top ?? 0,
+            moved: true,
+          };
+        } else {
+          dragOrigin.moved = true;
+        }
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (!dragOrigin) return;
+      const snap = dragOrigin;
+      dragOrigin = null;
+      if (!snap.moved) return;
+
+      const els = document.elementsFromPoint(e.clientX, e.clientY);
+      const overTray = els.some((el) => el instanceof HTMLElement && el.dataset.threeTrayDropzone === 'true');
+      if (!overTray) return;
+
+      window.requestAnimationFrame(() => {
+        snap.obj.set({ left: snap.left, top: snap.top });
+        snap.obj.setCoords();
+        canvas.setActiveObject(snap.obj);
+        canvas.requestRenderAll();
+        handleAddSelectedTo3DTray();
+      });
+    };
+
+    canvas.on('mouse:down', onMouseDown);
+    window.addEventListener('pointermove', onPointerMove, true);
+    window.addEventListener('pointerup', onPointerUp, true);
+    return () => {
+      canvas.off('mouse:down', onMouseDown);
+      window.removeEventListener('pointermove', onPointerMove, true);
+      window.removeEventListener('pointerup', onPointerUp, true);
+    };
+  }, [canvas, handleAddSelectedTo3DTray]);
 
   const handle3DAction = useCallback(
     (
@@ -9874,7 +10167,7 @@ export default function App() {
     : 'bg-[#e1e1e1] border border-[#adadad] hover:bg-[#e5f1fb] hover:border-[#0078d7] text-zinc-900 cursor-pointer transition';
 
   return (
-    <div className={`flex flex-col h-screen w-screen overflow-hidden font-sans ${showPrintPreviewModal ? 'print:bg-white print:h-auto print:w-auto print:overflow-visible print:block' : ''} ${theme === 'dark' ? 'nura-dark-navy bg-[#0A101D] text-[#F1F5F9]' : 'nura-light-frost bg-[#EEF2F7] text-[#0F172A]'}`}>
+    <div className={`flex flex-col h-screen w-screen overflow-hidden font-sans ${showPrintDialogModal ? 'print:bg-white print:h-auto print:w-auto print:overflow-visible print:block' : ''} ${theme === 'dark' ? 'nura-dark-navy bg-[#0A101D] text-[#F1F5F9]' : 'nura-light-frost bg-[#EEF2F7] text-[#0F172A]'}`}>
       {/* Hidden file input for opening projects */}
       <input
         ref={fileInputRef}
@@ -10015,7 +10308,13 @@ export default function App() {
             studio3DRef.current?.applyMaterialPreset(presetId),
           onUpdateMaterialConfig: (patch: Partial<Material3DConfig>) =>
             studio3DRef.current?.updateMaterialConfig(patch),
+          customMaterials: tray3DItems,
+          onApplyCustomMaterial: handleApply3DTrayItem,
+          onOpen3DTrayDocker: () => openOrFocusDocker('three_d_tray'),
           onSetGizmoMode: (mode: TransformGizmoMode) => studio3DRef.current?.setGizmoMode(mode),
+          onSetSelectionLevel: (level: import('./types/three3d').SelectionLevel) =>
+            studio3DRef.current?.setSelectionLevel(level),
+          onClearFaceSelection: () => studio3DRef.current?.clearFaceSelection(),
           onToggleTransformSpace: () => studio3DRef.current?.toggleTransformSpace(),
           onToggleSnap: () => studio3DRef.current?.toggleSnap(),
           onToggleWireOverlay: () => studio3DRef.current?.toggleWireOverlay(),
@@ -10052,7 +10351,7 @@ export default function App() {
         onSendTo={handleSendTo}
         onPrintMerge={handlePrintMerge}
         hasPrintMergeData={Boolean(printMergeDataset && printMergeDataset.fields.length > 0)}
-        onPrint={handleOpenPrintPreview}
+        onPrint={handleOpenPrintDialog}
         onPrintPreview={handleOpenPrintPreview}
         onExit={() => setShowWelcomeScreen(true)}
         undoLabel={undoLabel}
@@ -10190,7 +10489,7 @@ export default function App() {
       />
 
       {/* Main Workspace (Left Toolbox + Center Canvas + Right Dockers) */}
-      <div className={`flex-1 flex overflow-hidden relative ${showPrintPreviewModal ? 'print:hidden' : ''}`}>
+      <div className={`flex-1 flex overflow-hidden relative ${showPrintDialogModal ? 'print:hidden' : ''}`}>
         {/* Left Toolbox */}
         <Toolbox
           activeTool={activeTool}
@@ -10313,6 +10612,7 @@ export default function App() {
           symmetryEditingConfig={symmetryEditingConfig}
           onUpdateSymmetryConfig={handleUpdateSymmetryConfig}
           onCreateSymbol={handleCreateSymbol}
+          onAddTo3DTray={handleAddSelectedTo3DTray}
           onCurveStateChange={setCurveEditState}
           onRegisterCurveActionHandler={handleRegisterCurveActionHandler}
           onRegisterCurveNudgeHandler={handleRegisterCurveNudgeHandler}
@@ -10985,6 +11285,14 @@ export default function App() {
             }
           }}
           onToast={showToast}
+          tray3DItems={tray3DItems}
+          onAddSelectedTo3DTray={handleAddSelectedTo3DTray}
+          onAddImageFileTo3DTray={handleAddImageFileTo3DTray}
+          onApply3DTrayItem={handleApply3DTrayItem}
+          onRename3DTrayItem={handleRename3DTrayItem}
+          onDelete3DTrayItem={handleDelete3DTrayItem}
+          onClear3DTray={handleClear3DTray}
+          onOpen3DModeling={handleOpen3DModeling}
           onRefresh={() => {
             if (canvas) {
               const pSt = parametricStateRef.current;
@@ -11482,17 +11790,19 @@ export default function App() {
         }}
       />
 
-      {/* Print Preview & Imposition Layout Tool Modal (Ctrl+P / File > Print Preview...) */}
-      <PrintPreviewModal
-        isOpen={showPrintPreviewModal}
-        onClose={() => setShowPrintPreviewModal(false)}
+      {/* Classic 6-Tab Print Dialog (Ctrl+P / File > Print...) */}
+      <PrintDialogModal
+        isOpen={showPrintDialogModal}
+        onClose={() => setShowPrintDialogModal(false)}
         documentName={documentName}
         pageConfig={pageConfig}
         pages={pages}
         activePageIndex={activePageIndex}
         pageImages={printPreviewImages}
-        defaultImposition={printPreviewImpositionDefault}
+        hasSelection={Boolean(selectedObject)}
+        selectionImage={printSelectionImage}
         theme={theme}
+        onToast={showToast}
       />
 
       {/* Copy Properties From Modal */}

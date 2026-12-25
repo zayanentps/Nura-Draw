@@ -2,7 +2,24 @@ export type Studio3DSection = 'modeling' | 'modifiers' | 'materials';
 
 export type TransformGizmoMode = 'select' | 'translate' | 'rotate' | 'scale';
 
-export type Camera3DPreset = 'persp' | 'front' | 'top' | 'right' | 'iso' | 'focus';
+export type Camera3DPreset =
+  | 'persp'
+  | 'front'
+  | 'back'
+  | 'left'
+  | 'right'
+  | 'top'
+  | 'bottom'
+  | 'se_iso'
+  | 'sw_iso'
+  | 'ne_iso'
+  | 'nw_iso'
+  | 'iso'
+  | 'focus';
+
+export type ProjectionMode = 'perspective' | 'orthographic';
+
+export type ViewportShadingMode = 'shaded' | 'wireframe' | 'xray';
 
 export type Primitive3DKind =
   | 'cube'
@@ -86,6 +103,15 @@ export type TexturePatternId =
   | 'wood_grain'
   | 'marble';
 
+export interface Custom3DTrayItem {
+  id: string;
+  name: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  createdAt: number;
+}
+
 export interface Material3DConfig {
   presetId: MaterialPresetId;
   color: string;
@@ -102,6 +128,9 @@ export interface Material3DConfig {
   patternScale: number;
   flatShading: boolean;
   doubleSided: boolean;
+  customTrayId?: string | null;
+  customTextureUrl?: string | null;
+  customTextureName?: string | null;
 }
 
 export interface SceneObjectSummary {
@@ -127,6 +156,8 @@ export type Ribbon3DPopoverId =
   | 'materials'
   | null;
 
+export type SelectionLevel = 'object' | 'face';
+
 export interface Studio3DRibbonState {
   sceneObjects: SceneObjectSummary[];
   selectedObjectId: string | null;
@@ -135,4 +166,8 @@ export interface Studio3DRibbonState {
   snapEnabled: boolean;
   wireOverlay: boolean;
   webglError: string | null;
+  selectionLevel?: SelectionLevel;
+  selectedFaceLabel?: string | null;
+  selectedFaceCount?: number;
+  selectedFaceMaterialConfig?: Material3DConfig | null;
 }

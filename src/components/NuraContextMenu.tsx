@@ -77,6 +77,7 @@ export interface NuraContextMenuProps {
   isSymmetryEditing?: boolean;
   onCreateSymbol?: () => void;
   onShapeOperation?: (op: ShapeOperation) => void;
+  onAddTo3DTray?: () => void;
 }
 
 export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
@@ -130,6 +131,7 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
   isSymmetryEditing = false,
   onCreateSymbol,
   onShapeOperation,
+  onAddTo3DTray,
 }) => {
   const isDark = theme === 'dark';
   const menuRef = useRef<HTMLDivElement>(null);
@@ -616,6 +618,26 @@ export const NuraContextMenu: React.FC<NuraContextMenuProps> = ({
         </div>
         <span className="font-mono text-[10px] text-zinc-500 group-hover:text-white pl-3">Ctrl+D</span>
       </button>
+
+      {/* 5c. Add to 3D Tray */}
+      {onAddTo3DTray && (
+        <button
+          disabled={!hasSelection}
+          onClick={() => handleAction(onAddTo3DTray)}
+          className="w-full flex items-center justify-between px-2 py-1 text-left hover:bg-[#0078d7] hover:text-white disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-inherit group cursor-pointer transition-colors"
+        >
+          <div className="flex items-center gap-2.5">
+            <span className="w-4 h-4 flex items-center justify-center shrink-0">
+              <svg viewBox="0 0 16 16" className="w-3.5 h-3.5" fill="none">
+                <polygon points="8,1.6 13.8,4.9 8,8.2 2.2,4.9" fill="#50E6FF" stroke="#0078D4" strokeWidth="1" />
+                <polygon points="2.2,4.9 8,8.2 8,14.2 2.2,10.9" fill="#CBD5E1" stroke="#0078D4" strokeWidth="1" />
+                <polygon points="13.8,4.9 8,8.2 8,14.2 13.8,10.9" fill="#94A3B8" stroke="#0078D4" strokeWidth="1" />
+              </svg>
+            </span>
+            <span>Add to 3D Tray</span>
+          </div>
+        </button>
+      )}
 
       {/* 6. Delete */}
       <button

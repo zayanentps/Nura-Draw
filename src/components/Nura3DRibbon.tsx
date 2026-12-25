@@ -25,12 +25,14 @@ import {
 import { ThemeMode } from '../types';
 import {
   Camera3DPreset,
+  Custom3DTrayItem,
   Material3DConfig,
   MaterialPresetId,
   ModifierItem,
   ModifierType,
   Primitive3DKind,
   Ribbon3DPopoverId,
+  SelectionLevel,
   Studio3DRibbonState,
   TexturePatternId,
   TransformGizmoMode,
@@ -57,7 +59,12 @@ export interface Nura3DRibbonProps {
   onApplyAllModifiers: () => void;
   onApplyMaterialPreset: (presetId: MaterialPresetId) => void;
   onUpdateMaterialConfig: (patch: Partial<Material3DConfig>) => void;
+  customMaterials?: Custom3DTrayItem[];
+  onApplyCustomMaterial?: (item: Custom3DTrayItem) => void;
+  onOpen3DTrayDocker?: () => void;
   onSetGizmoMode: (mode: TransformGizmoMode) => void;
+  onSetSelectionLevel?: (level: SelectionLevel) => void;
+  onClearFaceSelection?: () => void;
   onToggleTransformSpace: () => void;
   onToggleSnap: () => void;
   onToggleWireOverlay: () => void;
@@ -112,7 +119,12 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
   onApplyAllModifiers,
   onApplyMaterialPreset,
   onUpdateMaterialConfig,
+  customMaterials = [],
+  onApplyCustomMaterial,
+  onOpen3DTrayDocker,
   onSetGizmoMode,
+  onSetSelectionLevel,
+  onClearFaceSelection,
   onToggleTransformSpace,
   onToggleSnap,
   onToggleWireOverlay,
@@ -134,7 +146,12 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
 
   const selectedSummary =
     state.sceneObjects.find((obj) => obj.id === state.selectedObjectId) || null;
-  const activeMatCfg = selectedSummary?.materialConfig || DEFAULT_MATERIAL_CONFIG;
+  const isFaceMode = state.selectionLevel === 'face';
+  const hasFaceSelection = Boolean(state.selectedFaceLabel && state.selectedFaceCount && state.selectedFaceCount > 0);
+  const activeMatCfg =
+    (hasFaceSelection && state.selectedFaceMaterialConfig) ||
+    selectedSummary?.materialConfig ||
+    DEFAULT_MATERIAL_CONFIG;
 
   const togglePopover = (
     id: Exclude<Ribbon3DPopoverId, null>,
@@ -611,8 +628,9 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
             <span
               className="w-6 h-6 rounded-full border border-black/30 shadow-inner shrink-0"
               style={{
-                background:
-                  MATERIAL_PRESETS[activeMatCfg.presetId]?.swatchCss || activeMatCfg.color,
+                background: activeMatCfg.customTextureUrl
+                  ? `center / cover no-repeat url("${activeMatCfg.customTextureUrl}")`
+                  : MATERIAL_PRESETS[activeMatCfg.presetId]?.swatchCss || activeMatCfg.color,
               }}
             />
             <span className="text-[10px] leading-tight">Editor ▾</span>
@@ -1224,14 +1242,58 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
                   <span>PBR Material &amp; Surface Editor</span>
                 </span>
                 {selectedSummary && (
-                  <span className="text-[11px] opacity-70">{selectedSummary.name}</span>
+                  <span className="text-[11px] opacity-70 truncate max-w-[160px]">
+                    {selectedSummary.name}
+                    {hasFaceSelection ? ` · ${state.selectedFaceLabel}` : ''}
+                  </span>
                 )}
               </div>
+
+              {/* Target Scope Toggle: Whole Object vs Single Face */}
+              {onSetSelectionLevel && (
+                <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onSetSelectionLevel('object')}
+                      className={`px-2 py-0.5 rounded-xs border cursor-pointer transition ${
+                        !isFaceMode
+                          ? 'bg-[#0078d7] border-[#0078d7] text-white font-semibold'
+                          : `${inputSurface} hover:bg-[#0078d7]/15`
+                      }`}
+                    >
+                      Whole Object
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSetSelectionLevel('face')}
+                      className={`px-2 py-0.5 rounded-xs border cursor-pointer transition ${
+                        isFaceMode
+                          ? 'bg-sky-500 border-sky-500 text-white font-semibold'
+                          : `${inputSurface} hover:bg-sky-500/15`
+                      }`}
+                    >
+                      Single Face (Tab)
+                    </button>
+                  </div>
+                  {hasFaceSelection && onClearFaceSelection ? (
+                    <button
+                      type="button"
+                      onClick={onClearFaceSelection}
+                      className="text-[10px] text-sky-400 hover:underline cursor-pointer shrink-0"
+                    >
+                      {state.selectedFaceLabel} ×
+                    </button>
+                  ) : isFaceMode ? (
+                    <span className="text-[10px] opacity-70 shrink-0">Click a face</span>
+                  ) : null}
+                </div>
+              )}
 
               <div className="grid grid-cols-4 gap-1.5">
                 {MATERIAL_PRESET_ORDER.map((pid) => {
                   const p = MATERIAL_PRESETS[pid];
-                  const active = selectedSummary?.materialConfig.presetId === pid;
+                  const active = activeMatCfg.presetId === pid;
                   return (
                     <button
                       key={pid}
@@ -1251,6 +1313,79 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
                     </button>
                   );
                 })}
+              </div>
+
+              {/* Custom Materials (from 3D Tray docker) */}
+              <div className="pt-1.5 border-t border-current/15 space-y-1.5">
+                <div className="flex items-center justify-between text-[10.5px]">
+                  <span className="font-semibold opacity-90">
+                    Custom Materials (3D Tray{customMaterials.length > 0 ? ` · ${customMaterials.length}` : ''})
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {activeMatCfg.customTextureUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateMaterialConfig({
+                            customTrayId: null,
+                            customTextureUrl: null,
+                            customTextureName: null,
+                          })
+                        }
+                        className="text-[10px] text-red-400 hover:underline cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    )}
+                    {onOpen3DTrayDocker && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpen3DTrayDocker();
+                          onChangePopover(null);
+                        }}
+                        className="text-[10px] text-sky-400 hover:underline cursor-pointer"
+                      >
+                        Open Tray
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {customMaterials.length === 0 ? (
+                  <div className="text-[10px] opacity-65 py-1.5 px-2 rounded border border-dashed border-current/20 text-center">
+                    Right-click any 2D design → <span className="font-semibold">Add to 3D Tray</span> to use it here.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-4 gap-1.5 max-h-[116px] overflow-y-auto pr-0.5">
+                    {customMaterials.map((item) => {
+                      const active = activeMatCfg.customTrayId === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => onApplyCustomMaterial?.(item)}
+                          title={`Apply "${item.name}" to selected 3D object`}
+                          className={`p-1 rounded border text-[9.5px] flex flex-col items-center gap-0.5 cursor-pointer transition ${
+                            active
+                              ? 'border-[#0078d7] ring-1 ring-[#0078d7] bg-[#0078d7]/15 font-semibold'
+                              : inputSurface
+                          }`}
+                        >
+                          <span
+                            className="w-full h-8 rounded-2xs border border-black/15 flex items-center justify-center overflow-hidden bg-white"
+                          >
+                            <img
+                              src={item.dataUrl}
+                              alt={item.name}
+                              className="max-w-full max-h-full object-contain"
+                            />
+                          </span>
+                          <span className="truncate w-full text-center">{item.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {selectedSummary ? (
@@ -1394,7 +1529,7 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
                         <span>Double-Sided</span>
                       </label>
                     </div>
-                    {activeMatCfg.pattern !== 'none' && (
+                    {(activeMatCfg.pattern !== 'none' || Boolean(activeMatCfg.customTextureUrl)) && (
                       <label className="flex items-center gap-1.5">
                         <span className="opacity-75">Tile</span>
                         <input
