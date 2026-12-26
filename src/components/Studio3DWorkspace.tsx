@@ -13,25 +13,54 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js';
 import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js';
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
+import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
 import { Box } from 'lucide-react';
 import { ThemeMode } from '../types';
 import {
+  AxisLock,
   Camera3DPreset,
+  CameraSettings3D,
+  ConvertibleShapeData,
+  ConvertibleShapeKind,
   Custom3DTrayItem,
+  EnvironmentPresetId,
+  Light3DKind,
   Material3DConfig,
   MaterialPresetId,
+  MeshEditCommand,
   ModifierItem,
   ModifierType,
+  OutlinerTabId,
+  PivotTarget,
   Primitive3DKind,
   ProjectionMode,
+  SceneLightSummary,
   SceneObjectSummary,
+  SceneUnitId,
   SelectionLevel,
+  ShadowMode,
+  SnapMode,
   Studio3DRibbonState,
   Studio3DSection,
   TransformGizmoMode,
   ViewportShadingMode,
 } from '../types/three3d';
-import { ActiveViewLabel, ViewportSettingsBar } from './ViewportSettingsBar';
+import { Studio3DOutlinerPanel } from './Studio3DOutlinerPanel';
+import { Studio3DPropertyDocker } from './Studio3DPropertyDocker';
+import {
+  CONVERTIBLE_SHAPE_CATALOG,
+  buildConvertibleShapeGeometry,
+  createDefaultConvertibleShape,
+} from '../utils/threeConvertibleShapes';
+
+type ActiveViewLabel = Camera3DPreset | 'custom';
 import {
   MODIFIER_CATALOG,
   PRIMITIVE_CATALOG,
@@ -57,6 +86,25 @@ import {
   getGeometryTriangleCount,
   getMeshFaceMaterialConfig,
 } from '../utils/threeFaceGroups';
+import {
+  bevelEditGeometry,
+  breakVerticesGeometry,
+  bridgeFillGeometry,
+  capBorderGeometry,
+  connectEdgesGeometry,
+  deleteFacesGeometry,
+  detachElementGeometry,
+  extractBorderEdges,
+  extractConnectedElements,
+  extractUniqueEdges,
+  extractUniqueVertices,
+  extrudeGeometryFaces,
+  flipNormalsGeometry,
+  insetGeometryFaces,
+  loopCutGeometry,
+  mergeWeldGeometry,
+  shiftGeometryOrigin,
+} from '../utils/threeMeshEdit';
 
 export interface Studio3DWorkspaceHandle {
   setSection: (section: Studio3DSection) => void;
@@ -65,6 +113,7 @@ export interface Studio3DWorkspaceHandle {
   updateModifier: (modifierId: string, patch: Partial<ModifierItem>) => void;
   moveModifier: (modifierId: string, dir: -1 | 1) => void;
   removeModifier: (modifierId: string) => void;
+  applySingleModifier: (modifierId: string) => void;
   applyAllModifiers: () => void;
   applyMaterialPreset: (presetId: MaterialPresetId) => void;
   applyCustomMaterial: (item: Custom3DTrayItem) => void;
@@ -74,17 +123,46 @@ export interface Studio3DWorkspaceHandle {
   setGizmoMode: (mode: TransformGizmoMode) => void;
   toggleTransformSpace: () => void;
   toggleSnap: () => void;
+  setSnapMode: (mode: SnapMode) => void;
   toggleWireOverlay: () => void;
+  toggleOutliner: (tab?: OutlinerTabId) => void;
   selectObjectById: (id: string) => void;
   setSelectionLevel: (level: SelectionLevel) => void;
   clearFaceSelection: () => void;
+  runMeshEdit: (cmd: MeshEditCommand, opts?: { amount?: number; axis?: 'x' | 'y' | 'z'; ratio?: number }) => void;
+  setPivot: (target: PivotTarget) => void;
+  undo: () => void;
+  redo: () => void;
   dropToFloor: () => void;
-  duplicateSelected: () => void;
+  duplicateSelected: (instanced?: boolean) => void;
   deleteSelected: () => void;
   updateTransformNumeric: (kind: 'pos' | 'rot' | 'scale', axisIdx: 0 | 1 | 2, val: number) => void;
   resetTransform: () => void;
   snapshotTo2D: () => void;
-  exportModel: (fmt: 'obj' | 'stl' | 'png') => void;
+  exportModel: (fmt: 'obj' | 'stl' | 'glb' | 'gltf' | 'png') => void;
+  importModelFile: (file: File) => void;
+  setProjection: (mode: ProjectionMode) => void;
+  setShadingMode: (mode: ViewportShadingMode) => void;
+  toggleGrid: () => void;
+  toggleAxes: () => void;
+  toggleOutline: () => void;
+  setAxisLock: (axis: AxisLock) => void;
+  groupSelected: () => void;
+  setShadowMode: (mode: ShadowMode) => void;
+  setEnvPreset: (preset: EnvironmentPresetId) => void;
+  uploadHdri: (file: File) => void;
+  toggleEnvBackground: (show: boolean) => void;
+  setEnvBlur: (blur: number) => void;
+  updateCameraSettings: (patch: Partial<CameraSettings3D>) => void;
+  addLight: (kind: Light3DKind) => void;
+  renderPng: (width: number, height: number, transparent: boolean) => void;
+  setUnit: (unit: SceneUnitId) => void;
+  addConvertibleShape: (kind: ConvertibleShapeKind) => void;
+  updateConvertibleShape: (id: string, patch: Partial<ConvertibleShapeData>) => void;
+  setConvertibleShapeMode: (id: string | undefined, convertTo3D: boolean) => void;
+  togglePropertyDocker: () => void;
+  toggleEdgedFaces: () => void;
+  convertToEditablePoly: (id?: string) => void;
 }
 
 interface Studio3DWorkspaceProps {
@@ -94,6 +172,8 @@ interface Studio3DWorkspaceProps {
   onRenderSnapshotTo2D?: (dataUrl: string) => void;
   onToast?: (msg: string) => void;
   onStateChange?: (state: Studio3DRibbonState) => void;
+  onOpenMaterialEditor?: () => void;
+  onOpenModifiersPopover?: () => void;
 }
 
 // Reusable module-scoped math helpers (zero GC inside animation/damp/selection loops)
@@ -187,8 +267,142 @@ function getFirstEditableMesh(obj: THREE.Object3D | null): THREE.Mesh | null {
   return found;
 }
 
+function getAllSceneStudioObjects(userRoot: THREE.Group): THREE.Object3D[] {
+  const list: THREE.Object3D[] = [];
+  const walk = (parent: THREE.Object3D) => {
+    for (const c of parent.children) {
+      if (c.userData?.studioId) {
+        list.push(c);
+        walk(c);
+      }
+    }
+  };
+  walk(userRoot);
+  return list;
+}
+
+function findStudioObjectById(userRoot: THREE.Group, id: string): THREE.Object3D | null {
+  let match: THREE.Object3D | null = null;
+  userRoot.traverse((c) => {
+    if (!match && (c.userData?.studioId || c.uuid) === id) {
+      match = c;
+    }
+  });
+  return match;
+}
+
+function getTopStudioAncestor(obj: THREE.Object3D | null, userRoot: THREE.Group): THREE.Object3D | null {
+  let cur: THREE.Object3D | null = obj;
+  while (cur && cur.parent && cur.parent !== userRoot) {
+    if (cur.userData?.studioId && !cur.userData?.__isSubPart) {
+      return cur;
+    }
+    cur = cur.parent;
+  }
+  return cur && cur.parent === userRoot ? cur : null;
+}
+
+function createProceduralEnvEquirect(preset: Exclude<EnvironmentPresetId, 'custom_hdri'>): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  if (preset === 'sunset') {
+    grad.addColorStop(0, '#1e293b');
+    grad.addColorStop(0.35, '#9a3412');
+    grad.addColorStop(0.55, '#fb923c');
+    grad.addColorStop(0.75, '#431407');
+    grad.addColorStop(1, '#1c1917');
+  } else if (preset === 'cool_sky') {
+    grad.addColorStop(0, '#0c4a6e');
+    grad.addColorStop(0.45, '#38bdf8');
+    grad.addColorStop(0.6, '#e0f2fe');
+    grad.addColorStop(1, '#334155');
+  } else if (preset === 'dark_stage') {
+    grad.addColorStop(0, '#09090b');
+    grad.addColorStop(0.5, '#18181b');
+    grad.addColorStop(1, '#09090b');
+  } else {
+    grad.addColorStop(0, '#f1f5f9');
+    grad.addColorStop(0.5, '#cbd5e1');
+    grad.addColorStop(1, '#334155');
+  }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Add bright softbox highlights for crisp metallic reflections
+  if (preset === 'dark_stage') {
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillRect(80, 48, 90, 42);
+    ctx.fillStyle = 'rgba(56,189,248,0.75)';
+    ctx.fillRect(340, 62, 85, 36);
+  } else if (preset === 'sunset') {
+    const sun = ctx.createRadialGradient(360, 118, 4, 360, 118, 65);
+    sun.addColorStop(0, 'rgba(255,250,220,1)');
+    sun.addColorStop(0.35, 'rgba(251,146,60,0.7)');
+    sun.addColorStop(1, 'rgba(251,146,60,0)');
+    ctx.fillStyle = sun;
+    ctx.fillRect(280, 40, 160, 160);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.mapping = THREE.EquirectangularReflectionMapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+interface HistorySnapshotEntry {
+  objects: {
+    id: string;
+    name: string;
+    visible: boolean;
+    locked: boolean;
+    position: [number, number, number];
+    rotation: [number, number, number];
+    scale: [number, number, number];
+    materialConfig: Material3DConfig;
+    modifiers: ModifierItem[];
+    convertibleShape?: ConvertibleShapeData | null;
+  }[];
+}
+
+interface DynamicLightRecord {
+  id: string;
+  name: string;
+  kind: Light3DKind;
+  color: string;
+  intensity: number;
+  position: [number, number, number];
+  visible: boolean;
+  locked: boolean;
+  castShadow: boolean;
+  light: THREE.Light;
+  helper: THREE.Object3D | null;
+}
+
+const MAX_UNDO_STEPS = 30;
+
 export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWorkspaceProps>(
-  ({ visible, theme = 'dark', active2DObject, onRenderSnapshotTo2D, onToast, onStateChange }, ref) => {
+  (
+    {
+      visible,
+      theme = 'dark',
+      active2DObject,
+      onRenderSnapshotTo2D,
+      onToast,
+      onStateChange,
+      onOpenMaterialEditor,
+      onOpenModifiersPopover,
+    },
+    ref
+  ) => {
     const isDark = theme === 'dark';
 
     const mountRef = useRef<HTMLDivElement | null>(null);
@@ -204,7 +418,19 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
     const [gizmoMode, setGizmoMode] = useState<TransformGizmoMode>('translate');
     const [transformSpace, setTransformSpace] = useState<'world' | 'local'>('world');
     const [snapEnabled, setSnapEnabled] = useState<boolean>(false);
+    const [snapMode, setSnapMode] = useState<SnapMode>('off');
+    const snapModeRef = useRef<SnapMode>('off');
+    snapModeRef.current = snapMode;
+    const [axisLock, setAxisLock] = useState<AxisLock>(null);
+    const axisLockRef = useRef<AxisLock>(null);
+    axisLockRef.current = axisLock;
     const [wireOverlay, setWireOverlay] = useState<boolean>(false);
+    const [edgedFaces, setEdgedFaces] = useState<boolean>(false);
+    const edgedFacesRef = useRef<boolean>(false);
+    edgedFacesRef.current = edgedFaces;
+    const [showOutline, setShowOutline] = useState<boolean>(true);
+    const showOutlineRef = useRef<boolean>(true);
+    showOutlineRef.current = showOutline;
     const [webglError, setWebglError] = useState<string | null>(null);
 
     // Viewport navigation & display state (top-left ViewportSettingsBar)
@@ -217,23 +443,73 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       }
     }, []);
     const [projection, setProjection] = useState<ProjectionMode>('perspective');
-    const [shadingMode, setShadingMode] = useState<ViewportShadingMode>('shaded');
+    const [shadingMode, setShadingMode] = useState<ViewportShadingMode>('material');
     const [showGrid, setShowGrid] = useState<boolean>(true);
     const [showAxes, setShowAxes] = useState<boolean>(true);
+    const [sceneUnit, setSceneUnit] = useState<SceneUnitId>(() => {
+      try {
+        const saved = localStorage.getItem('nuradraw_3d_unit');
+        if (saved === 'mm' || saved === 'cm' || saved === 'm' || saved === 'in' || saved === 'ft') {
+          return saved;
+        }
+      } catch {}
+      return 'm';
+    });
 
+    // Collapsible Inspector / Outliner Drawer & Fixed Right-Side Properties Docker
+    const [outlinerOpen, setOutlinerOpen] = useState<boolean>(false);
+    const [outlinerTab, setOutlinerTab] = useState<OutlinerTabId>('outliner');
+    const [propertyDockerOpen, setPropertyDockerOpen] = useState<boolean>(true);
+
+    // Scene state, Edit Mode sub-selections & 3D Cursor
     const [sceneObjects, setSceneObjects] = useState<SceneObjectSummary[]>([]);
     const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
     const [selectionLevel, setSelectionLevel] = useState<SelectionLevel>('object');
     const selectionLevelRef = useRef<SelectionLevel>('object');
     selectionLevelRef.current = selectionLevel;
-    const shadingModeRef = useRef<ViewportShadingMode>('shaded');
+    const shadingModeRef = useRef<ViewportShadingMode>('material');
     shadingModeRef.current = shadingMode;
     const [selectedFaceLabel, setSelectedFaceLabel] = useState<string | null>(null);
     const [selectedFaceCount, setSelectedFaceCount] = useState<number>(0);
+    const [selectedVertexCount, setSelectedVertexCount] = useState<number>(0);
+    const [selectedEdgeCount, setSelectedEdgeCount] = useState<number>(0);
     const [selectedFaceMaterialConfig, setSelectedFaceMaterialConfig] =
       useState<Material3DConfig | null>(null);
     const selectedFaceRef = useRef<SelectedFaceTarget | null>(null);
     const hoverFaceRef = useRef<{ mesh: THREE.Mesh; triIndices: number[] } | null>(null);
+    const selectedVertexIndicesRef = useRef<number[]>([]);
+    const selectedEdgeIndicesRef = useRef<number[]>([]);
+    const cachedEditVertsRef = useRef<{ mesh: THREE.Mesh; positions: Float32Array } | null>(null);
+    const cachedEditEdgesRef = useRef<{
+      mesh: THREE.Mesh;
+      edges: { a: number; b: number; pA: THREE.Vector3; pB: THREE.Vector3; mid: THREE.Vector3 }[];
+    } | null>(null);
+    const cursorPosRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
+    const [cursorPos, setCursorPos] = useState<[number, number, number]>([0, 0, 0]);
+
+    // Phase 6: Dynamic Lights, Environment, HDRI, Shadows & Camera DOF
+    const [lightsSummary, setLightsSummary] = useState<SceneLightSummary[]>([]);
+    const [selectedLightId, setSelectedLightId] = useState<string | null>(null);
+    const [envPreset, setEnvPreset] = useState<EnvironmentPresetId>('studio');
+    const [envShowBackground, setEnvShowBackground] = useState<boolean>(false);
+    const [envBlur, setEnvBlur] = useState<number>(0.25);
+    const [hdriName, setHdriName] = useState<string | null>(null);
+    const [shadowMode, setShadowMode] = useState<ShadowMode>('soft');
+    const [cameraSettings, setCameraSettings] = useState<CameraSettings3D>({
+      fovDeg: 42,
+      dofEnabled: false,
+      dofFocusDist: 5.5,
+      dofAperture: 0.25,
+    });
+    const cameraSettingsRef = useRef<CameraSettings3D>(cameraSettings);
+    cameraSettingsRef.current = cameraSettings;
+
+    // Phase 4: 30-step Undo / Redo History
+    const undoStackRef = useRef<HistorySnapshotEntry[]>([]);
+    const redoStackRef = useRef<HistorySnapshotEntry[]>([]);
+    const [canUndo, setCanUndo] = useState<boolean>(false);
+    const [canRedo, setCanRedo] = useState<boolean>(false);
+
     const marqueeRef = useRef<HTMLDivElement | null>(null);
 
     useEffect(() => {
@@ -242,26 +518,75 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         selectedObjectId,
         gizmoMode,
         transformSpace,
-        snapEnabled,
+        snapEnabled: snapMode !== 'off',
+        snapMode,
         wireOverlay,
+        edgedFaces,
+        showOutline,
+        activeView,
+        projection,
+        shadingMode,
+        showGrid,
+        showAxes,
+        unit: sceneUnit,
+        axisLock,
         webglError,
         selectionLevel,
         selectedFaceLabel,
         selectedFaceCount,
+        selectedVertexCount,
+        selectedEdgeCount,
         selectedFaceMaterialConfig,
+        cursorPos,
+        lights: lightsSummary,
+        selectedLightId,
+        envPreset,
+        envShowBackground,
+        envBlur,
+        hdriName,
+        shadowMode,
+        cameraSettings,
+        canUndo,
+        canRedo,
+        outlinerOpen,
+        outlinerTab,
       });
     }, [
       sceneObjects,
       selectedObjectId,
       gizmoMode,
       transformSpace,
-      snapEnabled,
+      snapMode,
       wireOverlay,
+      edgedFaces,
+      showOutline,
+      activeView,
+      projection,
+      shadingMode,
+      showGrid,
+      showAxes,
+      sceneUnit,
+      axisLock,
       webglError,
       selectionLevel,
       selectedFaceLabel,
       selectedFaceCount,
+      selectedVertexCount,
+      selectedEdgeCount,
       selectedFaceMaterialConfig,
+      cursorPos,
+      lightsSummary,
+      selectedLightId,
+      envPreset,
+      envShowBackground,
+      envBlur,
+      hdriName,
+      shadowMode,
+      cameraSettings,
+      canUndo,
+      canRedo,
+      outlinerOpen,
+      outlinerTab,
     ]);
 
     // Mutable Three.js engine state inside refs so React state updates never rebuild the WebGL context
@@ -276,9 +601,23 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       userRoot: THREE.Group;
       selectionHelpers: THREE.Group;
       faceHighlightGroup: THREE.Group;
+      editOverlayGroup: THREE.Group;
+      cursor3DGroup: THREE.Group;
+      lightsGroup: THREE.Group;
+      dynamicLights: DynamicLightRecord[];
+      keyLight: THREE.DirectionalLight;
+      rimLight: THREE.DirectionalLight;
+      hemiLight: THREE.HemisphereLight;
+      shadowFloor: THREE.Mesh;
+      shadowFloorMat: THREE.ShadowMaterial;
       grid: THREE.GridHelper;
       axes: THREE.AxesHelper;
       contactShadowMat: THREE.MeshBasicMaterial | null;
+      contactPlane: THREE.Mesh;
+      currentEnvTex: THREE.Texture | null;
+      currentRawEnvTex: THREE.Texture | null;
+      composer: EffectComposer | null;
+      bokehPass: BokehPass | null;
       isSoftwareGl: boolean;
       maxAnisotropy: number;
       requestRender: () => void;
@@ -287,14 +626,72 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       selectedObjs: THREE.Object3D[];
       syncSelectionHelpers: () => void;
       syncFaceHighlights: () => void;
+      syncEditOverlays: () => void;
       objectCounter: number;
     } | null>(null);
+
+    const pushUndoSnapshot = useCallback(() => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      const all = getAllSceneStudioObjects(eng.userRoot);
+      const entry: HistorySnapshotEntry = {
+        objects: all.map((child) => {
+          const mesh = getFirstEditableMesh(child);
+          const modifiers: ModifierItem[] = Array.isArray(child.userData.modifiers)
+            ? child.userData.modifiers.map((m: ModifierItem) => ({ ...m }))
+            : [];
+          const matCfg: Material3DConfig =
+            child.userData.materialConfig ||
+            mesh?.userData?.materialConfig || { ...DEFAULT_MATERIAL_CONFIG };
+          return {
+            id: child.userData.studioId || child.uuid,
+            name: child.name || 'Object 3D',
+            visible: child.visible,
+            locked: Boolean(child.userData.locked),
+            position: [child.position.x, child.position.y, child.position.z],
+            rotation: [child.rotation.x, child.rotation.y, child.rotation.z],
+            scale: [child.scale.x, child.scale.y, child.scale.z],
+            materialConfig: { ...matCfg },
+            modifiers,
+            convertibleShape: child.userData.convertibleShape
+              ? { ...child.userData.convertibleShape }
+              : null,
+          };
+        }),
+      };
+      undoStackRef.current.push(entry);
+      if (undoStackRef.current.length > MAX_UNDO_STEPS) {
+        undoStackRef.current.shift();
+      }
+      redoStackRef.current = [];
+      setCanUndo(undoStackRef.current.length > 0);
+      setCanRedo(false);
+    }, []);
+
+    const syncLightsSummary = useCallback(() => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      setLightsSummary(
+        eng.dynamicLights.map((r) => ({
+          id: r.id,
+          name: r.name,
+          kind: r.kind,
+          color: r.color,
+          intensity: r.intensity,
+          position: [...r.position] as [number, number, number],
+          visible: r.visible,
+          locked: r.locked,
+          castShadow: r.castShadow,
+        }))
+      );
+    }, []);
 
     const syncSceneSummary = useCallback(() => {
       const eng = engineRef.current;
       if (!eng) return;
+      const allObjs = getAllSceneStudioObjects(eng.userRoot);
       const list: SceneObjectSummary[] = [];
-      for (const child of eng.userRoot.children) {
+      for (const child of allObjs) {
         const mesh = getFirstEditableMesh(child);
         const stats = countObjectStats(child);
         const modifiers: ModifierItem[] = Array.isArray(child.userData.modifiers)
@@ -303,6 +700,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         const materialConfig: Material3DConfig =
           child.userData.materialConfig ||
           mesh?.userData?.materialConfig || { ...DEFAULT_MATERIAL_CONFIG };
+        const parentObj = child.parent && child.parent !== eng.userRoot ? child.parent : null;
 
         list.push({
           id: child.userData.studioId || child.uuid,
@@ -310,6 +708,9 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           kind: child.userData.kind || (child instanceof THREE.Group ? 'assembly' : 'mesh'),
           isGroup: child instanceof THREE.Group,
           visible: child.visible,
+          locked: Boolean(child.userData.locked),
+          parentId: parentObj ? parentObj.userData?.studioId || parentObj.uuid : null,
+          instanceGroupId: child.userData.instanceGroupId || null,
           position: [
             Number(child.position.x.toFixed(2)),
             Number(child.position.y.toFixed(2)),
@@ -327,6 +728,10 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           ],
           modifiers: modifiers.map((m) => ({ ...m })),
           materialConfig: { ...materialConfig },
+          convertibleShape: child.userData.convertibleShape
+            ? { ...child.userData.convertibleShape }
+            : null,
+          isEditablePoly: Boolean(child.userData.isEditablePoly),
           vertexCount: stats.vertices,
           triangleCount: stats.triangles,
         });
@@ -338,12 +743,17 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
     const clearFaceSelectionInternal = useCallback(() => {
       selectedFaceRef.current = null;
       hoverFaceRef.current = null;
+      selectedVertexIndicesRef.current = [];
+      selectedEdgeIndicesRef.current = [];
       setSelectedFaceLabel(null);
       setSelectedFaceCount(0);
+      setSelectedVertexCount(0);
+      setSelectedEdgeCount(0);
       setSelectedFaceMaterialConfig(null);
       const eng = engineRef.current;
       if (eng) {
         eng.syncFaceHighlights();
+        eng.syncEditOverlays();
         eng.requestRender();
       }
     }, []);
@@ -352,6 +762,10 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       (obj: THREE.Object3D | null) => {
         const eng = engineRef.current;
         if (!eng) return;
+        if (obj && obj.userData?.locked) {
+          onToastRef.current?.(`"${obj.name}" is locked in Outliner`);
+          return;
+        }
         eng.selectedObj = obj;
         eng.selectedObjs = obj ? [obj] : [];
         if (selectedFaceRef.current && selectedFaceRef.current.rootObj !== obj) {
@@ -360,6 +774,10 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           setSelectedFaceCount(0);
           setSelectedFaceMaterialConfig(null);
         }
+        selectedVertexIndicesRef.current = [];
+        selectedEdgeIndicesRef.current = [];
+        setSelectedVertexCount(0);
+        setSelectedEdgeCount(0);
         if (obj && gizmoMode !== 'select' && selectionLevelRef.current === 'object') {
           eng.transform.attach(obj);
         } else {
@@ -367,10 +785,28 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         }
         eng.syncSelectionHelpers();
         eng.syncFaceHighlights();
+        eng.syncEditOverlays();
         syncSceneSummary();
         eng.requestRender();
       },
       [gizmoMode, syncSceneSummary]
+    );
+
+    const resolveBooleanTargetFor = useCallback(
+      (sourceObj: THREE.Object3D) => (targetId: string) => {
+        const eng = engineRef.current;
+        if (!eng) return null;
+        const targetObj = findStudioObjectById(eng.userRoot, targetId);
+        if (!targetObj || targetObj === sourceObj) return null;
+        const targetMesh = getFirstEditableMesh(targetObj);
+        if (!targetMesh || !targetMesh.geometry) return null;
+        sourceObj.updateMatrixWorld(true);
+        targetMesh.updateMatrixWorld(true);
+        const invSource = new THREE.Matrix4().copy(sourceObj.matrixWorld).invert();
+        const relativeMatrix = invSource.multiply(targetMesh.matrixWorld);
+        return { geometry: targetMesh.geometry, relativeMatrix };
+      },
+      []
     );
 
     const rebuildObjectWithModifiers = useCallback(
@@ -378,6 +814,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         const eng = engineRef.current;
         if (!eng) return;
         obj.userData.modifiers = nextModifiers.map((m) => ({ ...m }));
+        const resolver = resolveBooleanTargetFor(obj);
 
         const resetMeshPerFaceIfChanged = (mesh: THREE.Mesh, nextGeo: THREE.BufferGeometry) => {
           const prevTris = getGeometryTriangleCount(mesh.geometry);
@@ -404,23 +841,23 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
 
         if (obj instanceof THREE.Mesh && obj.userData.baseGeometry) {
           const base = obj.userData.baseGeometry as THREE.BufferGeometry;
-          const nextGeo = applyModifierStackToGeometry(base, nextModifiers);
+          const nextGeo = applyModifierStackToGeometry(base, nextModifiers, resolver);
           resetMeshPerFaceIfChanged(obj, nextGeo);
         } else if (obj instanceof THREE.Group) {
-          // Apply stack to each mesh inside composite assembly
           obj.traverse((child) => {
             if (child instanceof THREE.Mesh && child.userData.baseGeometry) {
               const base = child.userData.baseGeometry as THREE.BufferGeometry;
-              const nextGeo = applyModifierStackToGeometry(base, nextModifiers);
+              const nextGeo = applyModifierStackToGeometry(base, nextModifiers, resolver);
               resetMeshPerFaceIfChanged(child, nextGeo);
             }
           });
         }
         eng.syncFaceHighlights();
+        eng.syncEditOverlays();
         syncSceneSummary();
         eng.requestRender();
       },
-      [syncSceneSummary, wireOverlay, clearFaceSelectionInternal]
+      [syncSceneSummary, wireOverlay, clearFaceSelectionInternal, resolveBooleanTargetFor]
     );
 
     const buildShadedMaterial = useCallback(
@@ -585,6 +1022,204 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       [selectSceneObject, wireOverlay]
     );
 
+    const syncSketchOutlineOnMesh = useCallback(
+      (mesh: THREE.Mesh, outlineGeo: THREE.BufferGeometry | null, show: boolean) => {
+        const existing = mesh.children.find(
+          (c) => c.userData?.__isSketchOutline
+        ) as THREE.LineSegments | undefined;
+        if (existing) {
+          existing.geometry.dispose();
+          if (Array.isArray(existing.material)) existing.material.forEach((m) => m.dispose());
+          else existing.material.dispose();
+          mesh.remove(existing);
+        }
+        if (show && outlineGeo) {
+          const lineMat = new THREE.LineBasicMaterial({
+            color: isDarkRef.current ? 0x38bdf8 : 0x2563eb,
+            transparent: true,
+            opacity: 0.95,
+          });
+          const line = new THREE.LineSegments(outlineGeo, lineMat);
+          line.userData.__isSketchOutline = true;
+          line.raycast = () => {};
+          line.renderOrder = 3;
+          mesh.add(line);
+        } else if (outlineGeo) {
+          outlineGeo.dispose();
+        }
+      },
+      []
+    );
+
+    const applyConvertibleShapeDataToObject = useCallback(
+      (obj: THREE.Object3D, nextData: ConvertibleShapeData) => {
+        const eng = engineRef.current;
+        if (!eng || !(obj instanceof THREE.Mesh)) return;
+        obj.userData.convertibleShape = { ...nextData };
+        const { geometry: newBaseGeo, outlineGeometry } = buildConvertibleShapeGeometry(nextData);
+
+        const prevBase = obj.userData.baseGeometry as THREE.BufferGeometry | undefined;
+        if (prevBase && prevBase !== obj.geometry) {
+          prevBase.dispose();
+        }
+        obj.userData.baseGeometry = newBaseGeo;
+
+        const modifiers: ModifierItem[] = Array.isArray(obj.userData.modifiers)
+          ? obj.userData.modifiers
+          : [];
+        const resolver = resolveBooleanTargetFor(obj);
+        const finalGeo =
+          modifiers.length > 0
+            ? applyModifierStackToGeometry(newBaseGeo, modifiers, resolver)
+            : newBaseGeo.clone();
+
+        if (obj.geometry && obj.geometry !== prevBase) {
+          obj.geometry.dispose();
+        }
+        obj.geometry = finalGeo;
+
+        obj.castShadow = nextData.isConverted;
+        obj.receiveShadow = true;
+
+        // Ensure flat 2D shapes are visible from both sides
+        const matCfg: Material3DConfig =
+          obj.userData.materialConfig || { ...DEFAULT_MATERIAL_CONFIG };
+        if (!nextData.isConverted && !matCfg.doubleSided) {
+          obj.traverse((ch) => {
+            if (ch instanceof THREE.Mesh && ch.material) {
+              const mats = Array.isArray(ch.material) ? ch.material : [ch.material];
+              mats.forEach((m) => {
+                m.side = THREE.DoubleSide;
+                m.needsUpdate = true;
+              });
+            }
+          });
+        } else if (nextData.isConverted && !matCfg.doubleSided) {
+          obj.traverse((ch) => {
+            if (ch instanceof THREE.Mesh && ch.material) {
+              const mats = Array.isArray(ch.material) ? ch.material : [ch.material];
+              mats.forEach((m) => {
+                m.side = THREE.FrontSide;
+                m.needsUpdate = true;
+              });
+            }
+          });
+        }
+
+        syncSketchOutlineOnMesh(obj, outlineGeometry, !nextData.isConverted);
+        eng.syncSelectionHelpers();
+        eng.syncFaceHighlights();
+        eng.syncEditOverlays();
+        syncSceneSummary();
+        eng.requestRender();
+      },
+      [resolveBooleanTargetFor, syncSketchOutlineOnMesh, syncSceneSummary]
+    );
+
+    const spawnConvertibleShape = useCallback(
+      (kind: ConvertibleShapeKind) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        eng.objectCounter += 1;
+        const entry = CONVERTIBLE_SHAPE_CATALOG.find((c) => c.kind === kind);
+        const label = `${entry?.label || 'Shape'} ${eng.objectCounter}`;
+        const studioId = `shape3d_${Date.now().toString(36)}_${eng.objectCounter}`;
+        const shapeData = createDefaultConvertibleShape(kind);
+        const { geometry: baseGeo, outlineGeometry } = buildConvertibleShapeGeometry(shapeData);
+
+        const defaultMatCfg: Material3DConfig = {
+          ...MATERIAL_PRESETS.satin_plastic.config,
+          color: '#3b82f6',
+          opacity: 0.72,
+          roughness: 0.35,
+          metalness: 0.08,
+          doubleSided: true,
+        };
+        const mat = buildPhysicalMaterialFromConfig(
+          defaultMatCfg,
+          eng.isSoftwareGl,
+          eng.maxAnisotropy
+        );
+        mat.side = THREE.DoubleSide;
+        mat.transparent = true;
+        mat.opacity = 0.72;
+        mat.wireframe = wireOverlay;
+
+        const mesh = new THREE.Mesh(baseGeo.clone(), mat);
+        mesh.name = label;
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        mesh.userData.studioId = studioId;
+        mesh.userData.kind = `shape_${kind}`;
+        mesh.userData.baseGeometry = baseGeo;
+        mesh.userData.modifiers = [];
+        mesh.userData.materialConfig = defaultMatCfg;
+        mesh.userData.convertibleShape = shapeData;
+
+        syncSketchOutlineOnMesh(mesh, outlineGeometry, true);
+
+        const count = eng.userRoot.children.length;
+        if (count > 0) {
+          const angle = ((count - 1) % 8) * (Math.PI / 4);
+          const rad = 1.9;
+          mesh.position.set(
+            Number((Math.cos(angle) * rad).toFixed(2)),
+            0,
+            Number((Math.sin(angle) * rad).toFixed(2))
+          );
+        }
+        eng.userRoot.add(mesh);
+        setPropertyDockerOpen(true);
+        selectSceneObject(mesh);
+        onToastRef.current?.(`Added 2D Convertible ${entry?.shortLabel || kind} — edit in Properties or click Convert to 3D`);
+      },
+      [selectSceneObject, syncSketchOutlineOnMesh, wireOverlay]
+    );
+
+    const handleUpdateConvertibleShape = useCallback(
+      (id: string, patch: Partial<ConvertibleShapeData>) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const obj = findStudioObjectById(eng.userRoot, id);
+        if (!obj || !obj.userData.convertibleShape) return;
+        const next: ConvertibleShapeData = {
+          ...obj.userData.convertibleShape,
+          ...patch,
+        };
+        applyConvertibleShapeDataToObject(obj, next);
+      },
+      [applyConvertibleShapeDataToObject]
+    );
+
+    const handleSetConvertibleShapeMode = useCallback(
+      (id: string | undefined, convertTo3D: boolean) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const obj = id ? findStudioObjectById(eng.userRoot, id) : eng.selectedObj;
+        if (!obj || !obj.userData.convertibleShape) {
+          onToastRef.current?.('Select a Convertible Shape first');
+          return;
+        }
+        pushUndoSnapshot();
+        const prev = obj.userData.convertibleShape as ConvertibleShapeData;
+        const next: ConvertibleShapeData = { ...prev, isConverted: convertTo3D };
+        const curMat: Material3DConfig = obj.userData.materialConfig || { ...DEFAULT_MATERIAL_CONFIG };
+        // Give converted 3D solids crisp full opacity automatically if still using default 0.72 preview opacity
+        if (convertTo3D && curMat.opacity <= 0.75) {
+          applyMaterialConfigToObject(obj, { ...curMat, opacity: 1.0, doubleSided: false });
+        } else if (!convertTo3D && curMat.opacity >= 0.99) {
+          applyMaterialConfigToObject(obj, { ...curMat, opacity: 0.72, doubleSided: true });
+        }
+        applyConvertibleShapeDataToObject(obj, next);
+        onToastRef.current?.(
+          convertTo3D
+            ? `Converted "${obj.name}" to 3D — properties stay live editable`
+            : `Reverted "${obj.name}" to 2D editable shape`
+        );
+      },
+      [applyConvertibleShapeDataToObject, applyMaterialConfigToObject, pushUndoSnapshot]
+    );
+
     const extrudeFrom2D = useCallback(() => {
       const eng = engineRef.current;
       if (!eng) return;
@@ -701,7 +1336,8 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         renderer = new THREE.WebGLRenderer({
           antialias: !isSoftwareGl,
           powerPreference: 'high-performance',
-          alpha: false,
+          alpha: true,
+          preserveDrawingBuffer: false,
         });
       } catch (err: any) {
         setWebglError(err?.message || 'WebGL2 is unavailable in this browser context.');
@@ -851,6 +1487,50 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       faceHighlightGroup.name = 'FaceHighlightGroup';
       scene.add(faceHighlightGroup);
 
+      const editOverlayGroup = new THREE.Group();
+      editOverlayGroup.name = 'EditOverlayGroup';
+      scene.add(editOverlayGroup);
+
+      // Visible 3D Cursor crosshair (red/white ring + axes)
+      const cursor3DGroup = new THREE.Group();
+      cursor3DGroup.name = 'Cursor3D';
+      const cursorRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.14, 0.015, 8, 24),
+        new THREE.MeshBasicMaterial({ color: 0xf43f5e, depthTest: false })
+      );
+      cursorRing.rotation.x = Math.PI / 2;
+      cursorRing.renderOrder = 20;
+      const cursorAxes = new THREE.AxesHelper(0.24);
+      cursorAxes.renderOrder = 20;
+      cursor3DGroup.add(cursorRing, cursorAxes);
+      cursor3DGroup.visible = false;
+      scene.add(cursor3DGroup);
+
+      const lightsGroup = new THREE.Group();
+      lightsGroup.name = 'DynamicLights';
+      scene.add(lightsGroup);
+
+      // Optional Bokeh DOF Post-Processing (strictly guarded on hardware WebGL)
+      let composer: EffectComposer | null = null;
+      let bokehPass: BokehPass | null = null;
+      if (!isSoftwareGl) {
+        try {
+          composer = new EffectComposer(renderer);
+          const renderPass = new RenderPass(scene, perspCamera);
+          composer.addPass(renderPass);
+          bokehPass = new BokehPass(scene, perspCamera, {
+            focus: 5.5,
+            aperture: 0.00025,
+            maxblur: 0.008,
+          });
+          bokehPass.enabled = false;
+          composer.addPass(bokehPass);
+        } catch {
+          composer = null;
+          bokehPass = null;
+        }
+      }
+
       const selectedFaceFillMat = new THREE.MeshBasicMaterial({
         color: 0x38bdf8,
         opacity: 0.2,
@@ -947,11 +1627,159 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       const syncSelectionHelpers = () => {
         clearSelectionHelpers();
         const eng = engineRef.current;
-        if (!eng || eng.selectedObjs.length < 2) return;
-        for (const obj of eng.selectedObjs) {
-          const box = new THREE.BoxHelper(obj, 0x38bdf8);
+        if (!eng || !showOutlineRef.current) return;
+        const targets = eng.selectedObjs.length > 0 ? eng.selectedObjs : eng.selectedObj ? [eng.selectedObj] : [];
+        for (const obj of targets) {
+          const box = new THREE.BoxHelper(obj, targets.length > 1 ? 0x38bdf8 : 0x0ea5e9);
           box.raycast = () => {};
           selectionHelpers.add(box);
+        }
+      };
+
+      const editPointsMat = new THREE.PointsMaterial({
+        color: 0xf59e0b,
+        size: 0.075,
+        sizeAttenuation: true,
+        depthTest: false,
+      });
+      const editSelPointsMat = new THREE.PointsMaterial({
+        color: 0xffffff,
+        size: 0.115,
+        sizeAttenuation: true,
+        depthTest: false,
+      });
+      const editEdgesMat = new THREE.LineBasicMaterial({
+        color: 0x34d399,
+        transparent: true,
+        opacity: 0.65,
+        depthTest: false,
+      });
+      const editSelEdgesMat = new THREE.LineBasicMaterial({
+        color: 0xfacc15,
+        depthTest: false,
+      });
+
+      const edgedFacesMat = new THREE.LineBasicMaterial({
+        color: 0x0f172a,
+        transparent: true,
+        opacity: 0.48,
+      });
+      const editBorderEdgesMat = new THREE.LineBasicMaterial({
+        color: 0xf43f5e,
+        depthTest: false,
+      });
+
+      const syncEditOverlays = () => {
+        while (editOverlayGroup.children.length > 0) {
+          const c = editOverlayGroup.children[0] as THREE.Mesh | THREE.Points | THREE.LineSegments;
+          editOverlayGroup.remove(c);
+          c.geometry?.dispose();
+        }
+        const eng = engineRef.current;
+        if (!eng) return;
+
+        // F4 Edged Faces overlay on solid shaded meshes (3ds Max style)
+        if (edgedFacesRef.current) {
+          edgedFacesMat.color.setHex(isDarkRef.current ? 0x94a3b8 : 0x0f172a);
+          edgedFacesMat.opacity = isDarkRef.current ? 0.55 : 0.42;
+          userRoot.traverse((child) => {
+            if (child instanceof THREE.Mesh && child.visible && child.geometry) {
+              child.updateMatrixWorld(true);
+              const eGeo = new THREE.EdgesGeometry(child.geometry, 1);
+              const eLines = new THREE.LineSegments(eGeo, edgedFacesMat);
+              eLines.applyMatrix4(child.matrixWorld);
+              eLines.raycast = () => {};
+              eLines.renderOrder = 6;
+              editOverlayGroup.add(eLines);
+            }
+          });
+        }
+
+        const lvl = selectionLevelRef.current;
+        if (lvl !== 'vertex' && lvl !== 'edge' && lvl !== 'border') return;
+        const mesh = getFirstEditableMesh(eng.selectedObj);
+        if (!mesh || !mesh.geometry) return;
+        mesh.updateMatrixWorld(true);
+
+        if (lvl === 'border') {
+          const borderEdges = extractBorderEdges(mesh.geometry);
+          const bCoords: number[] = [];
+          for (const e of borderEdges.slice(0, 2000)) {
+            bCoords.push(e.pA.x, e.pA.y, e.pA.z, e.pB.x, e.pB.y, e.pB.z);
+          }
+          if (bCoords.length > 0) {
+            const bGeo = new THREE.BufferGeometry();
+            bGeo.setAttribute('position', new THREE.Float32BufferAttribute(bCoords, 3));
+            const bLines = new THREE.LineSegments(bGeo, editBorderEdgesMat);
+            bLines.applyMatrix4(mesh.matrixWorld);
+            bLines.raycast = () => {};
+            bLines.renderOrder = 16;
+            editOverlayGroup.add(bLines);
+          }
+          return;
+        }
+
+        if (lvl === 'vertex') {
+          const verts = extractUniqueVertices(mesh.geometry);
+          cachedEditVertsRef.current = { mesh, positions: verts.positions };
+          const allGeo = new THREE.BufferGeometry();
+          allGeo.setAttribute('position', new THREE.BufferAttribute(verts.positions.slice(0, 6000), 3));
+          const pts = new THREE.Points(allGeo, editPointsMat);
+          pts.applyMatrix4(mesh.matrixWorld);
+          pts.raycast = () => {};
+          pts.renderOrder = 15;
+          editOverlayGroup.add(pts);
+
+          if (selectedVertexIndicesRef.current.length > 0) {
+            const selCoords: number[] = [];
+            for (const vi of selectedVertexIndicesRef.current) {
+              if (vi * 3 + 2 < verts.positions.length) {
+                selCoords.push(verts.positions[vi * 3], verts.positions[vi * 3 + 1], verts.positions[vi * 3 + 2]);
+              }
+            }
+            if (selCoords.length > 0) {
+              const sGeo = new THREE.BufferGeometry();
+              sGeo.setAttribute('position', new THREE.Float32BufferAttribute(selCoords, 3));
+              const sPts = new THREE.Points(sGeo, editSelPointsMat);
+              sPts.applyMatrix4(mesh.matrixWorld);
+              sPts.raycast = () => {};
+              sPts.renderOrder = 16;
+              editOverlayGroup.add(sPts);
+            }
+          }
+        } else if (lvl === 'edge') {
+          const edges = extractUniqueEdges(mesh.geometry, 8);
+          cachedEditEdgesRef.current = { mesh, edges };
+          const segCoords: number[] = [];
+          const capped = edges.slice(0, 1200);
+          for (const e of capped) {
+            segCoords.push(e.pA.x, e.pA.y, e.pA.z, e.pB.x, e.pB.y, e.pB.z);
+          }
+          if (segCoords.length > 0) {
+            const eGeo = new THREE.BufferGeometry();
+            eGeo.setAttribute('position', new THREE.Float32BufferAttribute(segCoords, 3));
+            const lines = new THREE.LineSegments(eGeo, editEdgesMat);
+            lines.applyMatrix4(mesh.matrixWorld);
+            lines.raycast = () => {};
+            lines.renderOrder = 14;
+            editOverlayGroup.add(lines);
+          }
+          if (selectedEdgeIndicesRef.current.length > 0) {
+            const sCoords: number[] = [];
+            for (const ei of selectedEdgeIndicesRef.current) {
+              const e = edges[ei];
+              if (e) sCoords.push(e.pA.x, e.pA.y, e.pA.z, e.pB.x, e.pB.y, e.pB.z);
+            }
+            if (sCoords.length > 0) {
+              const seGeo = new THREE.BufferGeometry();
+              seGeo.setAttribute('position', new THREE.Float32BufferAttribute(sCoords, 3));
+              const sLines = new THREE.LineSegments(seGeo, editSelEdgesMat);
+              sLines.applyMatrix4(mesh.matrixWorld);
+              sLines.raycast = () => {};
+              sLines.renderOrder = 15;
+              editOverlayGroup.add(sLines);
+            }
+          }
         }
       };
 
@@ -1015,7 +1843,19 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           }
 
           orbit.update();
-          renderer.render(scene, activeCam);
+          const useDof =
+            !isSoftwareGl &&
+            cameraSettingsRef.current.dofEnabled &&
+            activeCam === perspCamera &&
+            composer &&
+            bokehPass;
+          if (useDof && composer && bokehPass) {
+            bokehPass.enabled = true;
+            composer.render();
+          } else {
+            if (bokehPass) bokehPass.enabled = false;
+            renderer.render(scene, activeCam);
+          }
           const done = () => {
             renderBusy = false;
             if (renderDirty) requestRender();
@@ -1052,9 +1892,23 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         userRoot,
         selectionHelpers,
         faceHighlightGroup,
+        editOverlayGroup,
+        cursor3DGroup,
+        lightsGroup,
+        dynamicLights: [],
+        keyLight,
+        rimLight,
+        hemiLight,
+        shadowFloor,
+        shadowFloorMat,
         grid,
         axes,
         contactShadowMat,
+        contactPlane,
+        currentEnvTex: envTex,
+        currentRawEnvTex: null,
+        composer,
+        bokehPass,
         isSoftwareGl,
         maxAnisotropy,
         requestRender,
@@ -1063,6 +1917,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         selectedObjs: [],
         syncSelectionHelpers,
         syncFaceHighlights,
+        syncEditOverlays,
         objectCounter: 0,
       };
 
@@ -1213,12 +2068,42 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
 
       const onPointerDownCapture = (e: PointerEvent) => {
         if (e.button === 1) {
-          // Scroll-wheel button: prevent browser auto-scroll icon; OrbitControls natively maps Middle-drag=Rotate and Shift+Middle-drag=Pan
+          // Scroll-wheel button: Middle-drag = Rotate, Shift+Middle-drag = Pan
           e.preventDefault();
-          orbit.mouseButtons.MIDDLE = THREE.MOUSE.ROTATE;
+          orbit.mouseButtons.MIDDLE = e.shiftKey ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
           orbit.mouseButtons.LEFT = null as unknown as THREE.MOUSE;
           altOrbitActive = false;
           boxCandidate = false;
+          return;
+        }
+        if (e.button === 2 && e.shiftKey) {
+          // Shift+Right-click places the 3D Cursor at raycasted surface or ground plane
+          const rect = renderer.domElement.getBoundingClientRect();
+          pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          const eng = engineRef.current;
+          if (eng) {
+            raycaster.setFromCamera(pointerNdc, eng.camera);
+            const hits = raycaster.intersectObjects(userRoot.children, true);
+            if (hits.length > 0) {
+              cursorPosRef.current.copy(hits[0].point);
+            } else {
+              const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+              const hitPt = new THREE.Vector3();
+              if (raycaster.ray.intersectPlane(plane, hitPt)) {
+                cursorPosRef.current.copy(hitPt);
+              }
+            }
+            eng.cursor3DGroup.position.copy(cursorPosRef.current);
+            eng.cursor3DGroup.visible = true;
+            setCursorPos([
+              Number(cursorPosRef.current.x.toFixed(2)),
+              Number(cursorPosRef.current.y.toFixed(2)),
+              Number(cursorPosRef.current.z.toFixed(2)),
+            ]);
+            requestRender();
+            onToastRef.current?.('Moved 3D Cursor');
+          }
           return;
         }
         if (e.button === 0 && e.altKey) {
@@ -1297,7 +2182,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           updateMarqueeVisual(false);
           return;
         }
-        if (selectionLevelRef.current === 'face') {
+        if (selectionLevelRef.current !== 'object') {
           return;
         }
         boxCurX = e.clientX;
@@ -1426,7 +2311,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         raycaster.setFromCamera(pointerNdc, activeCam);
         const hits = raycaster.intersectObjects(userRoot.children, true);
 
-        if (selectionLevelRef.current === 'face') {
+        if (selectionLevelRef.current === 'face' || selectionLevelRef.current === 'element') {
           const hit = hits.find((h) => h.object instanceof THREE.Mesh && typeof h.faceIndex === 'number');
           if (hit && hit.object instanceof THREE.Mesh && typeof hit.faceIndex === 'number') {
             const hitMesh = hit.object;
@@ -1435,25 +2320,39 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
               rootObj = rootObj.parent;
             }
             if (rootObj && rootObj.parent === userRoot) {
-              const detected = detectLogicalFace(hitMesh, hit.faceIndex);
-              if (detected) {
-                let nextTris = detected.triIndices;
-                let nextLabel = detected.label;
+              let nextTris: number[] = [];
+              let nextLabel = '';
 
-                if (addMode && selectedFaceRef.current && selectedFaceRef.current.mesh === hitMesh) {
-                  const prevSet = new Set(selectedFaceRef.current.triIndices);
-                  const allAlreadyIn = detected.triIndices.every((t) => prevSet.has(t));
-                  if (allAlreadyIn) {
-                    detected.triIndices.forEach((t) => prevSet.delete(t));
-                  } else {
-                    detected.triIndices.forEach((t) => prevSet.add(t));
-                  }
-                  nextTris = Array.from(prevSet).sort((a, b) => a - b);
-                  nextLabel =
-                    nextTris.length === detected.triIndices.length
-                      ? detected.label
-                      : `${nextTris.length} tris selected`;
+              if (selectionLevelRef.current === 'element') {
+                const elements = extractConnectedElements(hitMesh.geometry);
+                const foundShell = elements.find((sh) => sh.includes(hit.faceIndex!));
+                if (foundShell && foundShell.length > 0) {
+                  nextTris = foundShell;
+                  nextLabel = `Element (${foundShell.length} tris)`;
                 }
+              } else {
+                const detected = detectLogicalFace(hitMesh, hit.faceIndex);
+                if (detected) {
+                  nextTris = detected.triIndices;
+                  nextLabel = detected.label;
+                  if (addMode && selectedFaceRef.current && selectedFaceRef.current.mesh === hitMesh) {
+                    const prevSet = new Set(selectedFaceRef.current.triIndices);
+                    const allAlreadyIn = detected.triIndices.every((t) => prevSet.has(t));
+                    if (allAlreadyIn) {
+                      detected.triIndices.forEach((t) => prevSet.delete(t));
+                    } else {
+                      detected.triIndices.forEach((t) => prevSet.add(t));
+                    }
+                    nextTris = Array.from(prevSet).sort((a, b) => a - b);
+                    nextLabel =
+                      nextTris.length === detected.triIndices.length
+                        ? detected.label
+                        : `${nextTris.length} tris selected`;
+                  }
+                }
+              }
+
+              if (nextLabel) {
 
                 if (nextTris.length === 0) {
                   selectedFaceRef.current = null;
@@ -1492,12 +2391,95 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           return;
         }
 
-        if (hits.length > 0) {
-          let target: THREE.Object3D | null = hits[0].object;
-          while (target && target.parent && target.parent !== userRoot) {
-            target = target.parent;
+        // Vertex or Edge selection inside Edit Mode
+        if (selectionLevelRef.current === 'vertex' || selectionLevelRef.current === 'edge') {
+          const hitMesh = getFirstEditableMesh(eng.selectedObj);
+          if (hitMesh && hitMesh.geometry) {
+            hitMesh.updateMatrixWorld(true);
+            const clickX = e.clientX;
+            const clickY = e.clientY;
+            const proj = new THREE.Vector3();
+            let bestIdx = -1;
+            let bestDist = 18; // px pick threshold
+
+            if (selectionLevelRef.current === 'vertex') {
+              const cache = cachedEditVertsRef.current;
+              const verts = cache && cache.mesh === hitMesh ? cache.positions : extractUniqueVertices(hitMesh.geometry).positions;
+              const total = Math.min(verts.length / 3, 2000);
+              for (let i = 0; i < total; i++) {
+                proj.set(verts[i * 3], verts[i * 3 + 1], verts[i * 3 + 2]).applyMatrix4(hitMesh.matrixWorld).project(activeCam);
+                if (proj.z < -1 || proj.z > 1) continue;
+                const sx = rect.left + (proj.x * 0.5 + 0.5) * rect.width;
+                const sy = rect.top + (-proj.y * 0.5 + 0.5) * rect.height;
+                const d = Math.hypot(sx - clickX, sy - clickY);
+                if (d < bestDist) {
+                  bestDist = d;
+                  bestIdx = i;
+                }
+              }
+              if (bestIdx >= 0) {
+                if (addMode) {
+                  const s = new Set(selectedVertexIndicesRef.current);
+                  if (s.has(bestIdx)) s.delete(bestIdx);
+                  else s.add(bestIdx);
+                  selectedVertexIndicesRef.current = Array.from(s);
+                } else {
+                  selectedVertexIndicesRef.current = [bestIdx];
+                }
+                setSelectedVertexCount(selectedVertexIndicesRef.current.length);
+                eng.syncEditOverlays();
+                requestRender();
+                return;
+              }
+            } else {
+              const cache = cachedEditEdgesRef.current;
+              const edges = cache && cache.mesh === hitMesh ? cache.edges : extractUniqueEdges(hitMesh.geometry, 8);
+              const total = Math.min(edges.length, 1200);
+              for (let i = 0; i < total; i++) {
+                proj.copy(edges[i].mid).applyMatrix4(hitMesh.matrixWorld).project(activeCam);
+                if (proj.z < -1 || proj.z > 1) continue;
+                const sx = rect.left + (proj.x * 0.5 + 0.5) * rect.width;
+                const sy = rect.top + (-proj.y * 0.5 + 0.5) * rect.height;
+                const d = Math.hypot(sx - clickX, sy - clickY);
+                if (d < bestDist) {
+                  bestDist = d;
+                  bestIdx = i;
+                }
+              }
+              if (bestIdx >= 0) {
+                if (addMode) {
+                  const s = new Set(selectedEdgeIndicesRef.current);
+                  if (s.has(bestIdx)) s.delete(bestIdx);
+                  else s.add(bestIdx);
+                  selectedEdgeIndicesRef.current = Array.from(s);
+                } else {
+                  selectedEdgeIndicesRef.current = [bestIdx];
+                }
+                setSelectedEdgeCount(selectedEdgeIndicesRef.current.length);
+                eng.syncEditOverlays();
+                requestRender();
+                return;
+              }
+            }
           }
-          if (target && target.parent === userRoot) {
+          if (!addMode) {
+            selectedVertexIndicesRef.current = [];
+            selectedEdgeIndicesRef.current = [];
+            setSelectedVertexCount(0);
+            setSelectedEdgeCount(0);
+            eng.syncEditOverlays();
+            requestRender();
+          }
+          return;
+        }
+
+        if (hits.length > 0) {
+          const target = getTopStudioAncestor(hits[0].object, userRoot);
+          if (target) {
+            if (target.userData?.locked) {
+              onToastRef.current?.(`"${target.name}" is locked in Outliner`);
+              return;
+            }
             if (addMode) {
               const idx = eng.selectedObjs.indexOf(target);
               if (idx >= 0) {
@@ -1517,6 +2499,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
               transform.detach();
             }
             syncSelectionHelpers();
+            eng.syncEditOverlays();
             syncSceneSummary();
             requestRender();
           }
@@ -1524,12 +2507,17 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           eng.selectedObj = null;
           eng.selectedObjs = [];
           selectedFaceRef.current = null;
+          selectedVertexIndicesRef.current = [];
+          selectedEdgeIndicesRef.current = [];
           setSelectedFaceLabel(null);
           setSelectedFaceCount(0);
+          setSelectedVertexCount(0);
+          setSelectedEdgeCount(0);
           setSelectedFaceMaterialConfig(null);
           transform.detach();
           syncSelectionHelpers();
           syncFaceHighlights();
+          eng.syncEditOverlays();
           syncSceneSummary();
           requestRender();
         }
@@ -1571,6 +2559,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         orthoCamera.updateProjectionMatrix();
 
         renderer.setSize(w, h);
+        engineRef.current?.composer?.setSize(w, h);
         requestRender();
       });
       ro.observe(container);
@@ -1651,11 +2640,11 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       eng.requestRender();
     }, [visible]);
 
-    // Sync TransformControls mode / space / snap / selectionLevel
+    // Sync TransformControls mode / space / snap / axisLock / selectionLevel
     useEffect(() => {
       const eng = engineRef.current;
       if (!eng) return;
-      if (selectionLevel === 'face') {
+      if (selectionLevel !== 'object') {
         eng.transform.enabled = false;
         eng.transform.detach();
       } else if (gizmoMode === 'select') {
@@ -1666,30 +2655,62 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         eng.transform.enabled = true;
         eng.transform.setMode(gizmoMode);
         hoverFaceRef.current = null;
-        if (eng.selectedObj) {
+        if (eng.selectedObj && !eng.selectedObj.userData?.locked) {
           eng.transform.attach(eng.selectedObj);
         }
       }
+      eng.transform.showX = axisLock === null || axisLock === 'x';
+      eng.transform.showY = axisLock === null || axisLock === 'y';
+      eng.transform.showZ = axisLock === null || axisLock === 'z';
       eng.transform.setSpace(transformSpace);
-      eng.transform.setTranslationSnap(snapEnabled ? 0.25 : null);
-      eng.transform.setRotationSnap(snapEnabled ? THREE.MathUtils.degToRad(15) : null);
-      eng.transform.setScaleSnap(snapEnabled ? 0.1 : null);
+      const gridSnap = snapMode === 'grid';
+      eng.transform.setTranslationSnap(gridSnap ? 0.25 : null);
+      eng.transform.setRotationSnap(gridSnap ? THREE.MathUtils.degToRad(15) : null);
+      eng.transform.setScaleSnap(gridSnap ? 0.1 : null);
       eng.syncFaceHighlights();
+      eng.syncEditOverlays();
       eng.requestRender();
-    }, [gizmoMode, transformSpace, snapEnabled, selectionLevel]);
+    }, [gizmoMode, transformSpace, snapMode, axisLock, selectionLevel]);
+
+    // Sync Edged Faces (F4) & Selection Outline / Bounding Box toggle
+    useEffect(() => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      eng.syncEditOverlays();
+      eng.requestRender();
+    }, [edgedFaces]);
+
+    useEffect(() => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      eng.syncSelectionHelpers();
+      eng.requestRender();
+    }, [showOutline]);
 
     // Sync global wireframe overlay toggle with visual shading mode
     useEffect(() => {
       setShadingMode((prev) => {
         if (wireOverlay) return 'wireframe';
-        return prev === 'wireframe' ? 'shaded' : prev;
+        return prev === 'wireframe' ? 'material' : prev;
       });
     }, [wireOverlay]);
 
-    // Sync Shaded / Wireframe / X-Ray visual style safely without mutating stored material configs
+    // Sync Shading Mode (Wireframe / Solid Clay / Material Preview / Rendered / X-Ray)
     useEffect(() => {
       const eng = engineRef.current;
       if (!eng) return;
+      if (!eng.isSoftwareGl) {
+        if (shadingMode === 'rendered') {
+          eng.renderer.shadowMap.enabled = shadowMode !== 'off';
+          eng.keyLight.castShadow = shadowMode !== 'off';
+          eng.shadowFloor.visible = shadowMode !== 'off';
+          eng.renderer.toneMappingExposure = 1.18;
+        } else if (shadingMode === 'solid') {
+          eng.renderer.toneMappingExposure = 1.05;
+        } else {
+          eng.renderer.toneMappingExposure = 1.1;
+        }
+      }
       eng.userRoot.traverse((child) => {
         if (child instanceof THREE.Mesh && child.material) {
           const mats = Array.isArray(child.material) ? child.material : [child.material];
@@ -1701,34 +2722,105 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
                 opacity: typeof m.opacity === 'number' ? m.opacity : 1,
                 transparent: Boolean(m.transparent),
                 depthWrite: m.depthWrite !== undefined ? Boolean(m.depthWrite) : true,
+                color: m.color ? m.color.clone() : null,
+                metalness: typeof m.metalness === 'number' ? m.metalness : 0,
+                roughness: typeof m.roughness === 'number' ? m.roughness : 0.4,
+                map: m.map || null,
               };
             }
-            const baseOpacity = cfg ? cfg.opacity : m.userData.__origStyle.opacity;
-            const baseTransparent = cfg ? cfg.opacity < 0.99 || cfg.transmission > 0 : m.userData.__origStyle.transparent;
-            const baseDepthWrite = cfg ? cfg.opacity >= 0.99 && cfg.transmission <= 0 : m.userData.__origStyle.depthWrite;
+            const orig = m.userData.__origStyle;
+            const baseOpacity = cfg ? cfg.opacity : orig.opacity;
+            const baseTransparent = cfg ? cfg.opacity < 0.99 || cfg.transmission > 0 : orig.transparent;
+            const baseDepthWrite = cfg ? cfg.opacity >= 0.99 && cfg.transmission <= 0 : orig.depthWrite;
 
             if (shadingMode === 'wireframe') {
               if ('wireframe' in m) m.wireframe = true;
               m.opacity = 1;
               m.transparent = false;
               m.depthWrite = true;
+              if (orig.color && m.color) m.color.copy(orig.color);
+              if (orig.map !== undefined) m.map = orig.map;
+            } else if (shadingMode === 'solid') {
+              if ('wireframe' in m) m.wireframe = false;
+              m.opacity = 1;
+              m.transparent = false;
+              m.depthWrite = true;
+              if (m.color) m.color.set(0xb8c1cc);
+              if ('metalness' in m) m.metalness = 0.05;
+              if ('roughness' in m) m.roughness = 0.78;
+              m.map = null;
             } else if (shadingMode === 'xray') {
               if ('wireframe' in m) m.wireframe = false;
               m.opacity = Math.min(baseOpacity, 0.34);
               m.transparent = true;
               m.depthWrite = false;
+              if (orig.color && m.color) m.color.copy(orig.color);
+              if (orig.map !== undefined) m.map = orig.map;
             } else {
               if ('wireframe' in m) m.wireframe = false;
               m.opacity = baseOpacity;
               m.transparent = baseTransparent;
               m.depthWrite = baseDepthWrite;
+              if (orig.color && m.color) m.color.copy(orig.color);
+              if ('metalness' in m) m.metalness = cfg ? cfg.metalness : orig.metalness;
+              if ('roughness' in m) m.roughness = cfg ? cfg.roughness : orig.roughness;
+              if (orig.map !== undefined) m.map = orig.map;
             }
             m.needsUpdate = true;
           });
         }
       });
       eng.requestRender();
-    }, [shadingMode]);
+    }, [shadingMode, shadowMode]);
+
+    // Sync Shadow Mode (Off / Soft / Hard)
+    useEffect(() => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      const enable = !eng.isSoftwareGl && shadowMode !== 'off';
+      eng.renderer.shadowMap.enabled = enable;
+      eng.renderer.shadowMap.type =
+        shadowMode === 'hard' ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
+      eng.keyLight.castShadow = enable;
+      eng.shadowFloor.visible = enable;
+      eng.contactPlane.visible = shadowMode !== 'off';
+      eng.renderer.shadowMap.needsUpdate = true;
+      eng.requestRender();
+    }, [shadowMode]);
+
+    // Sync Camera FOV & Bokeh Depth of Field
+    useEffect(() => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      eng.perspCamera.fov = THREE.MathUtils.clamp(cameraSettings.fovDeg, 18, 95);
+      eng.perspCamera.updateProjectionMatrix();
+      if (eng.bokehPass && !eng.isSoftwareGl) {
+        const uniforms = (eng.bokehPass as any).uniforms;
+        if (uniforms) {
+          if (uniforms.focus) uniforms.focus.value = cameraSettings.dofFocusDist;
+          if (uniforms.aperture) uniforms.aperture.value = cameraSettings.dofAperture * 0.0012;
+          if (uniforms.maxblur) uniforms.maxblur.value = cameraSettings.dofAperture * 0.02;
+        }
+      }
+      eng.requestRender();
+    }, [cameraSettings]);
+
+    // Sync Environment Background Visibility & Blur
+    useEffect(() => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      if (envShowBackground && eng.currentEnvTex) {
+        eng.scene.background = eng.currentEnvTex;
+        eng.scene.backgroundBlurriness = envBlur;
+        eng.scene.fog = null;
+      } else {
+        const bgHex = isDark ? 0x1e222b : 0xe5e9f0;
+        eng.scene.background = new THREE.Color(bgHex);
+        eng.scene.backgroundBlurriness = 0;
+        eng.scene.fog = new THREE.Fog(bgHex, 16, 44);
+      }
+      eng.requestRender();
+    }, [envShowBackground, envBlur, isDark]);
 
     // Sync Perspective <-> Orthographic projection seamlessly preserving screen framing
     const handleChangeProjection = useCallback((nextMode: ProjectionMode) => {
@@ -1794,13 +2886,285 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       eng.requestRender();
     }, [showGrid, showAxes]);
 
-    // Keyboard shortcuts inside 3D Modeling tab (Q/G/R/S gizmos, Del, F Fit, H Home, Numpad views)
+    // Apply a HistorySnapshotEntry to scene objects (used by Undo & Redo)
+    const applyHistorySnapshot = useCallback(
+      (entry: HistorySnapshotEntry) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        for (const item of entry.objects) {
+          const obj = findStudioObjectById(eng.userRoot, item.id);
+          if (!obj) continue;
+          obj.name = item.name;
+          obj.visible = item.visible;
+          obj.userData.locked = item.locked;
+          obj.position.set(item.position[0], item.position[1], item.position[2]);
+          obj.rotation.set(item.rotation[0], item.rotation[1], item.rotation[2]);
+          obj.scale.set(item.scale[0], item.scale[1], item.scale[2]);
+          obj.updateMatrixWorld(true);
+          applyMaterialConfigToObject(obj, { ...item.materialConfig });
+          if (item.convertibleShape && obj instanceof THREE.Mesh) {
+            const prevCs = obj.userData.convertibleShape;
+            if (JSON.stringify(prevCs) !== JSON.stringify(item.convertibleShape)) {
+              applyConvertibleShapeDataToObject(obj, { ...item.convertibleShape });
+            }
+          }
+          const curMods: ModifierItem[] = Array.isArray(obj.userData.modifiers)
+            ? obj.userData.modifiers
+            : [];
+          if (JSON.stringify(curMods) !== JSON.stringify(item.modifiers)) {
+            rebuildObjectWithModifiers(obj, item.modifiers);
+          }
+        }
+        eng.syncSelectionHelpers();
+        eng.syncEditOverlays();
+        syncSceneSummary();
+        eng.requestRender();
+      },
+      [applyConvertibleShapeDataToObject, applyMaterialConfigToObject, rebuildObjectWithModifiers, syncSceneSummary]
+    );
+
+    const captureCurrentSnapshot = useCallback((): HistorySnapshotEntry | null => {
+      const eng = engineRef.current;
+      if (!eng) return null;
+      const all = getAllSceneStudioObjects(eng.userRoot);
+      return {
+        objects: all.map((child) => {
+          const mesh = getFirstEditableMesh(child);
+          const modifiers: ModifierItem[] = Array.isArray(child.userData.modifiers)
+            ? child.userData.modifiers.map((m: ModifierItem) => ({ ...m }))
+            : [];
+          const matCfg: Material3DConfig =
+            child.userData.materialConfig ||
+            mesh?.userData?.materialConfig || { ...DEFAULT_MATERIAL_CONFIG };
+          return {
+            id: child.userData.studioId || child.uuid,
+            name: child.name || 'Object 3D',
+            visible: child.visible,
+            locked: Boolean(child.userData.locked),
+            position: [child.position.x, child.position.y, child.position.z],
+            rotation: [child.rotation.x, child.rotation.y, child.rotation.z],
+            scale: [child.scale.x, child.scale.y, child.scale.z],
+            materialConfig: { ...matCfg },
+            modifiers,
+            convertibleShape: child.userData.convertibleShape
+              ? { ...child.userData.convertibleShape }
+              : null,
+          };
+        }),
+      };
+    }, []);
+
+    const handleUndo = useCallback(() => {
+      if (undoStackRef.current.length === 0) {
+        onToastRef.current?.('Nothing to undo');
+        return;
+      }
+      const current = captureCurrentSnapshot();
+      const prev = undoStackRef.current.pop()!;
+      if (current) {
+        redoStackRef.current.push(current);
+        if (redoStackRef.current.length > MAX_UNDO_STEPS) redoStackRef.current.shift();
+      }
+      applyHistorySnapshot(prev);
+      setCanUndo(undoStackRef.current.length > 0);
+      setCanRedo(redoStackRef.current.length > 0);
+      onToastRef.current?.('Undid last 3D action');
+    }, [captureCurrentSnapshot, applyHistorySnapshot]);
+
+    const handleRedo = useCallback(() => {
+      if (redoStackRef.current.length === 0) {
+        onToastRef.current?.('Nothing to redo');
+        return;
+      }
+      const current = captureCurrentSnapshot();
+      const next = redoStackRef.current.pop()!;
+      if (current) {
+        undoStackRef.current.push(current);
+        if (undoStackRef.current.length > MAX_UNDO_STEPS) undoStackRef.current.shift();
+      }
+      applyHistorySnapshot(next);
+      setCanUndo(undoStackRef.current.length > 0);
+      setCanRedo(redoStackRef.current.length > 0);
+      onToastRef.current?.('Redid 3D action');
+    }, [captureCurrentSnapshot, applyHistorySnapshot]);
+
+    const handleDuplicateSelected = useCallback(
+      (instanced = false, explicitId?: string) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        let sources: THREE.Object3D[] = [];
+        if (explicitId) {
+          const found = findStudioObjectById(eng.userRoot, explicitId);
+          if (found) sources = [found];
+        } else {
+          sources = eng.selectedObjs.length ? [...eng.selectedObjs] : eng.selectedObj ? [eng.selectedObj] : [];
+        }
+        if (sources.length === 0) return;
+
+        pushUndoSnapshot();
+        const clones: THREE.Object3D[] = [];
+        for (const src of sources) {
+          eng.objectCounter += 1;
+          const clone = src.clone(true);
+          clone.name = instanced ? `${src.name} (Instance)` : `${src.name} Copy`;
+          clone.userData = {
+            ...src.userData,
+            studioId: `obj3d_${instanced ? 'inst' : 'copy'}_${Date.now().toString(36)}_${eng.objectCounter}`,
+            modifiers: Array.isArray(src.userData.modifiers)
+              ? src.userData.modifiers.map((m: ModifierItem) => ({ ...m }))
+              : [],
+            materialConfig: src.userData.materialConfig
+              ? { ...src.userData.materialConfig }
+              : { ...DEFAULT_MATERIAL_CONFIG },
+            convertibleShape: src.userData.convertibleShape
+              ? { ...src.userData.convertibleShape }
+              : null,
+          };
+          clone.traverse((ch) => {
+            if (ch.userData?.__isSketchOutline) {
+              ch.raycast = () => {};
+            }
+          });
+
+          if (instanced) {
+            const instGroupId =
+              src.userData.instanceGroupId || `instgrp_${Date.now().toString(36)}_${eng.objectCounter}`;
+            src.userData.instanceGroupId = instGroupId;
+            clone.userData.instanceGroupId = instGroupId;
+
+            // Share geometry & baseGeometry with source so edits propagate across all linked instances
+            const srcMeshes: THREE.Mesh[] = [];
+            src.traverse((ch) => {
+              if (ch instanceof THREE.Mesh) srcMeshes.push(ch);
+            });
+            let idx = 0;
+            clone.traverse((child) => {
+              if (child instanceof THREE.Mesh) {
+                const origMesh = srcMeshes[idx++];
+                if (origMesh) {
+                  child.geometry = origMesh.geometry;
+                  if (origMesh.userData.baseGeometry) {
+                    child.userData.baseGeometry = origMesh.userData.baseGeometry;
+                  }
+                  child.material = Array.isArray(origMesh.material)
+                    ? origMesh.material.map((m) => m.clone())
+                    : origMesh.material.clone();
+                }
+              }
+            });
+          } else {
+            clone.traverse((child) => {
+              if (child instanceof THREE.Mesh) {
+                if (child.geometry) child.geometry = child.geometry.clone();
+                if (child.material) {
+                  child.material = Array.isArray(child.material)
+                    ? child.material.map((m) => m.clone())
+                    : child.material.clone();
+                }
+                if (child.userData.baseGeometry) {
+                  child.userData.baseGeometry = (child.userData.baseGeometry as THREE.BufferGeometry).clone();
+                }
+                if (Array.isArray(child.userData.faceMaterialSlots)) {
+                  child.userData.faceMaterialSlots = child.userData.faceMaterialSlots.map(
+                    (c: Material3DConfig) => ({ ...c })
+                  );
+                }
+                if (child.userData.triangleSlots instanceof Uint16Array) {
+                  child.userData.triangleSlots = new Uint16Array(child.userData.triangleSlots);
+                }
+              }
+            });
+            if (src instanceof THREE.Mesh && src.userData.baseGeometry) {
+              clone.userData.baseGeometry = (src.userData.baseGeometry as THREE.BufferGeometry).clone();
+            }
+          }
+
+          clone.position.x += 1.5;
+          const parentTarget = src.parent && src.parent !== eng.scene ? src.parent : eng.userRoot;
+          parentTarget.add(clone);
+          clones.push(clone);
+        }
+
+        eng.selectedObjs = clones;
+        eng.selectedObj = clones[clones.length - 1] || null;
+        if (eng.selectedObj && gizmoMode !== 'select' && selectionLevelRef.current === 'object') {
+          eng.transform.attach(eng.selectedObj);
+        } else {
+          eng.transform.detach();
+        }
+        eng.syncSelectionHelpers();
+        syncSceneSummary();
+        eng.requestRender();
+        onToastRef.current?.(
+          instanced
+            ? `Created linked instance of ${sources[0].name}`
+            : clones.length > 1
+            ? `Duplicated ${clones.length} objects`
+            : `Duplicated ${sources[0].name}`
+        );
+      },
+      [gizmoMode, pushUndoSnapshot, syncSceneSummary]
+    );
+
+    const handleDeleteObjects = useCallback(
+      (targets: THREE.Object3D[]) => {
+        const eng = engineRef.current;
+        if (!eng || targets.length === 0) return;
+        pushUndoSnapshot();
+        const removedLabel = targets.length > 1 ? `${targets.length} objects` : targets[0].name;
+        eng.transform.detach();
+        for (const target of targets) {
+          if (target.parent) target.parent.remove(target);
+          disposeObjectResources(target);
+        }
+        const remaining = getAllSceneStudioObjects(eng.userRoot);
+        const fallback = remaining[0] || null;
+        eng.selectedObj = fallback;
+        eng.selectedObjs = fallback ? [fallback] : [];
+        if (fallback && gizmoMode !== 'select' && selectionLevelRef.current === 'object' && !fallback.userData?.locked) {
+          eng.transform.attach(fallback);
+        }
+        eng.syncSelectionHelpers();
+        eng.syncEditOverlays();
+        syncSceneSummary();
+        eng.requestRender();
+        onToastRef.current?.(`Deleted ${removedLabel}`);
+      },
+      [gizmoMode, pushUndoSnapshot, syncSceneSummary]
+    );
+
+    // Keyboard shortcuts inside 3D Modeling tab (Q/G/R/S gizmos, X/Y/Z axis lock, 1/2/3 edit modes, Ctrl+Z/Y, Ctrl+D, Alt+D, Del, F Fit, H Home, Numpad views)
     useEffect(() => {
       if (!visible) return;
       const onKeyDown = (e: KeyboardEvent) => {
         const tag = (e.target as HTMLElement)?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
         const k = e.key.toLowerCase();
+
+        // Undo / Redo
+        if ((e.ctrlKey || e.metaKey) && k === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) handleRedo();
+          else handleUndo();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && k === 'y') {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
+        // Duplicate (Ctrl+D) & Instanced Clone (Alt+D)
+        if ((e.ctrlKey || e.metaKey) && k === 'd') {
+          e.preventDefault();
+          handleDuplicateSelected(false);
+          return;
+        }
+        if (e.altKey && k === 'd') {
+          e.preventDefault();
+          handleDuplicateSelected(true);
+          return;
+        }
+
         if (k === 'g') {
           setGizmoMode('translate');
         } else if (k === 'r') {
@@ -1809,6 +3173,40 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           setGizmoMode('scale');
         } else if (k === 'q') {
           setGizmoMode('select');
+          setAxisLock(null);
+        } else if ((k === 'x' || k === 'y' || k === 'z') && !e.ctrlKey && !e.metaKey && gizmoMode !== 'select') {
+          const ax = k as 'x' | 'y' | 'z';
+          setAxisLock((prev) => {
+            const next = prev === ax ? null : ax;
+            onToastRef.current?.(next ? `Axis lock: ${next.toUpperCase()}` : 'Axis lock cleared');
+            return next;
+          });
+        } else if (e.key === 'F4') {
+          e.preventDefault();
+          setEdgedFaces((prev) => {
+            const next = !prev;
+            onToastRef.current?.(next ? 'Edged Faces ON (F4)' : 'Edged Faces OFF');
+            return next;
+          });
+        } else if (k === '0' && !e.ctrlKey && !e.metaKey && e.code !== 'Numpad0') {
+          setSelectionLevel('object');
+          clearFaceSelectionInternal();
+          onToastRef.current?.('Object Mode (0)');
+        } else if (k === '1' && !e.ctrlKey && !e.metaKey && e.code !== 'Numpad1') {
+          setSelectionLevel('vertex');
+          onToastRef.current?.('1 – Vertex Sub-Object Mode');
+        } else if (k === '2' && !e.ctrlKey && !e.metaKey && e.code !== 'Numpad2') {
+          setSelectionLevel('edge');
+          onToastRef.current?.('2 – Edge Sub-Object Mode');
+        } else if (k === '3' && !e.ctrlKey && !e.metaKey && e.code !== 'Numpad3') {
+          setSelectionLevel('border');
+          onToastRef.current?.('3 – Border Mode (Open Edge Loops)');
+        } else if (k === '4' && !e.ctrlKey && !e.metaKey && e.code !== 'Numpad4') {
+          setSelectionLevel('face');
+          onToastRef.current?.('4 – Polygon Mode: click any face to select/edit');
+        } else if (k === '5' && !e.ctrlKey && !e.metaKey && e.code !== 'Numpad5') {
+          setSelectionLevel('element');
+          onToastRef.current?.('5 – Element Mode: click any connected shell');
         } else if (k === 'f' && !e.ctrlKey && !e.metaKey) {
           setCameraPreset('focus');
         } else if (k === 'h' && !e.ctrlKey && !e.metaKey) {
@@ -1828,44 +3226,49 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         } else if (e.key === 'Tab') {
           e.preventDefault();
           setSelectionLevel((lvl) => {
-            const next = lvl === 'object' ? 'face' : 'object';
+            const next: SelectionLevel = lvl === 'object' ? 'face' : 'object';
             onToastRef.current?.(
-              next === 'face'
-                ? 'Face Mode: click any face to apply material'
-                : 'Object Mode'
+              next === 'face' ? 'Face Mode: click any face to apply material' : 'Object Mode'
             );
             return next;
           });
-        } else if (e.key === 'Escape' && selectionLevelRef.current === 'face') {
-          if (selectedFaceRef.current) {
-            clearFaceSelectionInternal();
-          } else {
-            setSelectionLevel('object');
+        } else if (e.key === 'Escape') {
+          if (axisLockRef.current) {
+            setAxisLock(null);
+            onToastRef.current?.('Axis lock cleared');
+          } else if (selectionLevelRef.current !== 'object') {
+            if (
+              selectedFaceRef.current ||
+              selectedVertexIndicesRef.current.length > 0 ||
+              selectedEdgeIndicesRef.current.length > 0
+            ) {
+              clearFaceSelectionInternal();
+            } else {
+              setSelectionLevel('object');
+            }
           }
         } else if (e.key === 'Delete' || e.key === 'Backspace') {
           const eng = engineRef.current;
           const targets = eng?.selectedObjs.length ? [...eng.selectedObjs] : eng?.selectedObj ? [eng.selectedObj] : [];
-          if (eng && targets.length > 0) {
-            eng.transform.detach();
-            for (const target of targets) {
-              eng.userRoot.remove(target);
-              disposeObjectResources(target);
-            }
-            const fallback = eng.userRoot.children[0] || null;
-            eng.selectedObj = fallback;
-            eng.selectedObjs = fallback ? [fallback] : [];
-            if (fallback && gizmoMode !== 'select') {
-              eng.transform.attach(fallback);
-            }
-            eng.syncSelectionHelpers();
-            syncSceneSummary();
-            eng.requestRender();
+          if (targets.length > 0) {
+            handleDeleteObjects(targets);
           }
         }
       };
       window.addEventListener('keydown', onKeyDown);
       return () => window.removeEventListener('keydown', onKeyDown);
-    }, [visible, gizmoMode, projection, syncSceneSummary, setCameraPreset, handleChangeProjection]);
+    }, [
+      visible,
+      gizmoMode,
+      projection,
+      setCameraPreset,
+      handleChangeProjection,
+      handleUndo,
+      handleRedo,
+      handleDuplicateSelected,
+      handleDeleteObjects,
+      clearFaceSelectionInternal,
+    ]);
 
     const addModifierToSelected = useCallback(
       (type: ModifierType) => {
@@ -1890,9 +3293,21 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         const preset = MATERIAL_PRESETS[presetId];
         if (!preset) return;
 
+        const cleanPresetCfg: Material3DConfig = {
+          ...preset.config,
+          editorSlotId: null,
+          customTrayId: null,
+          customTextureUrl: null,
+          customTextureName: null,
+          normalMapUrl: null,
+          normalMapName: null,
+          roughnessMapUrl: null,
+          roughnessMapName: null,
+        };
+
         if (selectedFaceRef.current) {
           const faceLabel = selectedFaceRef.current.label;
-          if (applyMaterialConfigToSelectedFace({ ...preset.config })) {
+          if (applyMaterialConfigToSelectedFace(cleanPresetCfg)) {
             onToastRef.current?.(`Applied ${preset.label} to ${faceLabel}`);
             return;
           }
@@ -1902,97 +3317,19 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           onToastRef.current?.('Select a 3D object or face first to apply a material');
           return;
         }
-        applyMaterialConfigToObject(eng.selectedObj, { ...preset.config });
+        applyMaterialConfigToObject(eng.selectedObj, cleanPresetCfg);
         onToastRef.current?.(`Applied ${preset.label} material`);
       },
       [applyMaterialConfigToObject, applyMaterialConfigToSelectedFace]
     );
 
-    const handleDuplicateSelected = () => {
-      const eng = engineRef.current;
-      const sources = eng?.selectedObjs.length ? [...eng.selectedObjs] : eng?.selectedObj ? [eng.selectedObj] : [];
-      if (!eng || sources.length === 0) return;
 
-      const clones: THREE.Object3D[] = [];
-      for (const src of sources) {
-        eng.objectCounter += 1;
-        const clone = src.clone();
-        clone.name = `${src.name} Copy`;
-        clone.userData.studioId = `obj3d_copy_${Date.now().toString(36)}_${eng.objectCounter}`;
-        clone.userData.kind = src.userData.kind;
-        clone.userData.modifiers = Array.isArray(src.userData.modifiers)
-          ? src.userData.modifiers.map((m: ModifierItem) => ({ ...m }))
-          : [];
-        clone.userData.materialConfig = src.userData.materialConfig
-          ? { ...src.userData.materialConfig }
-          : { ...DEFAULT_MATERIAL_CONFIG };
 
-        // Clone geometries, per-face slot maps & materials independently so edits don't mutate original
-        clone.traverse((child) => {
-          if (child instanceof THREE.Mesh) {
-            if (child.geometry) child.geometry = child.geometry.clone();
-            if (child.material) {
-              child.material = Array.isArray(child.material)
-                ? child.material.map((m) => m.clone())
-                : child.material.clone();
-            }
-            if (child.userData.baseGeometry) {
-              child.userData.baseGeometry = (child.userData.baseGeometry as THREE.BufferGeometry).clone();
-            }
-            if (Array.isArray(child.userData.faceMaterialSlots)) {
-              child.userData.faceMaterialSlots = child.userData.faceMaterialSlots.map(
-                (c: Material3DConfig) => ({ ...c })
-              );
-            }
-            if (child.userData.triangleSlots instanceof Uint16Array) {
-              child.userData.triangleSlots = new Uint16Array(child.userData.triangleSlots);
-            }
-          }
-        });
-        if (src instanceof THREE.Mesh && src.userData.baseGeometry) {
-          clone.userData.baseGeometry = (src.userData.baseGeometry as THREE.BufferGeometry).clone();
-        }
-        clone.position.x += 1.5;
-        eng.userRoot.add(clone);
-        clones.push(clone);
-      }
-
-      eng.selectedObjs = clones;
-      eng.selectedObj = clones[clones.length - 1] || null;
-      if (eng.selectedObj && gizmoMode !== 'select') {
-        eng.transform.attach(eng.selectedObj);
-      } else {
-        eng.transform.detach();
-      }
-      eng.syncSelectionHelpers();
-      syncSceneSummary();
-      eng.requestRender();
-      onToastRef.current?.(
-        clones.length > 1 ? `Duplicated ${clones.length} objects` : `Duplicated ${sources[0].name}`
-      );
-    };
-
-    const handleDeleteSelected = () => {
+    const handleDeleteSelected = useCallback(() => {
       const eng = engineRef.current;
       const targets = eng?.selectedObjs.length ? [...eng.selectedObjs] : eng?.selectedObj ? [eng.selectedObj] : [];
-      if (!eng || targets.length === 0) return;
-      const removedLabel = targets.length > 1 ? `${targets.length} objects` : targets[0].name;
-      eng.transform.detach();
-      for (const target of targets) {
-        eng.userRoot.remove(target);
-        disposeObjectResources(target);
-      }
-      const fallback = eng.userRoot.children[0] || null;
-      eng.selectedObj = fallback;
-      eng.selectedObjs = fallback ? [fallback] : [];
-      if (fallback && gizmoMode !== 'select') {
-        eng.transform.attach(fallback);
-      }
-      eng.syncSelectionHelpers();
-      syncSceneSummary();
-      eng.requestRender();
-      onToastRef.current?.(`Deleted ${removedLabel}`);
-    };
+      handleDeleteObjects(targets);
+    }, [handleDeleteObjects]);
 
     const handleUpdateTransformNumeric = (
       kind: 'pos' | 'rot' | 'scale',
@@ -2017,13 +3354,15 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         obj.scale.set(next[0], next[1], next[2]);
       }
       obj.updateMatrixWorld(true);
+      eng.syncSelectionHelpers();
       syncSceneSummary();
       eng.requestRender();
     };
 
-    const handleApplyModifierStack = () => {
+    const handleApplyModifierStack = useCallback(() => {
       const eng = engineRef.current;
       if (!eng?.selectedObj) return;
+      pushUndoSnapshot();
       const obj = eng.selectedObj;
       if (obj instanceof THREE.Mesh && obj.userData.baseGeometry) {
         (obj.userData.baseGeometry as THREE.BufferGeometry).dispose();
@@ -2037,10 +3376,700 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         });
       }
       obj.userData.modifiers = [];
+      eng.syncEditOverlays();
       syncSceneSummary();
       eng.requestRender();
       onToastRef.current?.(`Baked modifiers onto ${obj.name}`);
-    };
+    }, [pushUndoSnapshot, syncSceneSummary]);
+
+    const handleApplySingleModifier = useCallback(
+      (modifierId: string) => {
+        const eng = engineRef.current;
+        if (!eng?.selectedObj) return;
+        const obj = eng.selectedObj;
+        const cur: ModifierItem[] = Array.isArray(obj.userData.modifiers)
+          ? obj.userData.modifiers
+          : [];
+        const mod = cur.find((m) => m.id === modifierId);
+        if (!mod) return;
+        pushUndoSnapshot();
+        const resolver = resolveBooleanTargetFor(obj);
+        if (obj instanceof THREE.Mesh && obj.userData.baseGeometry) {
+          const base = obj.userData.baseGeometry as THREE.BufferGeometry;
+          const baked = applyModifierStackToGeometry(base, [mod], resolver);
+          base.dispose();
+          obj.userData.baseGeometry = baked;
+        } else if (obj instanceof THREE.Group) {
+          obj.traverse((child) => {
+            if (child instanceof THREE.Mesh && child.userData.baseGeometry) {
+              const base = child.userData.baseGeometry as THREE.BufferGeometry;
+              const baked = applyModifierStackToGeometry(base, [mod], resolver);
+              base.dispose();
+              child.userData.baseGeometry = baked;
+            }
+          });
+        }
+        rebuildObjectWithModifiers(
+          obj,
+          cur.filter((m) => m.id !== modifierId)
+        );
+        onToastRef.current?.(`Baked ${MODIFIER_CATALOG.find((m) => m.type === mod.type)?.label || mod.type}`);
+      },
+      [pushUndoSnapshot, resolveBooleanTargetFor, rebuildObjectWithModifiers]
+    );
+
+    const handleRunMeshEdit = useCallback(
+      (cmd: MeshEditCommand, opts?: { amount?: number; axis?: 'x' | 'y' | 'z'; ratio?: number }) => {
+        const eng = engineRef.current;
+        const obj = eng?.selectedObj;
+        if (!eng || !obj) {
+          onToastRef.current?.('Select a 3D object first');
+          return;
+        }
+        const mesh = getFirstEditableMesh(obj);
+        if (!mesh || !mesh.geometry) {
+          onToastRef.current?.('Selected object has no editable mesh geometry');
+          return;
+        }
+        const sourceGeo: THREE.BufferGeometry =
+          (mesh.userData.baseGeometry as THREE.BufferGeometry | undefined) || mesh.geometry;
+        const faceTris =
+          selectedFaceRef.current?.mesh === mesh ? selectedFaceRef.current.triIndices : undefined;
+        const amount = opts?.amount ?? 0.22;
+        const axis = opts?.axis ?? 'y';
+        const ratio = opts?.ratio ?? 0.5;
+
+        // Special non-destructive / object-spawning Edit Poly commands
+        if (cmd === 'ring_select' || cmd === 'loop_select') {
+          const allEdges = extractUniqueEdges(sourceGeo, 6);
+          if (allEdges.length === 0) {
+            onToastRef.current?.('No selectable edges found');
+            return;
+          }
+          const picked: number[] = [];
+          for (let i = 0; i < allEdges.length; i++) {
+            const e = allEdges[i];
+            const dir = new THREE.Vector3().subVectors(e.pB, e.pA).normalize();
+            if (cmd === 'ring_select' && Math.abs(dir.y) > 0.6) picked.push(i);
+            else if (cmd === 'loop_select' && Math.abs(dir.y) < 0.35) picked.push(i);
+          }
+          selectedEdgeIndicesRef.current = picked.length > 0 ? picked : allEdges.map((_, i) => i).slice(0, 60);
+          setSelectedEdgeCount(selectedEdgeIndicesRef.current.length);
+          selectionLevelRef.current = 'edge';
+          setSelectionLevel('edge');
+          eng.syncEditOverlays();
+          eng.requestRender();
+          onToastRef.current?.(
+            `${cmd === 'ring_select' ? 'Ring' : 'Loop'} selected ${selectedEdgeIndicesRef.current.length} edges`
+          );
+          return;
+        }
+
+        if (cmd === 'create_shape_from_edges') {
+          const edges = extractUniqueEdges(sourceGeo, 14);
+          if (edges.length === 0) {
+            onToastRef.current?.('No sharp edges found to extract');
+            return;
+          }
+          pushUndoSnapshot();
+          const lineCoords: number[] = [];
+          for (const e of edges.slice(0, 2000)) {
+            lineCoords.push(e.pA.x, e.pA.y, e.pA.z, e.pB.x, e.pB.y, e.pB.z);
+          }
+          const lineGeo = new THREE.BufferGeometry();
+          lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(lineCoords, 3));
+          const lineMat = new THREE.LineBasicMaterial({ color: 0x3b82f6 });
+          const shapeLine = new THREE.LineSegments(lineGeo, lineMat);
+          eng.objectCounter += 1;
+          shapeLine.name = `${obj.name} Edge Shape`;
+          shapeLine.position.copy(obj.position);
+          shapeLine.position.x += 1.8;
+          shapeLine.rotation.copy(obj.rotation);
+          shapeLine.scale.copy(obj.scale);
+          shapeLine.userData.studioId = `edgeshape_${Date.now().toString(36)}_${eng.objectCounter}`;
+          shapeLine.userData.kind = 'edge_shape';
+          eng.userRoot.add(shapeLine);
+          selectSceneObject(shapeLine);
+          onToastRef.current?.(`Created shape from ${edges.length} edges`);
+          return;
+        }
+
+        if (cmd === 'detach_element') {
+          const tris = faceTris && faceTris.length > 0 ? faceTris : extractConnectedElements(sourceGeo)[0];
+          if (!tris || tris.length === 0) {
+            onToastRef.current?.('Select a polygon or element first');
+            return;
+          }
+          const split = detachElementGeometry(sourceGeo, tris);
+          if (!split) {
+            onToastRef.current?.('Cannot detach the entire mesh (select fewer polygons/one element)');
+            return;
+          }
+          pushUndoSnapshot();
+          const oldBase = mesh.userData.baseGeometry as THREE.BufferGeometry | undefined;
+          if (oldBase && oldBase !== mesh.geometry) oldBase.dispose();
+          mesh.userData.baseGeometry = split.kept;
+          if (mesh.geometry && mesh.geometry !== oldBase) mesh.geometry.dispose();
+          mesh.geometry = split.kept.clone();
+
+          eng.objectCounter += 1;
+          const detMatCfg: Material3DConfig = obj.userData.materialConfig
+            ? { ...obj.userData.materialConfig }
+            : { ...DEFAULT_MATERIAL_CONFIG };
+          const detMat = buildPhysicalMaterialFromConfig(detMatCfg, eng.isSoftwareGl, eng.maxAnisotropy);
+          const detMesh = new THREE.Mesh(split.detached.clone(), detMat);
+          detMesh.name = `${obj.name} Detached`;
+          detMesh.castShadow = true;
+          detMesh.receiveShadow = true;
+          detMesh.position.copy(obj.position);
+          detMesh.position.x += 0.9;
+          detMesh.rotation.copy(obj.rotation);
+          detMesh.scale.copy(obj.scale);
+          detMesh.userData.studioId = `detached_${Date.now().toString(36)}_${eng.objectCounter}`;
+          detMesh.userData.kind = 'editable_poly';
+          detMesh.userData.isEditablePoly = true;
+          detMesh.userData.baseGeometry = split.detached;
+          detMesh.userData.modifiers = [];
+          detMesh.userData.materialConfig = detMatCfg;
+          eng.userRoot.add(detMesh);
+          clearFaceSelectionInternal();
+          selectSceneObject(detMesh);
+          onToastRef.current?.(`Detached element into "${detMesh.name}"`);
+          return;
+        }
+
+        let edited: THREE.BufferGeometry;
+        switch (cmd) {
+          case 'extrude':
+            pushUndoSnapshot();
+            edited = extrudeGeometryFaces(sourceGeo, faceTris ?? null, amount);
+            break;
+          case 'inset':
+            pushUndoSnapshot();
+            edited = insetGeometryFaces(sourceGeo, faceTris ?? null, Math.min(0.45, Math.max(0.05, amount)));
+            break;
+          case 'loop_cut':
+            pushUndoSnapshot();
+            edited = loopCutGeometry(sourceGeo, axis, ratio);
+            break;
+          case 'connect':
+            pushUndoSnapshot();
+            edited = connectEdgesGeometry(sourceGeo);
+            break;
+          case 'chamfer':
+          case 'bevel':
+            pushUndoSnapshot();
+            edited = bevelEditGeometry(sourceGeo, Math.min(0.35, Math.max(0.02, amount)));
+            break;
+          case 'merge_weld':
+            pushUndoSnapshot();
+            edited = mergeWeldGeometry(sourceGeo, Math.max(0.01, amount * 0.25));
+            break;
+          case 'break':
+            pushUndoSnapshot();
+            edited = breakVerticesGeometry(sourceGeo, 0.12);
+            break;
+          case 'flip_normals':
+            pushUndoSnapshot();
+            edited = flipNormalsGeometry(sourceGeo, faceTris ?? null);
+            break;
+          case 'delete_face': {
+            if (!faceTris || faceTris.length === 0) {
+              onToastRef.current?.('Select polygons in 4 – Polygon mode first');
+              return;
+            }
+            pushUndoSnapshot();
+            edited = deleteFacesGeometry(sourceGeo, faceTris);
+            selectionLevelRef.current = 'border';
+            setSelectionLevel('border');
+            break;
+          }
+          case 'cap_border': {
+            const capped = capBorderGeometry(sourceGeo);
+            if (capped.cappedEdges === 0) {
+              capped.geometry.dispose();
+              onToastRef.current?.('No open border holes detected on this mesh');
+              return;
+            }
+            pushUndoSnapshot();
+            edited = capped.geometry;
+            break;
+          }
+          case 'bridge_fill':
+          default:
+            pushUndoSnapshot();
+            edited = bridgeFillGeometry(sourceGeo);
+            break;
+        }
+
+        const oldBase = mesh.userData.baseGeometry as THREE.BufferGeometry | undefined;
+        if (oldBase && oldBase !== mesh.geometry) {
+          oldBase.dispose();
+        }
+        const instGroupId = obj.userData.instanceGroupId;
+        mesh.userData.baseGeometry = edited;
+        if (mesh.geometry && mesh.geometry !== oldBase) {
+          mesh.geometry.dispose();
+        }
+        mesh.geometry = edited.clone();
+
+        const mods: ModifierItem[] = Array.isArray(obj.userData.modifiers) ? obj.userData.modifiers : [];
+        if (mods.length > 0) {
+          rebuildObjectWithModifiers(obj, mods);
+        }
+
+        // Propagate mesh edits to all linked instanced clones
+        if (instGroupId) {
+          const all = getAllSceneStudioObjects(eng.userRoot);
+          for (const other of all) {
+            if (other !== obj && other.userData.instanceGroupId === instGroupId) {
+              const otherMesh = getFirstEditableMesh(other);
+              if (otherMesh) {
+                otherMesh.userData.baseGeometry = edited;
+                otherMesh.geometry = mesh.geometry;
+              }
+            }
+          }
+        }
+
+        clearFaceSelectionInternal();
+        cachedEditVertsRef.current = null;
+        cachedEditEdgesRef.current = null;
+        eng.syncEditOverlays();
+        eng.syncSelectionHelpers();
+        syncSceneSummary();
+        eng.requestRender();
+        onToastRef.current?.(`Applied ${cmd.replace('_', ' ')} on ${obj.name}`);
+      },
+      [pushUndoSnapshot, rebuildObjectWithModifiers, clearFaceSelectionInternal, syncSceneSummary, selectSceneObject]
+    );
+
+    const handleSetPivot = useCallback(
+      (target: PivotTarget) => {
+        const eng = engineRef.current;
+        const obj = eng?.selectedObj;
+        if (!eng || !obj) {
+          onToastRef.current?.('Select a 3D object first');
+          return;
+        }
+        const mesh = getFirstEditableMesh(obj);
+        if (!mesh || !mesh.geometry) return;
+        pushUndoSnapshot();
+        const baseGeo = (mesh.userData.baseGeometry as THREE.BufferGeometry) || mesh.geometry;
+        baseGeo.computeBoundingBox();
+        const bb = baseGeo.boundingBox;
+        const pivotLocal = new THREE.Vector3();
+        if (target === 'cursor') {
+          pivotLocal.copy(obj.worldToLocal(cursorPosRef.current.clone()));
+        } else if (bb) {
+          bb.getCenter(pivotLocal);
+          if (target === 'bottom') {
+            pivotLocal.y = bb.min.y;
+          }
+        }
+        const shiftLocal = pivotLocal.clone().negate();
+        const shiftedBase = shiftGeometryOrigin(baseGeo, shiftLocal);
+        if (mesh.userData.baseGeometry && mesh.userData.baseGeometry !== mesh.geometry) {
+          (mesh.userData.baseGeometry as THREE.BufferGeometry).dispose();
+        }
+        mesh.userData.baseGeometry = shiftedBase;
+        mesh.geometry.dispose();
+        mesh.geometry = shiftedBase.clone();
+        const worldDelta = pivotLocal.clone().multiply(obj.scale).applyQuaternion(obj.quaternion);
+        obj.position.add(worldDelta);
+        const mods: ModifierItem[] = Array.isArray(obj.userData.modifiers) ? obj.userData.modifiers : [];
+        if (mods.length > 0) rebuildObjectWithModifiers(obj, mods);
+        obj.updateMatrixWorld(true);
+        eng.syncSelectionHelpers();
+        eng.syncEditOverlays();
+        syncSceneSummary();
+        eng.requestRender();
+        onToastRef.current?.(`Set origin to ${target === 'bottom' ? 'Bottom-Center' : target === 'cursor' ? '3D Cursor' : 'Center'}`);
+      },
+      [pushUndoSnapshot, rebuildObjectWithModifiers, syncSceneSummary]
+    );
+
+    const handleSetParent = useCallback(
+      (childId: string, parentId: string | null) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const child = findStudioObjectById(eng.userRoot, childId);
+        if (!child) return;
+        const nextParent = parentId ? findStudioObjectById(eng.userRoot, parentId) : eng.userRoot;
+        if (!nextParent || nextParent === child) return;
+        // Prevent cyclic parenting
+        let walk: THREE.Object3D | null = nextParent;
+        while (walk) {
+          if (walk === child) {
+            onToastRef.current?.('Cannot parent an object to its own descendant');
+            return;
+          }
+          walk = walk.parent;
+        }
+        nextParent.attach(child);
+        syncSceneSummary();
+        eng.syncSelectionHelpers();
+        eng.requestRender();
+        onToastRef.current?.(
+          parentId ? `Parented "${child.name}" to "${nextParent.name}"` : `Unparented "${child.name}"`
+        );
+      },
+      [syncSceneSummary]
+    );
+
+    const handleGroupSelected = useCallback(() => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      const targets = eng.selectedObjs.length ? [...eng.selectedObjs] : eng.selectedObj ? [eng.selectedObj] : [];
+      if (targets.length === 0) {
+        onToastRef.current?.('Select one or more objects to group');
+        return;
+      }
+      eng.objectCounter += 1;
+      const grp = new THREE.Group();
+      grp.name = `Group ${eng.objectCounter}`;
+      grp.userData.studioId = `obj3d_grp_${Date.now().toString(36)}_${eng.objectCounter}`;
+      grp.userData.kind = 'group';
+      grp.userData.modifiers = [];
+      grp.userData.materialConfig = { ...DEFAULT_MATERIAL_CONFIG };
+      _box3.makeEmpty();
+      for (const t of targets) {
+        _box3.expandByObject(t);
+      }
+      if (!_box3.isEmpty()) {
+        _box3.getCenter(_centerVec);
+        grp.position.copy(_centerVec);
+      }
+      eng.userRoot.add(grp);
+      grp.updateMatrixWorld(true);
+      for (const t of targets) {
+        grp.attach(t);
+      }
+      selectSceneObject(grp);
+      onToastRef.current?.(`Grouped ${targets.length} object(s) into ${grp.name}`);
+    }, [selectSceneObject]);
+
+    const handleToggleVisibility = useCallback(
+      (id: string) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const obj = findStudioObjectById(eng.userRoot, id);
+        if (!obj) return;
+        obj.visible = !obj.visible;
+        if (!obj.visible && eng.selectedObj === obj) {
+          eng.transform.detach();
+        }
+        syncSceneSummary();
+        eng.syncSelectionHelpers();
+        eng.requestRender();
+      },
+      [syncSceneSummary]
+    );
+
+    const handleToggleLock = useCallback(
+      (id: string) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const obj = findStudioObjectById(eng.userRoot, id);
+        if (!obj) return;
+        obj.userData.locked = !obj.userData.locked;
+        if (obj.userData.locked && eng.selectedObj === obj) {
+          eng.transform.detach();
+        } else if (!obj.userData.locked && eng.selectedObj === obj && gizmoMode !== 'select') {
+          eng.transform.attach(obj);
+        }
+        syncSceneSummary();
+        eng.requestRender();
+      },
+      [gizmoMode, syncSceneSummary]
+    );
+
+    const handleRenameObject = useCallback(
+      (id: string, name: string) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const obj = findStudioObjectById(eng.userRoot, id);
+        if (!obj || !name.trim()) return;
+        obj.name = name.trim();
+        syncSceneSummary();
+      },
+      [syncSceneSummary]
+    );
+
+    // Phase 6: Dynamic Lights
+    const handleAddLight = useCallback(
+      (kind: Light3DKind) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const id = `light_${Date.now().toString(36)}_${eng.dynamicLights.length + 1}`;
+        const label =
+          kind === 'point'
+            ? 'Point Light'
+            : kind === 'spot'
+            ? 'Spot Light'
+            : kind === 'directional'
+            ? 'Sun Light'
+            : 'Area Light';
+        const color = kind === 'spot' ? '#fff7ed' : kind === 'directional' ? '#fffbeb' : '#ffffff';
+        const intensity = kind === 'area' ? 2.8 : kind === 'point' ? 12 : kind === 'spot' ? 18 : 2.2;
+        const pos: [number, number, number] =
+          kind === 'directional' ? [4, 7, 4] : kind === 'spot' ? [3, 5, 3] : [2.5, 3.8, 2.5];
+
+        let light: THREE.Light;
+        let helper: THREE.Object3D | null = null;
+        if (kind === 'point') {
+          const pl = new THREE.PointLight(color, intensity, 25, 2);
+          pl.position.set(pos[0], pos[1], pos[2]);
+          light = pl;
+          helper = new THREE.PointLightHelper(pl, 0.25);
+        } else if (kind === 'spot') {
+          const sl = new THREE.SpotLight(color, intensity, 30, Math.PI / 5, 0.4, 2);
+          sl.position.set(pos[0], pos[1], pos[2]);
+          sl.target.position.set(0, 0.6, 0);
+          eng.lightsGroup.add(sl.target);
+          light = sl;
+          helper = new THREE.SpotLightHelper(sl);
+        } else if (kind === 'area' && !eng.isSoftwareGl) {
+          const al = new THREE.RectAreaLight(color, intensity, 3.2, 2.2);
+          al.position.set(pos[0], pos[1], pos[2]);
+          al.lookAt(0, 0.6, 0);
+          light = al;
+        } else {
+          const dl = new THREE.DirectionalLight(color, kind === 'area' ? 1.5 : intensity);
+          dl.position.set(pos[0], pos[1], pos[2]);
+          light = dl;
+          helper = new THREE.DirectionalLightHelper(dl, 0.45);
+        }
+
+        eng.lightsGroup.add(light);
+        if (helper) eng.lightsGroup.add(helper);
+        const rec: DynamicLightRecord = {
+          id,
+          name: `${label} ${eng.dynamicLights.length + 1}`,
+          kind,
+          color,
+          intensity,
+          position: pos,
+          visible: true,
+          locked: false,
+          castShadow: false,
+          light,
+          helper,
+        };
+        eng.dynamicLights.push(rec);
+        setSelectedLightId(id);
+        syncLightsSummary();
+        eng.requestRender();
+        onToastRef.current?.(`Added ${rec.name}`);
+      },
+      [syncLightsSummary]
+    );
+
+    const handleUpdateLight = useCallback(
+      (id: string, patch: Partial<SceneLightSummary>) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const rec = eng.dynamicLights.find((l) => l.id === id);
+        if (!rec) return;
+        if (patch.name !== undefined) rec.name = patch.name;
+        if (patch.color !== undefined) {
+          rec.color = patch.color;
+          rec.light.color.set(patch.color);
+        }
+        if (patch.intensity !== undefined) {
+          rec.intensity = patch.intensity;
+          rec.light.intensity = patch.intensity;
+        }
+        if (patch.position !== undefined) {
+          rec.position = [...patch.position] as [number, number, number];
+          rec.light.position.set(patch.position[0], patch.position[1], patch.position[2]);
+          if (rec.light instanceof THREE.RectAreaLight) {
+            rec.light.lookAt(0, 0.6, 0);
+          }
+          if (rec.helper && typeof (rec.helper as any).update === 'function') {
+            (rec.helper as any).update();
+          }
+        }
+        if (patch.visible !== undefined) {
+          rec.visible = patch.visible;
+          rec.light.visible = patch.visible;
+          if (rec.helper) rec.helper.visible = patch.visible;
+        }
+        if (patch.locked !== undefined) rec.locked = patch.locked;
+        if (patch.castShadow !== undefined && !eng.isSoftwareGl) {
+          rec.castShadow = patch.castShadow;
+          rec.light.castShadow = patch.castShadow;
+        }
+        syncLightsSummary();
+        eng.requestRender();
+      },
+      [syncLightsSummary]
+    );
+
+    const handleDeleteLight = useCallback(
+      (id: string) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const idx = eng.dynamicLights.findIndex((l) => l.id === id);
+        if (idx < 0) return;
+        const rec = eng.dynamicLights[idx];
+        if (rec.light instanceof THREE.SpotLight) {
+          eng.lightsGroup.remove(rec.light.target);
+        }
+        eng.lightsGroup.remove(rec.light);
+        if (rec.helper) {
+          eng.lightsGroup.remove(rec.helper);
+          if (typeof (rec.helper as any).dispose === 'function') (rec.helper as any).dispose();
+        }
+        eng.dynamicLights.splice(idx, 1);
+        if (selectedLightId === id) setSelectedLightId(null);
+        syncLightsSummary();
+        eng.requestRender();
+        onToastRef.current?.(`Removed ${rec.name}`);
+      },
+      [selectedLightId, syncLightsSummary]
+    );
+
+    // Phase 6: Environment Presets & HDRI Upload
+    const handleChangeEnvPreset = useCallback(
+      (preset: EnvironmentPresetId) => {
+        const eng = engineRef.current;
+        if (!eng || preset === 'custom_hdri') return;
+        setEnvPreset(preset);
+        setHdriName(null);
+        const raw = createProceduralEnvEquirect(preset);
+        if (!raw) return;
+        const pmrem = new THREE.PMREMGenerator(eng.renderer);
+        pmrem.compileEquirectangularShader();
+        const envRT = pmrem.fromEquirectangular(raw);
+        pmrem.dispose();
+        if (eng.currentRawEnvTex) eng.currentRawEnvTex.dispose();
+        if (eng.currentEnvTex) eng.currentEnvTex.dispose();
+        eng.currentRawEnvTex = raw;
+        eng.currentEnvTex = envRT.texture;
+        eng.scene.environment = envRT.texture;
+        if (envShowBackground) {
+          eng.scene.background = envRT.texture;
+          eng.scene.backgroundBlurriness = envBlur;
+          eng.scene.fog = null;
+        }
+        eng.requestRender();
+        onToastRef.current?.(`Environment: ${preset.replace('_', ' ')}`);
+      },
+      [envShowBackground, envBlur]
+    );
+
+    const handleUploadHdri = useCallback(
+      (file: File) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const url = URL.createObjectURL(file);
+        const loader = new RGBELoader();
+        loader.load(
+          url,
+          (hdrTex) => {
+            hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+            const pmrem = new THREE.PMREMGenerator(eng.renderer);
+            pmrem.compileEquirectangularShader();
+            const envRT = pmrem.fromEquirectangular(hdrTex);
+            pmrem.dispose();
+            URL.revokeObjectURL(url);
+            if (eng.currentRawEnvTex) eng.currentRawEnvTex.dispose();
+            if (eng.currentEnvTex) eng.currentEnvTex.dispose();
+            eng.currentRawEnvTex = hdrTex;
+            eng.currentEnvTex = envRT.texture;
+            eng.scene.environment = envRT.texture;
+            setEnvPreset('custom_hdri');
+            setHdriName(file.name);
+            setEnvShowBackground(true);
+            eng.scene.background = envRT.texture;
+            eng.scene.backgroundBlurriness = envBlur;
+            eng.scene.fog = null;
+            eng.requestRender();
+            onToastRef.current?.(`Loaded HDRI: ${file.name}`);
+          },
+          undefined,
+          () => {
+            URL.revokeObjectURL(url);
+            onToastRef.current?.('Failed to parse .HDR file');
+          }
+        );
+      },
+      [envBlur]
+    );
+
+    const handleRenderPng = useCallback(
+      (width: number, height: number, transparent: boolean) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const container = mountRef.current;
+        const prevW = container?.clientWidth || eng.renderer.domElement.width;
+        const prevH = container?.clientHeight || eng.renderer.domElement.height;
+        const prevPR = eng.renderer.getPixelRatio();
+        const prevBg = eng.scene.background;
+        const prevFog = eng.scene.fog;
+        const prevAlpha = eng.renderer.getClearAlpha();
+        const prevHelperVisible = eng.transform.getHelper().visible;
+        const prevGridVisible = eng.grid.visible;
+        const prevAxesVisible = eng.axes.visible;
+        const prevSelHelpersVisible = eng.selectionHelpers.visible;
+        const prevFaceHighlightVisible = eng.faceHighlightGroup.visible;
+        const prevEditVisible = eng.editOverlayGroup.visible;
+        const prevCursorVisible = eng.cursor3DGroup.visible;
+
+        eng.transform.getHelper().visible = false;
+        eng.grid.visible = false;
+        eng.axes.visible = false;
+        eng.selectionHelpers.visible = false;
+        eng.faceHighlightGroup.visible = false;
+        eng.editOverlayGroup.visible = false;
+        eng.cursor3DGroup.visible = false;
+
+        if (transparent) {
+          eng.scene.background = null;
+          eng.scene.fog = null;
+          eng.renderer.setClearAlpha(0);
+        }
+
+        eng.renderer.setPixelRatio(1);
+        eng.renderer.setSize(width, height, false);
+        const prevAspect = eng.perspCamera.aspect;
+        eng.perspCamera.aspect = width / Math.max(1, height);
+        eng.perspCamera.updateProjectionMatrix();
+        if (eng.composer && cameraSettingsRef.current.dofEnabled && !eng.isSoftwareGl) {
+          eng.composer.setSize(width, height);
+          eng.composer.render();
+        } else {
+          eng.renderer.render(eng.scene, eng.camera);
+        }
+        const url = eng.renderer.domElement.toDataURL('image/png');
+
+        // Restore viewport
+        eng.perspCamera.aspect = prevAspect;
+        eng.perspCamera.updateProjectionMatrix();
+        eng.renderer.setPixelRatio(prevPR);
+        eng.renderer.setSize(Math.max(1, prevW), Math.max(1, prevH), true);
+        if (eng.composer && !eng.isSoftwareGl) eng.composer.setSize(Math.max(1, prevW), Math.max(1, prevH));
+        eng.scene.background = prevBg;
+        eng.scene.fog = prevFog;
+        eng.renderer.setClearAlpha(prevAlpha);
+        eng.transform.getHelper().visible = prevHelperVisible;
+        eng.grid.visible = prevGridVisible;
+        eng.axes.visible = prevAxesVisible;
+        eng.selectionHelpers.visible = prevSelHelpersVisible;
+        eng.faceHighlightGroup.visible = prevFaceHighlightVisible;
+        eng.editOverlayGroup.visible = prevEditVisible;
+        eng.cursor3DGroup.visible = prevCursorVisible;
+        eng.requestRender();
+
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `nuradraw-3d-render-${width}x${height}${transparent ? '-transparent' : ''}.png`;
+        a.click();
+        onToastRef.current?.(`Rendered ${width}×${height}${transparent ? ' transparent' : ''} PNG`);
+      },
+      []
+    );
 
     const handleSnapshotTo2D = () => {
       const eng = engineRef.current;
@@ -2050,11 +4079,15 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       const prevAxesVisible = eng.axes.visible;
       const prevSelHelpersVisible = eng.selectionHelpers.visible;
       const prevFaceHighlightVisible = eng.faceHighlightGroup.visible;
+      const prevEditVisible = eng.editOverlayGroup.visible;
+      const prevCursorVisible = eng.cursor3DGroup.visible;
       eng.transform.getHelper().visible = false;
       eng.grid.visible = false;
       eng.axes.visible = false;
       eng.selectionHelpers.visible = false;
       eng.faceHighlightGroup.visible = false;
+      eng.editOverlayGroup.visible = false;
+      eng.cursor3DGroup.visible = false;
       eng.renderer.render(eng.scene, eng.camera);
       const dataUrl = eng.renderer.domElement.toDataURL('image/png');
       eng.transform.getHelper().visible = prevHelperVisible;
@@ -2062,62 +4095,173 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       eng.axes.visible = prevAxesVisible;
       eng.selectionHelpers.visible = prevSelHelpersVisible;
       eng.faceHighlightGroup.visible = prevFaceHighlightVisible;
+      eng.editOverlayGroup.visible = prevEditVisible;
+      eng.cursor3DGroup.visible = prevCursorVisible;
       eng.requestRender();
       onRenderSnapshotTo2D?.(dataUrl);
     };
 
-    const handleExportModel = (fmt: 'obj' | 'stl' | 'png') => {
-      const eng = engineRef.current;
-      if (!eng) return;
-      if (fmt === 'png') {
-        const prevHelperVisible = eng.transform.getHelper().visible;
-        const prevAxesVisible = eng.axes.visible;
-        const prevSelHelpersVisible = eng.selectionHelpers.visible;
-        const prevFaceHighlightVisible = eng.faceHighlightGroup.visible;
-        eng.transform.getHelper().visible = false;
-        eng.axes.visible = false;
-        eng.selectionHelpers.visible = false;
-        eng.faceHighlightGroup.visible = false;
-        eng.renderer.render(eng.scene, eng.camera);
-        const url = eng.renderer.domElement.toDataURL('image/png');
-        eng.transform.getHelper().visible = prevHelperVisible;
-        eng.axes.visible = prevAxesVisible;
-        eng.selectionHelpers.visible = prevSelHelpersVisible;
-        eng.faceHighlightGroup.visible = prevFaceHighlightVisible;
-        eng.requestRender();
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'nuradraw-3d-render.png';
-        a.click();
-        onToastRef.current?.('Exported 3D Render PNG');
-        return;
-      }
+    const handleExportModel = useCallback(
+      (fmt: 'obj' | 'stl' | 'glb' | 'gltf' | 'png') => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        if (fmt === 'png') {
+          handleRenderPng(1920, 1080, false);
+          return;
+        }
+        const target = eng.selectedObj || eng.userRoot;
+        const baseName = (target.name || 'model').replace(/\s+/g, '_');
 
-      const target = eng.selectedObj || eng.userRoot;
-      if (fmt === 'obj') {
-        const exporter = new OBJExporter();
-        const text = exporter.parse(target);
-        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${(target.name || 'model').replace(/\s+/g, '_')}.obj`;
-        a.click();
-        URL.revokeObjectURL(url);
-        onToastRef.current?.('Exported Wavefront .OBJ mesh');
-      } else {
-        const exporter = new STLExporter();
-        const stl = exporter.parse(target, { binary: false });
-        const blob = new Blob([stl], { type: 'model/stl' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${(target.name || 'model').replace(/\s+/g, '_')}.stl`;
-        a.click();
-        URL.revokeObjectURL(url);
-        onToastRef.current?.('Exported .STL 3D print mesh');
-      }
-    };
+        if (fmt === 'obj') {
+          const exporter = new OBJExporter();
+          const text = exporter.parse(target);
+          const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${baseName}.obj`;
+          a.click();
+          URL.revokeObjectURL(url);
+          onToastRef.current?.('Exported Wavefront .OBJ mesh');
+        } else if (fmt === 'stl') {
+          const exporter = new STLExporter();
+          const stl = exporter.parse(target, { binary: false });
+          const blob = new Blob([stl], { type: 'model/stl' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${baseName}.stl`;
+          a.click();
+          URL.revokeObjectURL(url);
+          onToastRef.current?.('Exported .STL 3D print mesh');
+        } else {
+          const exporter = new GLTFExporter();
+          const binary = fmt === 'glb';
+          exporter.parse(
+            target,
+            (result) => {
+              const blob = binary
+                ? new Blob([result as ArrayBuffer], { type: 'model/gltf-binary' })
+                : new Blob([JSON.stringify(result, null, 2)], { type: 'model/gltf+json' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `${baseName}.${fmt}`;
+              a.click();
+              URL.revokeObjectURL(url);
+              onToastRef.current?.(`Exported .${fmt.toUpperCase()} scene`);
+            },
+            () => {
+              onToastRef.current?.(`Failed to export .${fmt.toUpperCase()}`);
+            },
+            { binary }
+          );
+        }
+      },
+      [handleRenderPng]
+    );
+
+    const handleImport3DFile = useCallback(
+      (file: File) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const ext = file.name.split('.').pop()?.toLowerCase() || '';
+        const url = URL.createObjectURL(file);
+
+        const attachImported = (rootObj: THREE.Object3D) => {
+          eng.objectCounter += 1;
+          rootObj.name = file.name.replace(/\.[^.]+$/, '') || `Imported ${eng.objectCounter}`;
+          rootObj.userData.studioId = `obj3d_imp_${Date.now().toString(36)}_${eng.objectCounter}`;
+          rootObj.userData.kind = 'imported';
+          rootObj.userData.modifiers = [];
+          rootObj.userData.materialConfig = { ...MATERIAL_PRESETS.satin_plastic.config };
+
+          rootObj.traverse((child) => {
+            if (child instanceof THREE.Mesh) {
+              child.castShadow = true;
+              child.receiveShadow = true;
+              if (child.geometry) {
+                if (!child.geometry.getAttribute('normal')) child.geometry.computeVertexNormals();
+                child.userData.baseGeometry = child.geometry.clone();
+              }
+              if (!child.material) {
+                child.material = buildPhysicalMaterialFromConfig(
+                  MATERIAL_PRESETS.satin_plastic.config,
+                  eng.isSoftwareGl,
+                  eng.maxAnisotropy
+                );
+              }
+            }
+          });
+
+          // Normalize imported model scale so huge CAD exports fit comfortably in viewport
+          _box3.setFromObject(rootObj);
+          if (!_box3.isEmpty()) {
+            _box3.getSize(_sizeVec);
+            const maxDim = Math.max(_sizeVec.x, _sizeVec.y, _sizeVec.z);
+            if (maxDim > 6 || maxDim < 0.2) {
+              const s = 2.2 / Math.max(0.001, maxDim);
+              rootObj.scale.multiplyScalar(s);
+            }
+          }
+          placeObjectOnGround(rootObj);
+          eng.userRoot.add(rootObj);
+          selectSceneObject(rootObj);
+          onToastRef.current?.(`Imported "${file.name}"`);
+        };
+
+        if (ext === 'obj') {
+          new OBJLoader().load(
+            url,
+            (obj) => {
+              URL.revokeObjectURL(url);
+              attachImported(obj);
+            },
+            undefined,
+            () => {
+              URL.revokeObjectURL(url);
+              onToastRef.current?.('Failed to import .OBJ file');
+            }
+          );
+        } else if (ext === 'stl') {
+          new STLLoader().load(
+            url,
+            (geo) => {
+              URL.revokeObjectURL(url);
+              const mat = buildPhysicalMaterialFromConfig(
+                MATERIAL_PRESETS.satin_plastic.config,
+                eng.isSoftwareGl,
+                eng.maxAnisotropy
+              );
+              const mesh = new THREE.Mesh(geo, mat);
+              attachImported(mesh);
+            },
+            undefined,
+            () => {
+              URL.revokeObjectURL(url);
+              onToastRef.current?.('Failed to import .STL file');
+            }
+          );
+        } else if (ext === 'glb' || ext === 'gltf') {
+          new GLTFLoader().load(
+            url,
+            (gltf) => {
+              URL.revokeObjectURL(url);
+              attachImported(gltf.scene);
+            },
+            undefined,
+            () => {
+              URL.revokeObjectURL(url);
+              onToastRef.current?.(`Failed to import .${ext.toUpperCase()} file`);
+            }
+          );
+        } else {
+          URL.revokeObjectURL(url);
+          onToastRef.current?.('Unsupported format. Use .OBJ, .STL, .GLB, or .GLTF');
+        }
+      },
+      [selectSceneObject]
+    );
 
     useImperativeHandle(
       ref,
@@ -2158,6 +4302,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
             cur.filter((m) => m.id !== modifierId)
           );
         },
+        applySingleModifier: (modifierId) => handleApplySingleModifier(modifierId),
         applyAllModifiers: () => handleApplyModifierStack(),
         applyMaterialPreset: (presetId) => applyPresetToSelected(presetId),
         applyCustomMaterial: (item) => {
@@ -2197,6 +4342,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
               obj.userData.materialConfig || { ...DEFAULT_MATERIAL_CONFIG };
             applyMaterialConfigToObject(obj, {
               ...cur,
+              editorSlotId: null,
               color: '#ffffff',
               pattern: 'none',
               patternScale: 1,
@@ -2243,25 +4389,46 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           if (lvl === 'object') {
             clearFaceSelectionInternal();
           } else {
-            onToastRef.current?.('Face Mode: click any face to apply material');
+            onToastRef.current?.(`${lvl[0].toUpperCase()}${lvl.slice(1)} Mode active`);
           }
         },
         clearFaceSelection: () => clearFaceSelectionInternal(),
         toggleTransformSpace: () => setTransformSpace((s) => (s === 'world' ? 'local' : 'world')),
-        toggleSnap: () => setSnapEnabled((s) => !s),
+        toggleSnap: () => {
+          setSnapMode((prev) => {
+            const next: SnapMode = prev === 'off' ? 'grid' : 'off';
+            setSnapEnabled(next !== 'off');
+            return next;
+          });
+        },
+        setSnapMode: (mode) => {
+          setSnapMode(mode);
+          setSnapEnabled(mode !== 'off');
+        },
         toggleWireOverlay: () => setWireOverlay((w) => !w),
+        toggleOutliner: (tab) => {
+          if (tab) {
+            setOutlinerTab(tab);
+            setOutlinerOpen(true);
+          } else {
+            setOutlinerOpen((prev) => !prev);
+          }
+        },
+        runMeshEdit: (cmd, opts) => handleRunMeshEdit(cmd, opts),
+        setPivot: (target) => handleSetPivot(target),
+        undo: () => handleUndo(),
+        redo: () => handleRedo(),
         selectObjectById: (id) => {
           const eng = engineRef.current;
           if (!eng) return;
-          const match = eng.userRoot.children.find(
-            (c) => (c.userData.studioId || c.uuid) === id
-          );
+          const match = findStudioObjectById(eng.userRoot, id);
           selectSceneObject(match || null);
         },
         dropToFloor: () => {
           const eng = engineRef.current;
           const targets = eng?.selectedObjs.length ? eng.selectedObjs : eng?.selectedObj ? [eng.selectedObj] : [];
           if (!eng || targets.length === 0) return;
+          pushUndoSnapshot();
           for (const t of targets) {
             placeObjectOnGround(t);
           }
@@ -2269,27 +4436,102 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           syncSceneSummary();
           eng.requestRender();
         },
-        duplicateSelected: () => handleDuplicateSelected(),
+        duplicateSelected: (instanced) => handleDuplicateSelected(Boolean(instanced)),
         deleteSelected: () => handleDeleteSelected(),
         updateTransformNumeric: (kind, axisIdx, val) =>
           handleUpdateTransformNumeric(kind, axisIdx, val),
         resetTransform: () => {
           const eng = engineRef.current;
           if (!eng?.selectedObj) return;
+          pushUndoSnapshot();
           eng.selectedObj.position.set(0, 0, 0);
           eng.selectedObj.rotation.set(0, 0, 0);
           eng.selectedObj.scale.set(1, 1, 1);
           placeObjectOnGround(eng.selectedObj);
+          eng.syncSelectionHelpers();
           syncSceneSummary();
           eng.requestRender();
         },
         snapshotTo2D: () => handleSnapshotTo2D(),
         exportModel: (fmt) => handleExportModel(fmt),
+        importModelFile: (file) => handleImport3DFile(file),
+        setProjection: (mode) => handleChangeProjection(mode),
+        setShadingMode: (mode) => {
+          setShadingMode(mode);
+          setWireOverlay(mode === 'wireframe');
+        },
+        toggleGrid: () => setShowGrid((g) => !g),
+        toggleAxes: () => setShowAxes((a) => !a),
+        toggleOutline: () => setShowOutline((o) => !o),
+        setAxisLock: (axis) => setAxisLock(axis),
+        groupSelected: () => handleGroupSelected(),
+        setShadowMode: (mode) => setShadowMode(mode),
+        setEnvPreset: (preset) => handleChangeEnvPreset(preset),
+        uploadHdri: (file) => handleUploadHdri(file),
+        toggleEnvBackground: (show) => setEnvShowBackground(show),
+        setEnvBlur: (blur) => setEnvBlur(blur),
+        updateCameraSettings: (patch) => setCameraSettings((prev) => ({ ...prev, ...patch })),
+        addLight: (kind) => handleAddLight(kind),
+        renderPng: (w, h, transparent) => handleRenderPng(w, h, transparent),
+        setUnit: (u) => {
+          setSceneUnit(u);
+          try {
+            localStorage.setItem('nuradraw_3d_unit', u);
+          } catch {}
+          onToastRef.current?.(`Scene units set to ${u.toUpperCase()}`);
+        },
+        addConvertibleShape: (kind) => spawnConvertibleShape(kind),
+        updateConvertibleShape: (id, patch) => handleUpdateConvertibleShape(id, patch),
+        setConvertibleShapeMode: (id, convertTo3D) => handleSetConvertibleShapeMode(id, convertTo3D),
+        togglePropertyDocker: () => setPropertyDockerOpen((prev) => !prev),
+        toggleEdgedFaces: () => {
+          setEdgedFaces((prev) => {
+            const next = !prev;
+            onToastRef.current?.(next ? 'Edged Faces ON (F4)' : 'Edged Faces OFF');
+            return next;
+          });
+        },
+        convertToEditablePoly: (id) => {
+          const eng = engineRef.current;
+          if (!eng) return;
+          const obj = id ? findStudioObjectById(eng.userRoot, id) : eng.selectedObj;
+          if (!obj) {
+            onToastRef.current?.('Select a 3D object first');
+            return;
+          }
+          const mesh = getFirstEditableMesh(obj);
+          if (!mesh || !mesh.geometry) {
+            onToastRef.current?.('Object has no mesh geometry to convert');
+            return;
+          }
+          pushUndoSnapshot();
+          const baked = mesh.geometry.clone();
+          const oldBase = mesh.userData.baseGeometry as THREE.BufferGeometry | undefined;
+          if (oldBase && oldBase !== mesh.geometry) oldBase.dispose();
+          mesh.userData.baseGeometry = baked;
+          obj.userData.modifiers = [];
+          obj.userData.convertibleShape = null;
+          obj.userData.isEditablePoly = true;
+          obj.userData.kind = 'editable_poly';
+          // Hide 2D sketch outline if converted from a 2D shape
+          const outline = mesh.children.find((c) => c.userData?.__isSketchOutline);
+          if (outline) mesh.remove(outline);
+          setSelectionLevel('face');
+          eng.syncEditOverlays();
+          syncSceneSummary();
+          eng.requestRender();
+          onToastRef.current?.(`Converted "${obj.name}" to Editable Poly (keys 1–5 for sub-objects, F4 for Edged Faces)`);
+        },
       }),
       [
         spawnPrimitive,
+        spawnConvertibleShape,
+        handleUpdateConvertibleShape,
+        handleSetConvertibleShapeMode,
         addModifierToSelected,
         rebuildObjectWithModifiers,
+        handleApplySingleModifier,
+        handleApplyModifierStack,
         applyPresetToSelected,
         applyMaterialConfigToObject,
         applyMaterialConfigToSelectedFace,
@@ -2298,6 +4540,21 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         setCameraPreset,
         selectSceneObject,
         syncSceneSummary,
+        handleRunMeshEdit,
+        handleSetPivot,
+        handleUndo,
+        handleRedo,
+        handleDuplicateSelected,
+        handleDeleteSelected,
+        handleExportModel,
+        handleImport3DFile,
+        pushUndoSnapshot,
+        handleChangeProjection,
+        handleGroupSelected,
+        handleChangeEnvPreset,
+        handleUploadHdri,
+        handleAddLight,
+        handleRenderPng,
       ]
     );
 
@@ -2307,71 +4564,188 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
 
     return (
       <div
-        className={`absolute inset-0 z-40 overflow-hidden select-none ${
-          visible ? 'block' : 'hidden'
+        className={`absolute inset-0 z-40 flex overflow-hidden select-none ${
+          visible ? 'flex' : 'hidden'
         } ${isDark ? 'bg-[#1e222b]' : 'bg-[#e5e9f0]'}`}
         onContextMenu={(e) => e.preventDefault()}
       >
-        {/* Full-Viewport Unobstructed Three.js WebGL Canvas */}
-        <div ref={mountRef} className="w-full h-full" />
+        {/* Main 3D Viewport Area (flex-1 so right-side Inspector sits cleanly beside canvas) */}
+        <div className="relative flex-1 min-w-0 h-full overflow-hidden">
+          <div ref={mountRef} className="w-full h-full" />
 
-        {/* Zero-GC Window (blue solid) / Crossing (green dashed) Selection Box Overlay */}
-        <div
-          ref={marqueeRef}
-          className="pointer-events-none absolute z-20 border"
-          style={{ display: 'none' }}
+          {/* Zero-GC Window (blue solid) / Crossing (green dashed) Selection Box Overlay */}
+          <div
+            ref={marqueeRef}
+            className="pointer-events-none absolute z-20 border"
+            style={{ display: 'none' }}
+          />
+
+          {/* Graceful Fallback if WebGL Unavailable */}
+          {webglError && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center p-6">
+              <div className={`max-w-md rounded-lg border p-6 shadow-xl ${panelBg}`}>
+                <div className="flex items-center gap-2.5 text-base font-semibold">
+                  <Box className="w-5 h-5 text-sky-500" />
+                  <span>3D Viewport Notice</span>
+                </div>
+                <p className="mt-2 text-xs leading-relaxed opacity-85">{webglError}</p>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Collapsible Right-Side Outliner / Edit / Lights / Render Inspector Drawer */}
+        <Studio3DOutlinerPanel
+          isDark={isDark}
+          open={outlinerOpen}
+          activeTab={outlinerTab}
+          onChangeTab={setOutlinerTab}
+          onClose={() => setOutlinerOpen(false)}
+          objects={sceneObjects}
+          selectedObjectId={selectedObjectId}
+          selectionLevel={selectionLevel}
+          selectedFaceCount={selectedFaceCount}
+          selectedVertexCount={selectedVertexCount}
+          selectedEdgeCount={selectedEdgeCount}
+          snapMode={snapMode}
+          cursorPos={cursorPos}
+          lights={lightsSummary}
+          selectedLightId={selectedLightId}
+          envPreset={envPreset}
+          envShowBackground={envShowBackground}
+          envBlur={envBlur}
+          hdriName={hdriName}
+          shadowMode={shadowMode}
+          cameraSettings={cameraSettings}
+          onSelectObject={(id) => {
+            const eng = engineRef.current;
+            if (!eng) return;
+            const match = findStudioObjectById(eng.userRoot, id);
+            selectSceneObject(match || null);
+          }}
+          onToggleVisibility={handleToggleVisibility}
+          onToggleLock={handleToggleLock}
+          onRenameObject={handleRenameObject}
+          onDeleteObject={(id) => {
+            const eng = engineRef.current;
+            if (!eng) return;
+            const match = findStudioObjectById(eng.userRoot, id);
+            if (match) handleDeleteObjects([match]);
+          }}
+          onSetParent={handleSetParent}
+          onDuplicateObject={(id, instanced) => handleDuplicateSelected(instanced, id)}
+          onGroupSelected={handleGroupSelected}
+          onChangeSelectionLevel={(lvl) => {
+            setSelectionLevel(lvl);
+            if (lvl === 'object') clearFaceSelectionInternal();
+          }}
+          onChangeSnapMode={(mode) => {
+            setSnapMode(mode);
+            setSnapEnabled(mode !== 'off');
+          }}
+          onRunMeshEdit={handleRunMeshEdit}
+          onSetPivot={handleSetPivot}
+          onResetCursor={() => {
+            cursorPosRef.current.set(0, 0, 0);
+            setCursorPos([0, 0, 0]);
+            const eng = engineRef.current;
+            if (eng) {
+              eng.cursor3DGroup.position.set(0, 0, 0);
+              eng.requestRender();
+            }
+          }}
+          onAddLight={handleAddLight}
+          onSelectLight={setSelectedLightId}
+          onUpdateLight={handleUpdateLight}
+          onDeleteLight={handleDeleteLight}
+          onChangeEnvPreset={handleChangeEnvPreset}
+          onUploadHdri={handleUploadHdri}
+          onToggleEnvBackground={setEnvShowBackground}
+          onChangeEnvBlur={setEnvBlur}
+          onChangeShadowMode={setShadowMode}
+          onUpdateCameraSettings={(patch) =>
+            setCameraSettings((prev) => ({ ...prev, ...patch }))
+          }
+          onRenderPng={handleRenderPng}
+          onImport3DFile={handleImport3DFile}
+          onExportFormat={(fmt) => handleExportModel(fmt)}
         />
 
-        {/* Top-Left CAD-style Viewport Settings & Gizmo Options Panel */}
-        {!webglError && (
-          <ViewportSettingsBar
-            isDark={isDark}
-            activeView={activeView}
-            projection={projection}
-            shadingMode={shadingMode}
-            showGrid={showGrid}
-            showAxes={showAxes}
-            hasSelection={Boolean(selectedObjectId)}
-            gizmoMode={gizmoMode}
-            transformSpace={transformSpace}
-            snapEnabled={snapEnabled}
-            selectionLevel={selectionLevel}
-            onSelectView={(preset) => setCameraPreset(preset)}
-            onChangeProjection={handleChangeProjection}
-            onChangeShadingMode={(mode) => {
-              setShadingMode(mode);
-              setWireOverlay(mode === 'wireframe');
-            }}
-            onToggleGrid={() => setShowGrid((g) => !g)}
-            onToggleAxes={() => setShowAxes((a) => !a)}
-            onChangeGizmoMode={(mode) => setGizmoMode(mode)}
-            onChangeSelectionLevel={(lvl) => {
-              setSelectionLevel(lvl);
-              if (lvl === 'object') {
-                clearFaceSelectionInternal();
-              } else {
-                onToastRef.current?.('Face Mode: click any face to apply material');
-              }
-            }}
-            onToggleTransformSpace={() =>
-              setTransformSpace((s) => (s === 'world' ? 'local' : 'world'))
+        {/* Fixed Right-Side Object Properties Docker (Live Convertible Shape 2D↔3D + Transform + Material) */}
+        <Studio3DPropertyDocker
+          isDark={isDark}
+          open={propertyDockerOpen}
+          onToggleOpen={() => setPropertyDockerOpen((prev) => !prev)}
+          selectedObject={sceneObjects.find((o) => o.id === selectedObjectId) || null}
+          sceneUnit={sceneUnit}
+          objectCount={sceneObjects.length}
+          onUpdateConvertibleShape={handleUpdateConvertibleShape}
+          onConvertShapeMode={handleSetConvertibleShapeMode}
+          onRenameObject={handleRenameObject}
+          onToggleVisibility={handleToggleVisibility}
+          onToggleLock={handleToggleLock}
+          onDuplicateObject={(id) => handleDuplicateSelected(false, id)}
+          onDeleteObject={(id) => {
+            const eng = engineRef.current;
+            if (!eng) return;
+            const match = findStudioObjectById(eng.userRoot, id);
+            if (match) handleDeleteObjects([match]);
+          }}
+          onUpdateTransformNumeric={handleUpdateTransformNumeric}
+          onResetTransform={() => {
+            const eng = engineRef.current;
+            if (!eng?.selectedObj) return;
+            pushUndoSnapshot();
+            eng.selectedObj.position.set(0, 0, 0);
+            eng.selectedObj.rotation.set(0, 0, 0);
+            eng.selectedObj.scale.set(1, 1, 1);
+            placeObjectOnGround(eng.selectedObj);
+            eng.syncSelectionHelpers();
+            syncSceneSummary();
+            eng.requestRender();
+          }}
+          onDropToFloor={() => {
+            const eng = engineRef.current;
+            const targets = eng?.selectedObjs.length
+              ? eng.selectedObjs
+              : eng?.selectedObj
+              ? [eng.selectedObj]
+              : [];
+            if (!eng || targets.length === 0) return;
+            pushUndoSnapshot();
+            for (const t of targets) {
+              placeObjectOnGround(t);
             }
-            onToggleSnap={() => setSnapEnabled((s) => !s)}
-          />
-        )}
-
-        {/* Graceful Fallback if WebGL Unavailable */}
-        {webglError && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center p-6">
-            <div className={`max-w-md rounded-lg border p-6 shadow-xl ${panelBg}`}>
-              <div className="flex items-center gap-2.5 text-base font-semibold">
-                <Box className="w-5 h-5 text-sky-500" />
-                <span>3D Viewport Notice</span>
-              </div>
-              <p className="mt-2 text-xs leading-relaxed opacity-85">{webglError}</p>
-            </div>
-          </div>
-        )}
+            eng.syncSelectionHelpers();
+            syncSceneSummary();
+            eng.requestRender();
+          }}
+          onApplyMaterialPreset={(presetId) => applyPresetToSelected(presetId)}
+          onUpdateMaterialConfig={(patch) => {
+            const eng = engineRef.current;
+            if (!eng) return;
+            const targets = eng.selectedObjs.length
+              ? eng.selectedObjs
+              : eng.selectedObj
+              ? [eng.selectedObj]
+              : [];
+            for (const obj of targets) {
+              const cur: Material3DConfig =
+                obj.userData.materialConfig || { ...DEFAULT_MATERIAL_CONFIG };
+              applyMaterialConfigToObject(obj, { ...cur, ...patch });
+            }
+          }}
+          onOpenOutliner={(tab) => {
+            if (tab) {
+              setOutlinerTab(tab);
+              setOutlinerOpen((prev) => (outlinerTab === tab ? !prev : true));
+            } else {
+              setOutlinerOpen((prev) => !prev);
+            }
+          }}
+          onOpenMaterialEditor={onOpenMaterialEditor}
+          onOpenModifiersPopover={onOpenModifiersPopover}
+        />
       </div>
     );
   }

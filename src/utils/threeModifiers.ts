@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ModifierItem, ModifierType, Primitive3DKind } from '../types/three3d';
+import { computeBooleanCSG } from './threeMeshEdit';
 
 const MAX_SAFE_VERTICES = 140000;
 
@@ -41,6 +42,8 @@ export const MODIFIER_CATALOG: {
   { type: 'taper', label: 'Taper', summary: 'Flare or narrow cross-section' },
   { type: 'displace', label: 'Displace', summary: 'Harmonic surface relief waves' },
   { type: 'wireframe', label: 'Wireframe Cage', summary: 'Convert edges into 3D lattice struts' },
+  { type: 'boolean', label: 'Boolean (CSG)', summary: 'Union, Difference, or Intersect another mesh' },
+  { type: 'edit_poly', label: 'Edit Poly', summary: 'Non-destructive sub-object polygon editing layer' },
 ];
 
 export function createDefaultModifier(type: ModifierType): ModifierItem {
@@ -66,6 +69,10 @@ export function createDefaultModifier(type: ModifierType): ModifierItem {
       return { id, type, enabled: true, amplitude: 0.12, frequency: 4 };
     case 'wireframe':
       return { id, type, enabled: true, strutRadius: 0.024, edgeThreshold: 12 };
+    case 'boolean':
+      return { id, type, enabled: true, booleanOp: 'difference', booleanTargetId: '' };
+    case 'edit_poly':
+      return { id, type, enabled: true };
   }
 }
 
@@ -909,7 +916,10 @@ function applyWireframeCageModifier(
 
 export function applyModifierStackToGeometry(
   baseGeometry: THREE.BufferGeometry,
-  modifiers: ModifierItem[]
+  modifiers: ModifierItem[],
+  resolveBooleanTarget?: (
+    targetId: string
+  ) => { geometry: THREE.BufferGeometry; relativeMatrix: THREE.Matrix4 } | null
 ): THREE.BufferGeometry {
   let current = baseGeometry.clone();
 
@@ -970,6 +980,23 @@ export function applyModifierStackToGeometry(
           mod.strutRadius ?? 0.024,
           mod.edgeThreshold ?? 12
         );
+        break;
+      case 'boolean': {
+        if (mod.booleanTargetId && resolveBooleanTarget) {
+          const target = resolveBooleanTarget(mod.booleanTargetId);
+          if (target) {
+            next = computeBooleanCSG(
+              current,
+              target.geometry,
+              target.relativeMatrix,
+              mod.booleanOp ?? 'difference'
+            );
+          }
+        }
+        break;
+      }
+      case 'edit_poly':
+        // Marks stack with non-destructive Edit Poly context; sub-object edits apply to base mesh
         break;
     }
 

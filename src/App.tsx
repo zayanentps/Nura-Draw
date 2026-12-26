@@ -259,6 +259,7 @@ export default function App() {
   const [show3DModelingTab, setShow3DModelingTab] = useState<boolean>(false);
   const [hasOpened3DTab, setHasOpened3DTab] = useState<boolean>(false);
   const [active3DRibbonPopover, setActive3DRibbonPopover] = useState<Ribbon3DPopoverId>(null);
+  const [openMaterialEditorSignal, setOpenMaterialEditorSignal] = useState<number>(0);
   const [studio3DState, setStudio3DState] = useState<Studio3DRibbonState>({
     sceneObjects: [],
     selectedObjectId: null,
@@ -10303,6 +10304,8 @@ export default function App() {
             studio3DRef.current?.moveModifier(modifierId, dir),
           onRemoveModifier: (modifierId: string) =>
             studio3DRef.current?.removeModifier(modifierId),
+          onApplySingleModifier: (modifierId: string) =>
+            studio3DRef.current?.applySingleModifier(modifierId),
           onApplyAllModifiers: () => studio3DRef.current?.applyAllModifiers(),
           onApplyMaterialPreset: (presetId: MaterialPresetId) =>
             studio3DRef.current?.applyMaterialPreset(presetId),
@@ -10317,18 +10320,64 @@ export default function App() {
           onClearFaceSelection: () => studio3DRef.current?.clearFaceSelection(),
           onToggleTransformSpace: () => studio3DRef.current?.toggleTransformSpace(),
           onToggleSnap: () => studio3DRef.current?.toggleSnap(),
+          onSetSnapMode: (mode: import('./types/three3d').SnapMode) =>
+            studio3DRef.current?.setSnapMode(mode),
           onToggleWireOverlay: () => studio3DRef.current?.toggleWireOverlay(),
+          onToggleOutliner: (tab?: import('./types/three3d').OutlinerTabId) =>
+            studio3DRef.current?.toggleOutliner(tab),
+          onUndo: () => studio3DRef.current?.undo(),
+          onRedo: () => studio3DRef.current?.redo(),
           onSetCameraPreset: (preset: Camera3DPreset) =>
             studio3DRef.current?.setCameraPreset(preset),
           onSelectObjectById: (id: string) => studio3DRef.current?.selectObjectById(id),
           onDropToFloor: () => studio3DRef.current?.dropToFloor(),
-          onDuplicateSelected: () => studio3DRef.current?.duplicateSelected(),
+          onDuplicateSelected: (instanced?: boolean) =>
+            studio3DRef.current?.duplicateSelected(instanced),
           onDeleteSelected: () => studio3DRef.current?.deleteSelected(),
           onUpdateTransformNumeric: (kind: 'pos' | 'rot' | 'scale', axisIdx: 0 | 1 | 2, val: number) =>
             studio3DRef.current?.updateTransformNumeric(kind, axisIdx, val),
           onResetTransform: () => studio3DRef.current?.resetTransform(),
           onSnapshotTo2D: () => studio3DRef.current?.snapshotTo2D(),
-          onExportModel: (fmt: 'obj' | 'stl' | 'png') => studio3DRef.current?.exportModel(fmt),
+          onImport3DFile: (file: File) => studio3DRef.current?.importModelFile(file),
+          onExportModel: (fmt: 'obj' | 'stl' | 'glb' | 'gltf' | 'png') =>
+            studio3DRef.current?.exportModel(fmt),
+          onRunMeshEdit: (cmd: import('./types/three3d').MeshEditCommand, opts?: { amount?: number; axis?: 'x' | 'y' | 'z'; ratio?: number }) =>
+            studio3DRef.current?.runMeshEdit(cmd, opts),
+          onSetPivot: (target: import('./types/three3d').PivotTarget) =>
+            studio3DRef.current?.setPivot(target),
+          onSetAxisLock: (axis: import('./types/three3d').AxisLock) =>
+            studio3DRef.current?.setAxisLock(axis),
+          onGroupSelected: () => studio3DRef.current?.groupSelected(),
+          onSetProjection: (mode: import('./types/three3d').ProjectionMode) =>
+            studio3DRef.current?.setProjection(mode),
+          onSetShadingMode: (mode: import('./types/three3d').ViewportShadingMode) =>
+            studio3DRef.current?.setShadingMode(mode),
+          onToggleGrid: () => studio3DRef.current?.toggleGrid(),
+          onToggleAxes: () => studio3DRef.current?.toggleAxes(),
+          onToggleOutline: () => studio3DRef.current?.toggleOutline(),
+          onSetShadowMode: (mode: import('./types/three3d').ShadowMode) =>
+            studio3DRef.current?.setShadowMode(mode),
+          onSetEnvPreset: (preset: import('./types/three3d').EnvironmentPresetId) =>
+            studio3DRef.current?.setEnvPreset(preset),
+          onUploadHdri: (file: File) => studio3DRef.current?.uploadHdri(file),
+          onToggleEnvBackground: (show: boolean) => studio3DRef.current?.toggleEnvBackground(show),
+          onSetEnvBlur: (blur: number) => studio3DRef.current?.setEnvBlur(blur),
+          onUpdateCameraSettings: (patch: Partial<import('./types/three3d').CameraSettings3D>) =>
+            studio3DRef.current?.updateCameraSettings(patch),
+          onAddLight: (kind: import('./types/three3d').Light3DKind) =>
+            studio3DRef.current?.addLight(kind),
+          onRenderPng: (w: number, h: number, transparent: boolean) =>
+            studio3DRef.current?.renderPng(w, h, transparent),
+          onSetUnit: (unit: import('./types/three3d').SceneUnitId) =>
+            studio3DRef.current?.setUnit(unit),
+          onAddConvertibleShape: (kind: import('./types/three3d').ConvertibleShapeKind) =>
+            studio3DRef.current?.addConvertibleShape(kind),
+          onConvertShapeMode: (id: string | undefined, convertTo3D: boolean) =>
+            studio3DRef.current?.setConvertibleShapeMode(id, convertTo3D),
+          onTogglePropertyDocker: () => studio3DRef.current?.togglePropertyDocker(),
+          openMaterialEditorSignal,
+          onToggleEdgedFaces: () => studio3DRef.current?.toggleEdgedFaces(),
+          onConvertToEditablePoly: (id?: string) => studio3DRef.current?.convertToEditablePoly(id),
         }}
         onNewFromTemplate={() => setShowTemplateModal(true)}
         onOpenFromCloud={() => setShowCloudModal(true)}
@@ -11238,6 +11287,8 @@ export default function App() {
             onRenderSnapshotTo2D={handleRender3DSnapshotTo2D}
             onToast={showToast}
             onStateChange={setStudio3DState}
+            onOpenMaterialEditor={() => setOpenMaterialEditorSignal((n) => n + 1)}
+            onOpenModifiersPopover={() => setActive3DRibbonPopover('modifiers')}
           />
         )}
 

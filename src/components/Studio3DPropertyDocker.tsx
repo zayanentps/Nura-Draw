@@ -1,0 +1,1036 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Lock,
+  RotateCcw,
+  Trash2,
+  Unlock,
+} from 'lucide-react';
+import {
+  ConvertMode3D,
+  ConvertibleShapeData,
+  Material3DConfig,
+  MaterialPresetId,
+  OutlinerTabId,
+  SceneObjectSummary,
+  SceneUnitId,
+  ShapeFontFamily,
+  ShapeOrientation,
+} from '../types/three3d';
+import {
+  MATERIAL_PRESETS,
+  MATERIAL_PRESET_ORDER,
+} from '../utils/threeMaterials';
+import {
+  CadBackTo2DIcon,
+  CadCloneIcon,
+  CadConvertTo3DIcon,
+  CadFloorIcon,
+  CadMaterialIcon,
+  CadOutlinerIcon,
+  CadPropertiesIcon,
+  CadStackIcon,
+  renderConvertibleShapeIcon,
+} from './Cad3DIcons';
+
+const UNIT_FACTORS: Record<SceneUnitId, { label: string; factor: number; step: number }> = {
+  mm: { label: 'mm', factor: 1000, step: 10 },
+  cm: { label: 'cm', factor: 100, step: 1 },
+  m: { label: 'm', factor: 1, step: 0.1 },
+  in: { label: 'in', factor: 39.37, step: 0.5 },
+  ft: { label: 'ft', factor: 3.281, step: 0.25 },
+};
+
+interface Studio3DPropertyDockerProps {
+  isDark: boolean;
+  open: boolean;
+  onToggleOpen: () => void;
+  selectedObject: SceneObjectSummary | null;
+  sceneUnit: SceneUnitId;
+  objectCount: number;
+  onUpdateConvertibleShape: (id: string, patch: Partial<ConvertibleShapeData>) => void;
+  onConvertShapeMode: (id: string, convertTo3D: boolean) => void;
+  onRenameObject: (id: string, name: string) => void;
+  onToggleVisibility: (id: string) => void;
+  onToggleLock: (id: string) => void;
+  onDuplicateObject: (id: string) => void;
+  onDeleteObject: (id: string) => void;
+  onUpdateTransformNumeric: (kind: 'pos' | 'rot' | 'scale', axisIdx: 0 | 1 | 2, val: number) => void;
+  onResetTransform: () => void;
+  onDropToFloor: () => void;
+  onApplyMaterialPreset: (presetId: MaterialPresetId) => void;
+  onUpdateMaterialConfig: (patch: Partial<Material3DConfig>) => void;
+  onOpenOutliner: (tab?: OutlinerTabId) => void;
+  onOpenMaterialEditor?: () => void;
+  onOpenModifiersPopover?: () => void;
+}
+
+interface PropSliderProps {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  unit?: string;
+  isDark: boolean;
+  onChange: (val: number) => void;
+}
+
+const PropSlider: React.FC<PropSliderProps> = ({
+  label,
+  value,
+  min,
+  max,
+  step,
+  unit = '',
+  isDark,
+  onChange,
+}) => {
+  const numClass = isDark
+    ? 'bg-[#1a1d24] border-[#3b4252] text-zinc-100'
+    : 'bg-white border-slate-300 text-slate-900';
+  return (
+    <div className="space-y-0.5">
+      <div className="flex items-center justify-between gap-1 text-[10.5px]">
+        <span className="opacity-75 truncate">{label}</span>
+        <div className="flex items-center gap-0.5">
+          <input
+            type="number"
+            value={Number.isFinite(value) ? Number(value.toFixed(step >= 1 ? 0 : step >= 0.1 ? 2 : 3)) : 0}
+            step={step}
+            min={min}
+            max={max}
+            onChange={(e) => {
+              const parsed = parseFloat(e.target.value);
+              if (Number.isFinite(parsed)) {
+                onChange(Math.max(min, Math.min(max, parsed)));
+              }
+            }}
+            className={`w-[58px] px-1 py-0.5 text-[10.5px] rounded border text-right tabular-nums outline-none focus:border-[#2f72e0] ${numClass}`}
+          />
+          {unit && <span className="text-[9.5px] opacity-55 w-4">{unit}</span>}
+        </div>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={Math.max(min, Math.min(max, Number.isFinite(value) ? value : min))}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+        className="w-full h-1.5 accent-[#2f72e0] cursor-pointer"
+      />
+    </div>
+  );
+};
+
+export const Studio3DPropertyDocker: React.FC<Studio3DPropertyDockerProps> = ({
+  isDark,
+  open,
+  onToggleOpen,
+  selectedObject,
+  sceneUnit,
+  objectCount,
+  onUpdateConvertibleShape,
+  onConvertShapeMode,
+  onRenameObject,
+  onToggleVisibility,
+  onToggleLock,
+  onDuplicateObject,
+  onDeleteObject,
+  onUpdateTransformNumeric,
+  onResetTransform,
+  onDropToFloor,
+  onApplyMaterialPreset,
+  onUpdateMaterialConfig,
+  onOpenOutliner,
+  onOpenMaterialEditor,
+  onOpenModifiersPopover,
+}) => {
+  const [nameDraft, setNameDraft] = useState(selectedObject?.name || '');
+
+  useEffect(() => {
+    setNameDraft(selectedObject?.name || '');
+  }, [selectedObject?.id, selectedObject?.name]);
+
+  const unitInfo = UNIT_FACTORS[sceneUnit] || UNIT_FACTORS.m;
+
+  const panelBg = isDark
+    ? 'bg-[#21252e] border-[#384050] text-zinc-100'
+    : 'bg-[#f4f6f9] border-[#cbd5e1] text-slate-900';
+  const headerBg = isDark
+    ? 'bg-[#1a1e26] border-[#343b49]'
+    : 'bg-[#e6ebf2] border-[#cbd5e1]';
+  const cardBg = isDark
+    ? 'bg-[#282d38] border-[#3b4354]'
+    : 'bg-white border-slate-200';
+  const inputBg = isDark
+    ? 'bg-[#1a1d24] border-[#3b4252] text-zinc-100'
+    : 'bg-white border-slate-300 text-slate-900';
+  const btnIdle = isDark
+    ? 'bg-[#2a303c] border-[#404859] hover:bg-[#343c4b] text-zinc-200'
+    : 'bg-white border-slate-300 hover:bg-slate-100 text-slate-800';
+  const btnActive = 'bg-[#2f72e0]/20 border-[#2f72e0] font-semibold';
+
+  // Collapsed slim vertical dock tab fixed on right edge
+  if (!open) {
+    return (
+      <div
+        className={`h-full w-8 shrink-0 border-l flex flex-col items-center py-2 gap-3 select-none z-20 ${panelBg}`}
+      >
+        <button
+          type="button"
+          onClick={onToggleOpen}
+          title="Expand Properties Docker"
+          className={`p-1 rounded border cursor-pointer ${btnIdle}`}
+        >
+          <ChevronLeft className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={onToggleOpen}
+          className="flex flex-col items-center gap-2 cursor-pointer opacity-80 hover:opacity-100"
+          title="Open Properties Docker"
+        >
+          <CadPropertiesIcon className="w-4 h-4" />
+          <span
+            className="text-[10px] font-semibold tracking-wider uppercase"
+            style={{ writingMode: 'vertical-rl' }}
+          >
+            Properties
+          </span>
+        </button>
+      </div>
+    );
+  }
+
+  const cs = selectedObject?.convertibleShape || null;
+  const mat = selectedObject?.materialConfig || null;
+
+  const commitName = () => {
+    if (!selectedObject) return;
+    const trimmed = nameDraft.trim();
+    if (trimmed && trimmed !== selectedObject.name) {
+      onRenameObject(selectedObject.id, trimmed);
+    } else {
+      setNameDraft(selectedObject.name);
+    }
+  };
+
+  return (
+    <aside
+      className={`h-full w-[280px] shrink-0 border-l flex flex-col select-none z-20 ${panelBg}`}
+      aria-label="3D Object Properties Docker"
+    >
+      {/* Fixed Header */}
+      <div className={`px-2.5 py-2 border-b flex items-center justify-between gap-2 shrink-0 ${headerBg}`}>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <CadPropertiesIcon className="w-4 h-4 shrink-0" />
+          <span className="text-[11.5px] font-bold tracking-tight truncate">
+            Object Properties
+          </span>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => onOpenOutliner('outliner')}
+            title="Toggle Scene Outliner / Lights / Render"
+            className={`px-1.5 py-0.5 rounded border text-[10px] flex items-center gap-1 cursor-pointer ${btnIdle}`}
+          >
+            <CadOutlinerIcon className="w-3.5 h-3.5 shrink-0" />
+            <span>Scene</span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleOpen}
+            title="Collapse Properties Docker"
+            className={`p-0.5 rounded border cursor-pointer ${btnIdle}`}
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable Body */}
+      <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 text-[11px]">
+        {!selectedObject ? (
+          <div className={`rounded border p-3.5 text-center space-y-2 ${cardBg}`}>
+            <div className="flex justify-center">
+              <CadPropertiesIcon className="w-7 h-7 opacity-80" />
+            </div>
+            <div className="font-semibold text-[11.5px]">No Object Selected</div>
+            <p className="text-[10.5px] opacity-70 leading-relaxed">
+              Select any object in the viewport to inspect and edit its live properties here. Use the <b>Convertible Shapes</b> panel in the top ribbon to create new 2D→3D shapes.
+            </p>
+            <div className="text-[10px] opacity-60 pt-1.5 border-t border-current/10">
+              {objectCount} {objectCount === 1 ? 'object' : 'objects'} in scene · Unit: {unitInfo.label}
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* 1. Selected Object Header & Quick Actions */}
+            <div className={`rounded border p-2 space-y-2 ${cardBg}`}>
+              <div className="flex items-center gap-1.5">
+                {cs
+                  ? renderConvertibleShapeIcon(cs.kind, 'w-4 h-4 shrink-0')
+                  : <CadConvertTo3DIcon className="w-4 h-4 shrink-0" />}
+                <input
+                  type="text"
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  onBlur={commitName}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  className={`flex-1 min-w-0 px-1.5 py-0.5 rounded border text-[11px] font-semibold outline-none focus:border-[#2f72e0] ${inputBg}`}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-1">
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold uppercase tracking-wide ${
+                    cs
+                      ? cs.isConverted
+                        ? 'bg-[#2f72e0]/20 text-sky-400 border border-[#2f72e0]/40'
+                        : 'bg-amber-500/15 text-amber-500 border border-amber-500/35'
+                      : isDark
+                      ? 'bg-zinc-700/60 text-zinc-300'
+                      : 'bg-slate-200 text-slate-700'
+                  }`}
+                >
+                  {cs ? (cs.isConverted ? '3D Converted' : '2D Editable') : selectedObject.kind}
+                </span>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onDuplicateObject(selectedObject.id)}
+                    title="Duplicate Object"
+                    className={`p-1 rounded border cursor-pointer ${btnIdle}`}
+                  >
+                    <CadCloneIcon className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleLock(selectedObject.id)}
+                    title={selectedObject.locked ? 'Unlock Object' : 'Lock Object'}
+                    className={`p-1 rounded border cursor-pointer ${btnIdle}`}
+                  >
+                    {selectedObject.locked ? (
+                      <Lock className="w-3 h-3 text-amber-500" />
+                    ) : (
+                      <Unlock className="w-3 h-3 opacity-75" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleVisibility(selectedObject.id)}
+                    title={selectedObject.visible ? 'Hide Object' : 'Show Object'}
+                    className={`p-1 rounded border cursor-pointer ${btnIdle}`}
+                  >
+                    {selectedObject.visible ? (
+                      <Eye className="w-3 h-3 text-sky-400" />
+                    ) : (
+                      <EyeOff className="w-3 h-3 opacity-55" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteObject(selectedObject.id)}
+                    title="Delete Object"
+                    className={`p-1 rounded border cursor-pointer hover:border-red-500 hover:text-red-500 ${btnIdle}`}
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+              <div className="text-[9.5px] opacity-55 flex justify-between tabular-nums">
+                <span>Verts: {selectedObject.vertexCount}</span>
+                <span>Tris: {selectedObject.triangleCount}</span>
+              </div>
+            </div>
+
+            {/* 2. CONVERTIBLE SHAPE CONTROLS (Editable Before & After 3D Conversion) */}
+            {cs && (
+              <>
+                <div className={`rounded border p-2 space-y-2 ${cardBg}`}>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider opacity-75">
+                      Convertible 2D ↔ 3D
+                    </span>
+                    <span className="text-[9.5px] opacity-60 capitalize">{cs.kind}</span>
+                  </div>
+
+                  {/* Primary Convert / Revert Button */}
+                  {!cs.isConverted ? (
+                    <button
+                      type="button"
+                      onClick={() => onConvertShapeMode(selectedObject.id, true)}
+                      className="w-full py-1.5 px-2.5 rounded bg-[#2f72e0] hover:bg-[#2563eb] text-white font-semibold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                    >
+                      <CadConvertTo3DIcon className="w-4 h-4 shrink-0" />
+                      <span>Convert to 3D</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onConvertShapeMode(selectedObject.id, false)}
+                      className={`w-full py-1.5 px-2.5 rounded border font-semibold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer ${btnIdle}`}
+                    >
+                      <CadBackTo2DIcon className="w-4 h-4 shrink-0" />
+                      <span>Revert to 2D Shape</span>
+                    </button>
+                  )}
+
+                  {/* Orientation & Conversion Mode */}
+                  <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                    <div className="space-y-1">
+                      <div className="text-[9.5px] opacity-65">Orientation</div>
+                      <div className="grid grid-cols-2 gap-0.5">
+                        {(['ground', 'upright'] as ShapeOrientation[]).map((ori) => (
+                          <button
+                            key={ori}
+                            type="button"
+                            onClick={() =>
+                              onUpdateConvertibleShape(selectedObject.id, { orientation: ori })
+                            }
+                            className={`px-1 py-1 rounded border text-[9.5px] capitalize cursor-pointer ${
+                              cs.orientation === ori ? btnActive : btnIdle
+                            }`}
+                          >
+                            {ori === 'ground' ? 'Flat' : 'Stand'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="text-[9.5px] opacity-65">3D Method</div>
+                      <div className="grid grid-cols-2 gap-0.5">
+                        {(['extrude', 'revolve'] as ConvertMode3D[]).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() =>
+                              onUpdateConvertibleShape(selectedObject.id, { convertMode: mode })
+                            }
+                            className={`px-1 py-1 rounded border text-[9.5px] capitalize cursor-pointer ${
+                              cs.convertMode === mode ? btnActive : btnIdle
+                            }`}
+                          >
+                            {mode === 'extrude' ? 'Extrude' : 'Lathe'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2D Shape Geometry Parameters (ALWAYS live-editable before & after 3D conversion!) */}
+                <div className={`rounded border p-2 space-y-2 ${cardBg}`}>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider opacity-75">
+                      Shape Properties
+                    </span>
+                    <span className="text-[9.5px] text-sky-400">Live Parametric</span>
+                  </div>
+
+                  {cs.kind === 'text' && (
+                    <div className="space-y-2">
+                      <div className="space-y-0.5">
+                        <label className="text-[10px] opacity-70">Text Content</label>
+                        <input
+                          type="text"
+                          value={cs.text}
+                          maxLength={24}
+                          onChange={(e) =>
+                            onUpdateConvertibleShape(selectedObject.id, {
+                              text: e.target.value,
+                            })
+                          }
+                          placeholder="Type text..."
+                          className={`w-full px-1.5 py-1 rounded border text-[11px] outline-none focus:border-[#2f72e0] ${inputBg}`}
+                        />
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={cs.fontFamily}
+                          onChange={(e) =>
+                            onUpdateConvertibleShape(selectedObject.id, {
+                              fontFamily: e.target.value as ShapeFontFamily,
+                            })
+                          }
+                          className={`flex-1 px-1.5 py-1 rounded border text-[10.5px] ${inputBg}`}
+                        >
+                          <option value="sans-serif">Sans Serif</option>
+                          <option value="serif">Serif</option>
+                          <option value="monospace">Monospace</option>
+                          <option value="Georgia">Georgia</option>
+                          <option value="Impact">Impact</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateConvertibleShape(selectedObject.id, {
+                              fontBold: !cs.fontBold,
+                            })
+                          }
+                          className={`px-2 py-1 rounded border text-[10.5px] font-bold cursor-pointer ${
+                            cs.fontBold ? btnActive : btnIdle
+                          }`}
+                          title="Toggle Bold"
+                        >
+                          B
+                        </button>
+                      </div>
+                      <PropSlider
+                        label="Font Size"
+                        value={cs.fontSize}
+                        min={0.35}
+                        max={3.0}
+                        step={0.05}
+                        isDark={isDark}
+                        onChange={(v) =>
+                          onUpdateConvertibleShape(selectedObject.id, { fontSize: v })
+                        }
+                      />
+                      <PropSlider
+                        label="Letter Spacing"
+                        value={cs.letterSpacing}
+                        min={-0.05}
+                        max={0.4}
+                        step={0.01}
+                        isDark={isDark}
+                        onChange={(v) =>
+                          onUpdateConvertibleShape(selectedObject.id, { letterSpacing: v })
+                        }
+                      />
+                    </div>
+                  )}
+
+                  {cs.kind === 'line' && (
+                    <>
+                      <PropSlider
+                        label="Length"
+                        value={cs.lineLength}
+                        min={0.4}
+                        max={8}
+                        step={0.05}
+                        isDark={isDark}
+                        onChange={(v) =>
+                          onUpdateConvertibleShape(selectedObject.id, { lineLength: v })
+                        }
+                      />
+                      <PropSlider
+                        label="Thickness"
+                        value={cs.lineThickness}
+                        min={0.05}
+                        max={1.0}
+                        step={0.01}
+                        isDark={isDark}
+                        onChange={(v) =>
+                          onUpdateConvertibleShape(selectedObject.id, { lineThickness: v })
+                        }
+                      />
+                      <PropSlider
+                        label="Curve Bend"
+                        value={cs.lineCurve}
+                        min={-2.5}
+                        max={2.5}
+                        step={0.05}
+                        isDark={isDark}
+                        onChange={(v) =>
+                          onUpdateConvertibleShape(selectedObject.id, { lineCurve: v })
+                        }
+                      />
+                    </>
+                  )}
+
+                  {(cs.kind === 'rectangle' || cs.kind === 'ellipse' || cs.kind === 'arrow') && (
+                    <>
+                      <PropSlider
+                        label={cs.kind === 'arrow' ? 'Total Length' : 'Width'}
+                        value={cs.width}
+                        min={0.3}
+                        max={8}
+                        step={0.05}
+                        isDark={isDark}
+                        onChange={(v) =>
+                          onUpdateConvertibleShape(selectedObject.id, { width: v })
+                        }
+                      />
+                      <PropSlider
+                        label={cs.kind === 'arrow' ? 'Shaft Width' : 'Height'}
+                        value={cs.height}
+                        min={0.2}
+                        max={6}
+                        step={0.05}
+                        isDark={isDark}
+                        onChange={(v) =>
+                          onUpdateConvertibleShape(selectedObject.id, { height: v })
+                        }
+                      />
+                    </>
+                  )}
+
+                  {cs.kind === 'rectangle' && (
+                    <PropSlider
+                      label="Corner Radius"
+                      value={cs.cornerRadius}
+                      min={0}
+                      max={Math.min(cs.width, cs.height) * 0.48}
+                      step={0.02}
+                      isDark={isDark}
+                      onChange={(v) =>
+                        onUpdateConvertibleShape(selectedObject.id, { cornerRadius: v })
+                      }
+                    />
+                  )}
+
+                  {cs.kind === 'arrow' && (
+                    <>
+                      <PropSlider
+                        label="Head Length"
+                        value={cs.arrowHeadLength}
+                        min={0.2}
+                        max={2.5}
+                        step={0.05}
+                        isDark={isDark}
+                        onChange={(v) =>
+                          onUpdateConvertibleShape(selectedObject.id, { arrowHeadLength: v })
+                        }
+                      />
+                      <PropSlider
+                        label="Head Width"
+                        value={cs.arrowHeadWidth}
+                        min={0.3}
+                        max={3.0}
+                        step={0.05}
+                        isDark={isDark}
+                        onChange={(v) =>
+                          onUpdateConvertibleShape(selectedObject.id, { arrowHeadWidth: v })
+                        }
+                      />
+                    </>
+                  )}
+
+                  {(cs.kind === 'circle' ||
+                    cs.kind === 'polygon' ||
+                    cs.kind === 'star' ||
+                    cs.kind === 'ring' ||
+                    cs.kind === 'arc') && (
+                    <PropSlider
+                      label={cs.kind === 'star' || cs.kind === 'ring' || cs.kind === 'arc' ? 'Outer Radius' : 'Radius'}
+                      value={cs.radius}
+                      min={0.2}
+                      max={5}
+                      step={0.05}
+                      isDark={isDark}
+                      onChange={(v) =>
+                        onUpdateConvertibleShape(selectedObject.id, { radius: v })
+                      }
+                    />
+                  )}
+
+                  {(cs.kind === 'star' || cs.kind === 'ring' || cs.kind === 'arc') && (
+                    <PropSlider
+                      label="Inner Radius"
+                      value={cs.innerRadius}
+                      min={0.08}
+                      max={Math.max(0.15, cs.radius - 0.05)}
+                      step={0.02}
+                      isDark={isDark}
+                      onChange={(v) =>
+                        onUpdateConvertibleShape(selectedObject.id, { innerRadius: v })
+                      }
+                    />
+                  )}
+
+                  {cs.kind === 'polygon' && (
+                    <PropSlider
+                      label="Sides"
+                      value={cs.sides}
+                      min={3}
+                      max={16}
+                      step={1}
+                      isDark={isDark}
+                      onChange={(v) =>
+                        onUpdateConvertibleShape(selectedObject.id, { sides: Math.round(v) })
+                      }
+                    />
+                  )}
+
+                  {cs.kind === 'star' && (
+                    <PropSlider
+                      label="Star Points"
+                      value={cs.points}
+                      min={3}
+                      max={16}
+                      step={1}
+                      isDark={isDark}
+                      onChange={(v) =>
+                        onUpdateConvertibleShape(selectedObject.id, { points: Math.round(v) })
+                      }
+                    />
+                  )}
+
+                  {(cs.kind === 'circle' || cs.kind === 'arc') && (
+                    <PropSlider
+                      label="Arc Angle"
+                      value={cs.arcAngleDeg}
+                      min={15}
+                      max={cs.kind === 'arc' ? 355 : 360}
+                      step={1}
+                      unit="°"
+                      isDark={isDark}
+                      onChange={(v) =>
+                        onUpdateConvertibleShape(selectedObject.id, { arcAngleDeg: v })
+                      }
+                    />
+                  )}
+
+                  {(cs.kind === 'rectangle' ||
+                    cs.kind === 'circle' ||
+                    cs.kind === 'ellipse' ||
+                    cs.kind === 'polygon') && (
+                    <div className="pt-1 border-t border-current/10 space-y-1.5">
+                      <label className="flex items-center justify-between cursor-pointer text-[10.5px]">
+                        <span>Hollow / Frame Cutout</span>
+                        <input
+                          type="checkbox"
+                          checked={cs.hollow}
+                          onChange={(e) =>
+                            onUpdateConvertibleShape(selectedObject.id, {
+                              hollow: e.target.checked,
+                            })
+                          }
+                          className="accent-[#2f72e0]"
+                        />
+                      </label>
+                      {cs.hollow && (
+                        <PropSlider
+                          label="Wall Thickness"
+                          value={cs.wallThickness}
+                          min={0.05}
+                          max={1.2}
+                          step={0.02}
+                          isDark={isDark}
+                          onChange={(v) =>
+                            onUpdateConvertibleShape(selectedObject.id, { wallThickness: v })
+                          }
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  <PropSlider
+                    label="Smooth Segments"
+                    value={cs.curveSegments}
+                    min={6}
+                    max={48}
+                    step={2}
+                    isDark={isDark}
+                    onChange={(v) =>
+                      onUpdateConvertibleShape(selectedObject.id, {
+                        curveSegments: Math.round(v),
+                      })
+                    }
+                  />
+                </div>
+
+                {/* 3D Extrude / Lathe Parameters (Adjustable before AND after converting!) */}
+                <div className={`rounded border p-2 space-y-2 ${cardBg}`}>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider opacity-75">
+                      {cs.convertMode === 'revolve' ? '3D Lathe / Revolve' : '3D Extrude & Bevel'}
+                    </span>
+                    <span className="text-[9.5px] opacity-60">
+                      {cs.isConverted ? 'Applied' : 'Preset'}
+                    </span>
+                  </div>
+
+                  {cs.convertMode === 'extrude' ? (
+                    <>
+                      <PropSlider
+                        label="Extrude Depth"
+                        value={cs.extrudeDepth}
+                        min={0.05}
+                        max={4.0}
+                        step={0.02}
+                        isDark={isDark}
+                        onChange={(v) =>
+                          onUpdateConvertibleShape(selectedObject.id, { extrudeDepth: v })
+                        }
+                      />
+                      <label className="flex items-center justify-between cursor-pointer text-[10.5px]">
+                        <span>Bevel Edges</span>
+                        <input
+                          type="checkbox"
+                          checked={cs.bevelEnabled}
+                          onChange={(e) =>
+                            onUpdateConvertibleShape(selectedObject.id, {
+                              bevelEnabled: e.target.checked,
+                            })
+                          }
+                          className="accent-[#2f72e0]"
+                        />
+                      </label>
+                      {cs.bevelEnabled && (
+                        <>
+                          <PropSlider
+                            label="Bevel Size"
+                            value={cs.bevelSize}
+                            min={0.01}
+                            max={0.22}
+                            step={0.005}
+                            isDark={isDark}
+                            onChange={(v) =>
+                              onUpdateConvertibleShape(selectedObject.id, { bevelSize: v })
+                            }
+                          />
+                          <PropSlider
+                            label="Bevel Thickness"
+                            value={cs.bevelThickness}
+                            min={0.01}
+                            max={0.25}
+                            step={0.005}
+                            isDark={isDark}
+                            onChange={(v) =>
+                              onUpdateConvertibleShape(selectedObject.id, { bevelThickness: v })
+                            }
+                          />
+                          <PropSlider
+                            label="Bevel Segments"
+                            value={cs.bevelSegments}
+                            min={1}
+                            max={6}
+                            step={1}
+                            isDark={isDark}
+                            onChange={(v) =>
+                              onUpdateConvertibleShape(selectedObject.id, {
+                                bevelSegments: Math.round(v),
+                              })
+                            }
+                          />
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <PropSlider
+                        label="Revolve Angle"
+                        value={cs.revolveAngleDeg}
+                        min={30}
+                        max={360}
+                        step={5}
+                        unit="°"
+                        isDark={isDark}
+                        onChange={(v) =>
+                          onUpdateConvertibleShape(selectedObject.id, { revolveAngleDeg: v })
+                        }
+                      />
+                      <PropSlider
+                        label="Axis Offset"
+                        value={cs.revolveOffset}
+                        min={0}
+                        max={2.5}
+                        step={0.05}
+                        isDark={isDark}
+                        onChange={(v) =>
+                          onUpdateConvertibleShape(selectedObject.id, { revolveOffset: v })
+                        }
+                      />
+                    </>
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* 3. Transform Properties */}
+            <div className={`rounded border p-2 space-y-2 ${cardBg}`}>
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider opacity-75">
+                  Transform ({unitInfo.label})
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={onDropToFloor}
+                    title="Drop to Floor"
+                    className={`p-0.5 rounded border cursor-pointer ${btnIdle}`}
+                  >
+                    <CadFloorIcon className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onResetTransform}
+                    title="Reset Transform"
+                    className={`p-0.5 rounded border cursor-pointer ${btnIdle}`}
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+
+              {(
+                [
+                  { key: 'pos', label: 'Position', vals: selectedObject.position, mult: unitInfo.factor, step: unitInfo.step },
+                  { key: 'rot', label: 'Rotation °', vals: selectedObject.rotationDeg, mult: 1, step: 1 },
+                  { key: 'scale', label: 'Scale', vals: selectedObject.scale, mult: 1, step: 0.05 },
+                ] as { key: 'pos' | 'rot' | 'scale'; label: string; vals: [number, number, number]; mult: number; step: number }[]
+              ).map((row) => (
+                <div key={row.key} className="space-y-1">
+                  <div className="text-[9.5px] opacity-60">{row.label}</div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                      <label
+                        key={axis}
+                        className={`flex items-center rounded border overflow-hidden ${inputBg}`}
+                      >
+                        <span
+                          className={`px-1 py-0.5 text-[9.5px] font-bold ${
+                            idx === 0
+                              ? 'text-rose-500'
+                              : idx === 1
+                              ? 'text-emerald-500'
+                              : 'text-sky-500'
+                          }`}
+                        >
+                          {axis}
+                        </span>
+                        <input
+                          type="number"
+                          step={row.step}
+                          value={Number((row.vals[idx] * row.mult).toFixed(row.step >= 1 ? 1 : 2))}
+                          onChange={(e) => {
+                            const parsed = parseFloat(e.target.value);
+                            if (Number.isFinite(parsed)) {
+                              onUpdateTransformNumeric(row.key, idx as 0 | 1 | 2, parsed / row.mult);
+                            }
+                          }}
+                          className="w-full min-w-0 px-1 py-0.5 text-[10px] bg-transparent outline-none tabular-nums text-right"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* 4. Material & Color Properties */}
+            {mat && (
+              <div className={`rounded border p-2 space-y-2 ${cardBg}`}>
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wider opacity-75">
+                    Material &amp; Color
+                  </span>
+                  {onOpenMaterialEditor && (
+                    <button
+                      type="button"
+                      onClick={onOpenMaterialEditor}
+                      className={`px-1.5 py-0.5 rounded border text-[9.5px] flex items-center gap-1 cursor-pointer ${btnIdle}`}
+                    >
+                      <CadMaterialIcon className="w-3 h-3" />
+                      <span>Editor</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="color"
+                    value={mat.color || '#3b82f6'}
+                    onChange={(e) => onUpdateMaterialConfig({ color: e.target.value })}
+                    className="w-7 h-6 rounded border border-current/20 cursor-pointer bg-transparent p-0"
+                    title="Object Color"
+                  />
+                  <select
+                    value={mat.presetId}
+                    onChange={(e) => onApplyMaterialPreset(e.target.value as MaterialPresetId)}
+                    className={`flex-1 min-w-0 px-1.5 py-1 rounded border text-[10.5px] ${inputBg}`}
+                  >
+                    {MATERIAL_PRESET_ORDER.map((pid) => (
+                      <option key={pid} value={pid}>
+                        {MATERIAL_PRESETS[pid].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <PropSlider
+                  label="Metalness"
+                  value={mat.metalness}
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  isDark={isDark}
+                  onChange={(v) => onUpdateMaterialConfig({ metalness: v })}
+                />
+                <PropSlider
+                  label="Roughness"
+                  value={mat.roughness}
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  isDark={isDark}
+                  onChange={(v) => onUpdateMaterialConfig({ roughness: v })}
+                />
+                <PropSlider
+                  label="Opacity"
+                  value={mat.opacity}
+                  min={0.05}
+                  max={1}
+                  step={0.02}
+                  isDark={isDark}
+                  onChange={(v) => onUpdateMaterialConfig({ opacity: v })}
+                />
+              </div>
+            )}
+
+            {/* 5. Modifiers Stack Summary */}
+            <div className={`rounded border p-2 space-y-1.5 ${cardBg}`}>
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider opacity-75">
+                  Modifiers ({selectedObject.modifiers.length})
+                </span>
+                {onOpenModifiersPopover && (
+                  <button
+                    type="button"
+                    onClick={onOpenModifiersPopover}
+                    className={`px-1.5 py-0.5 rounded border text-[9.5px] flex items-center gap-1 cursor-pointer ${btnIdle}`}
+                  >
+                    <CadStackIcon className="w-3 h-3" />
+                    <span>Edit Stack</span>
+                  </button>
+                )}
+              </div>
+              {selectedObject.modifiers.length === 0 ? (
+                <div className="text-[10px] opacity-55">No modifiers applied.</div>
+              ) : (
+                <div className="flex flex-wrap gap-1">
+                  {selectedObject.modifiers.map((m) => (
+                    <span
+                      key={m.id}
+                      className={`px-1.5 py-0.5 rounded text-[9.5px] capitalize border ${
+                        m.enabled
+                          ? 'bg-[#2f72e0]/15 border-[#2f72e0]/40 text-sky-400'
+                          : 'opacity-45 border-current/20 line-through'
+                      }`}
+                    >
+                      {m.type}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </aside>
+  );
+};

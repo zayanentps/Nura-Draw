@@ -28,6 +28,12 @@ export const DEFAULT_MATERIAL_CONFIG: Material3DConfig = {
   patternScale: 2,
   flatShading: false,
   doubleSided: false,
+  normalScale: 1,
+  uvRepeatX: 1,
+  uvRepeatY: 1,
+  uvOffsetX: 0,
+  uvOffsetY: 0,
+  uvRotationDeg: 0,
 };
 
 export const MATERIAL_PRESETS: Record<MaterialPresetId, MaterialPresetDefinition> = {
@@ -221,6 +227,27 @@ export const MATERIAL_PRESET_ORDER: MaterialPresetId[] = [
 ];
 
 const textureCache = new Map<string, THREE.CanvasTexture>();
+const customImageCache = new Map<string, HTMLImageElement>();
+const customTextureCache = new Map<string, THREE.CanvasTexture>();
+const pbrDataTextureCache = new Map<string, THREE.Texture>();
+
+function applyUvTransform(
+  tex: THREE.Texture,
+  cfg: Material3DConfig,
+  fallbackScale = 1
+): void {
+  const rx = Math.max(0.05, Number(cfg.uvRepeatX ?? fallbackScale) || fallbackScale);
+  const ry = Math.max(0.05, Number(cfg.uvRepeatY ?? fallbackScale) || fallbackScale);
+  const ox = Number(cfg.uvOffsetX ?? 0) || 0;
+  const oy = Number(cfg.uvOffsetY ?? 0) || 0;
+  const rot = THREE.MathUtils.degToRad(Number(cfg.uvRotationDeg ?? 0) || 0);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.center.set(0.5, 0.5);
+  tex.repeat.set(rx, ry);
+  tex.offset.set(ox, oy);
+  tex.rotation = rot;
+}
 
 export function getProceduralTexture(
   pattern: TexturePatternId,
@@ -307,9 +334,6 @@ export function getProceduralTexture(
   return tex;
 }
 
-const customImageCache = new Map<string, HTMLImageElement>();
-const customTextureCache = new Map<string, THREE.CanvasTexture>();
-
 function paintCustomArtworkOnCanvas(
   canvas: HTMLCanvasElement,
   img: HTMLImageElement,
@@ -395,6 +419,48 @@ export function getCustomTrayTexture(
   return tex;
 }
 
+/**
+ * Loads linear PBR data textures (normalMap / roughnessMap) using NoColorSpace
+ * so tangent normals and roughness values are never gamma-corrupted.
+ */
+export function getLinearPbrTexture(
+  dataUrl: string,
+  maxAnisotropy: number,
+  onTextureLoaded?: () => void
+): THREE.Texture | null {
+  if (!dataUrl || typeof document === 'undefined') return null;
+  const key = `lin_${dataUrl.slice(0, 64)}_${dataUrl.length}`;
+  let tex = pbrDataTextureCache.get(key);
+  if (tex) {
+    tex.anisotropy = Math.max(1, maxAnisotropy);
+    return tex;
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 4;
+  canvas.height = 4;
+  tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.max(1, maxAnisotropy);
+  pbrDataTextureCache.set(key, tex);
+
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    const current = pbrDataTextureCache.get(key);
+    if (current) {
+      current.image = img;
+      current.colorSpace = THREE.NoColorSpace;
+      current.needsUpdate = true;
+      onTextureLoaded?.();
+    }
+  };
+  img.src = dataUrl;
+  return tex;
+}
+
 export function buildPhysicalMaterialFromConfig(
   cfg: Material3DConfig,
   isSoftwareGl: boolean,
@@ -410,36 +476,126 @@ export function buildPhysicalMaterialFromConfig(
         onTextureLoaded
       )
     : null;
-  const tex =
-    customTex ||
-    getProceduralTexture(cfg.pattern, cfg.color, cfg.patternScale, maxAnisotropy);
+  const procTex = !customTex
+    ? getProceduralTexture(cfg.pattern, cfg.color, cfg.patternScale, maxAnisotropy)
+    : null;
+  const baseTex = customTex || procTex;
+
+  if (baseTex) {
+    const fallbackScale = customTex ? cfg.uvRepeatX ?? 1 : cfg.patternScale || 2;
+    const tx = customTex
+      ? getUvClonedOrDirect(baseTex, cfg, 1)
+      : getUvClonedOrDirect(baseTex, cfg, fallbackScale);
+    const normalMap = cfg.normalMapUrl
+      ? getLinearPbrTexture(cfg.normalMapUrl, maxAnisotropy, onTextureLoaded)
+      : null;
+    const roughnessMap = cfg.roughnessMapUrl
+      ? getLinearPbrTexture(cfg.roughnessMapUrl, maxAnisotropy, onTextureLoaded)
+      : null;
+    if (normalMap) applyUvTransform(normalMap, cfg, 1);
+    if (roughnessMap) applyUvTransform(roughnessMap, cfg, 1);
+
+    const useTrans = !isSoftwareGl && cfg.transmission > 0.02;
+    const fallbackGlassOpacity =
+      isSoftwareGl && cfg.transmission > 0.1
+        ? Math.max(0.28, Math.min(cfg.opacity, 1 - cfg.transmission * 0.65))
+        : cfg.opacity;
+    const isTransparent =
+      cfg.opacity < 0.99 || (isSoftwareGl && cfg.transmission > 0.1);
+    const nScale = THREE.MathUtils.clamp(cfg.normalScale ?? 1, 0, 3);
+
+    return new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color('#ffffff'),
+      map: tx,
+      normalMap: normalMap || undefined,
+      normalScale: new THREE.Vector2(nScale, nScale),
+      roughnessMap: roughnessMap || undefined,
+      metalness: THREE.MathUtils.clamp(cfg.metalness, 0, 1),
+      roughness: roughnessMap
+        ? 1.0
+        : THREE.MathUtils.clamp(cfg.roughness, 0.02, 1),
+      clearcoat: THREE.MathUtils.clamp(cfg.clearcoat, 0, 1),
+      clearcoatRoughness: THREE.MathUtils.clamp(cfg.clearcoatRoughness, 0.02, 1),
+      transmission: useTrans ? THREE.MathUtils.clamp(cfg.transmission, 0, 1) : 0,
+      thickness: useTrans ? 1.2 : 0,
+      ior: THREE.MathUtils.clamp(cfg.ior || 1.5, 1, 2.4),
+      opacity: THREE.MathUtils.clamp(fallbackGlassOpacity, 0.05, 1),
+      transparent: isTransparent,
+      emissive: new THREE.Color(cfg.emissive || '#000000'),
+      emissiveIntensity: Math.max(0, cfg.emissiveIntensity || 0),
+      anisotropy:
+        cfg.presetId === 'brushed_aluminum' || cfg.pattern === 'brushed_metal'
+          ? 0.8
+          : 0,
+      flatShading: Boolean(cfg.flatShading),
+      side: cfg.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
+      envMapIntensity: 1.15,
+    });
+  }
+
+  const normalMap = cfg.normalMapUrl
+    ? getLinearPbrTexture(cfg.normalMapUrl, maxAnisotropy, onTextureLoaded)
+    : null;
+  const roughnessMap = cfg.roughnessMapUrl
+    ? getLinearPbrTexture(cfg.roughnessMapUrl, maxAnisotropy, onTextureLoaded)
+    : null;
+  if (normalMap) applyUvTransform(normalMap, cfg, 1);
+  if (roughnessMap) applyUvTransform(roughnessMap, cfg, 1);
+
   const useTrans = !isSoftwareGl && cfg.transmission > 0.02;
   const fallbackGlassOpacity =
     isSoftwareGl && cfg.transmission > 0.1
-      ? Math.max(0.32, Math.min(cfg.opacity, 1 - cfg.transmission * 0.62))
+      ? Math.max(0.28, Math.min(cfg.opacity, 1 - cfg.transmission * 0.65))
       : cfg.opacity;
-
-  const isTransparent = cfg.opacity < 0.99 || (isSoftwareGl && cfg.transmission > 0.1);
+  const isTransparent =
+    cfg.opacity < 0.99 || (isSoftwareGl && cfg.transmission > 0.1);
+  const nScale = THREE.MathUtils.clamp(cfg.normalScale ?? 1, 0, 3);
 
   return new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(tex ? '#ffffff' : cfg.color),
-    map: tex,
+    color: new THREE.Color(cfg.color),
+    normalMap: normalMap || undefined,
+    normalScale: new THREE.Vector2(nScale, nScale),
+    roughnessMap: roughnessMap || undefined,
     metalness: THREE.MathUtils.clamp(cfg.metalness, 0, 1),
-    roughness: THREE.MathUtils.clamp(cfg.roughness, 0.02, 1),
+    roughness: roughnessMap
+      ? 1.0
+      : THREE.MathUtils.clamp(cfg.roughness, 0.02, 1),
     clearcoat: THREE.MathUtils.clamp(cfg.clearcoat, 0, 1),
     clearcoatRoughness: THREE.MathUtils.clamp(cfg.clearcoatRoughness, 0.02, 1),
     transmission: useTrans ? THREE.MathUtils.clamp(cfg.transmission, 0, 1) : 0,
     thickness: useTrans ? 1.2 : 0,
     ior: THREE.MathUtils.clamp(cfg.ior || 1.5, 1, 2.4),
-    opacity: THREE.MathUtils.clamp(fallbackGlassOpacity, 0.08, 1),
+    opacity: THREE.MathUtils.clamp(fallbackGlassOpacity, 0.05, 1),
     transparent: isTransparent,
     emissive: new THREE.Color(cfg.emissive || '#000000'),
     emissiveIntensity: Math.max(0, cfg.emissiveIntensity || 0),
-    anisotropy: cfg.presetId === 'brushed_aluminum' || cfg.pattern === 'brushed_metal' ? 0.8 : 0,
+    anisotropy:
+      cfg.presetId === 'brushed_aluminum' || cfg.pattern === 'brushed_metal'
+        ? 0.8
+        : 0,
     flatShading: Boolean(cfg.flatShading),
     side: cfg.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
     envMapIntensity: 1.15,
   });
+}
+
+function getUvClonedOrDirect(
+  tex: THREE.Texture,
+  cfg: Material3DConfig,
+  fallbackScale: number
+): THREE.Texture {
+  const rx = Math.max(0.05, Number(cfg.uvRepeatX ?? fallbackScale) || fallbackScale);
+  const ry = Math.max(0.05, Number(cfg.uvRepeatY ?? fallbackScale) || fallbackScale);
+  const ox = Number(cfg.uvOffsetX ?? 0) || 0;
+  const oy = Number(cfg.uvOffsetY ?? 0) || 0;
+  const rot = THREE.MathUtils.degToRad(Number(cfg.uvRotationDeg ?? 0) || 0);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.center.set(0.5, 0.5);
+  tex.repeat.set(rx, ry);
+  tex.offset.set(ox, oy);
+  tex.rotation = rot;
+  return tex;
 }
 
 export function disposeCachedProceduralTextures(): void {
@@ -451,5 +607,9 @@ export function disposeCachedProceduralTextures(): void {
     tex.dispose();
   }
   customTextureCache.clear();
+  for (const tex of pbrDataTextureCache.values()) {
+    tex.dispose();
+  }
+  pbrDataTextureCache.clear();
   customImageCache.clear();
 }

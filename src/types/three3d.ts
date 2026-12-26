@@ -19,7 +19,49 @@ export type Camera3DPreset =
 
 export type ProjectionMode = 'perspective' | 'orthographic';
 
-export type ViewportShadingMode = 'shaded' | 'wireframe' | 'xray';
+export type ViewportShadingMode =
+  | 'shaded'
+  | 'solid'
+  | 'material'
+  | 'rendered'
+  | 'wireframe'
+  | 'xray';
+
+export type SnapMode = 'off' | 'grid' | 'vertex' | 'face';
+
+export type AxisLock = 'x' | 'y' | 'z' | null;
+
+export type PivotTarget = 'center' | 'cursor' | 'bottom';
+
+export type ShadowMode = 'off' | 'soft' | 'hard';
+
+export type EnvironmentPresetId =
+  | 'studio'
+  | 'sunset'
+  | 'cool_sky'
+  | 'dark_stage'
+  | 'custom_hdri';
+
+export type Light3DKind = 'point' | 'spot' | 'directional' | 'area';
+
+export interface SceneLightSummary {
+  id: string;
+  name: string;
+  kind: Light3DKind;
+  color: string;
+  intensity: number;
+  position: [number, number, number];
+  visible: boolean;
+  locked: boolean;
+  castShadow: boolean;
+}
+
+export interface CameraSettings3D {
+  fovDeg: number;
+  dofEnabled: boolean;
+  dofFocusDist: number;
+  dofAperture: number;
+}
 
 export type Primitive3DKind =
   | 'cube'
@@ -38,6 +80,59 @@ export type Primitive3DKind =
   | 'studio_lamp'
   | 'gear_assembly';
 
+export type ConvertibleShapeKind =
+  | 'line'
+  | 'rectangle'
+  | 'circle'
+  | 'ellipse'
+  | 'polygon'
+  | 'star'
+  | 'ring'
+  | 'arc'
+  | 'arrow'
+  | 'text';
+
+export type ConvertMode3D = 'extrude' | 'revolve';
+export type ShapeOrientation = 'ground' | 'upright';
+export type ShapeFontFamily = 'sans-serif' | 'serif' | 'monospace' | 'Georgia' | 'Impact';
+
+export interface ConvertibleShapeData {
+  kind: ConvertibleShapeKind;
+  isConverted: boolean;
+  convertMode: ConvertMode3D;
+  orientation: ShapeOrientation;
+  // 2D shape geometry parameters (editable before and after conversion)
+  width: number;
+  height: number;
+  cornerRadius: number;
+  radius: number;
+  innerRadius: number;
+  sides: number;
+  points: number;
+  arcAngleDeg: number;
+  lineLength: number;
+  lineThickness: number;
+  lineCurve: number;
+  arrowHeadLength: number;
+  arrowHeadWidth: number;
+  hollow: boolean;
+  wallThickness: number;
+  text: string;
+  fontFamily: ShapeFontFamily;
+  fontSize: number;
+  fontBold: boolean;
+  letterSpacing: number;
+  curveSegments: number;
+  // 3D conversion parameters
+  extrudeDepth: number;
+  bevelEnabled: boolean;
+  bevelThickness: number;
+  bevelSize: number;
+  bevelSegments: number;
+  revolveAngleDeg: number;
+  revolveOffset: number;
+}
+
 export type ModifierType =
   | 'subdivision'
   | 'bevel'
@@ -48,7 +143,11 @@ export type ModifierType =
   | 'bend'
   | 'taper'
   | 'displace'
-  | 'wireframe';
+  | 'wireframe'
+  | 'boolean'
+  | 'edit_poly';
+
+export type BooleanOperation = 'union' | 'difference' | 'intersect';
 
 export interface ModifierItem {
   id: string;
@@ -79,6 +178,9 @@ export interface ModifierItem {
   // Wireframe cage
   strutRadius?: number; // 0.01..0.06
   edgeThreshold?: number; // 1..45
+  // Boolean CSG
+  booleanOp?: BooleanOperation;
+  booleanTargetId?: string;
 }
 
 export type MaterialPresetId =
@@ -128,9 +230,21 @@ export interface Material3DConfig {
   patternScale: number;
   flatShading: boolean;
   doubleSided: boolean;
+  editorSlotId?: number | null;
   customTrayId?: string | null;
   customTextureUrl?: string | null;
   customTextureName?: string | null;
+  // Phase 5 PBR maps & UV transforms
+  normalMapUrl?: string | null;
+  normalMapName?: string | null;
+  roughnessMapUrl?: string | null;
+  roughnessMapName?: string | null;
+  normalScale?: number;
+  uvRepeatX?: number;
+  uvRepeatY?: number;
+  uvOffsetX?: number;
+  uvOffsetY?: number;
+  uvRotationDeg?: number;
 }
 
 export interface SceneObjectSummary {
@@ -139,24 +253,58 @@ export interface SceneObjectSummary {
   kind: string;
   isGroup: boolean;
   visible: boolean;
+  locked?: boolean;
+  parentId?: string | null;
+  instanceGroupId?: string | null;
   position: [number, number, number];
   rotationDeg: [number, number, number];
   scale: [number, number, number];
   modifiers: ModifierItem[];
   materialConfig: Material3DConfig;
+  convertibleShape?: ConvertibleShapeData | null;
+  isEditablePoly?: boolean;
   vertexCount: number;
   triangleCount: number;
 }
 
+export type SceneUnitId = 'mm' | 'cm' | 'm' | 'in' | 'ft';
+
 export type Ribbon3DPopoverId =
   | 'primitives'
+  | 'convertible'
+  | 'edit_poly'
+  | 'modeling'
   | 'extrude'
   | 'modifiers'
+  | 'gizmo'
   | 'coords'
   | 'materials'
+  | 'viewport'
+  | 'settings'
+  | 'rendering'
   | null;
 
-export type SelectionLevel = 'object' | 'face';
+export type SelectionLevel = 'object' | 'vertex' | 'edge' | 'border' | 'face' | 'element';
+
+export type OutlinerTabId = 'outliner' | 'edit' | 'lighting' | 'render';
+
+export type MeshEditCommand =
+  | 'extrude'
+  | 'inset'
+  | 'loop_cut'
+  | 'bevel'
+  | 'merge_weld'
+  | 'bridge_fill'
+  | 'chamfer'
+  | 'connect'
+  | 'break'
+  | 'cap_border'
+  | 'flip_normals'
+  | 'delete_face'
+  | 'ring_select'
+  | 'loop_select'
+  | 'create_shape_from_edges'
+  | 'detach_element';
 
 export interface Studio3DRibbonState {
   sceneObjects: SceneObjectSummary[];
@@ -164,10 +312,35 @@ export interface Studio3DRibbonState {
   gizmoMode: TransformGizmoMode;
   transformSpace: 'world' | 'local';
   snapEnabled: boolean;
+  snapMode?: SnapMode;
   wireOverlay: boolean;
+  edgedFaces?: boolean;
+  showOutline?: boolean;
+  activeView?: Camera3DPreset | 'custom';
+  projection?: ProjectionMode;
+  shadingMode?: ViewportShadingMode;
+  showGrid?: boolean;
+  showAxes?: boolean;
+  unit?: SceneUnitId;
+  axisLock?: AxisLock;
   webglError: string | null;
   selectionLevel?: SelectionLevel;
   selectedFaceLabel?: string | null;
   selectedFaceCount?: number;
+  selectedVertexCount?: number;
+  selectedEdgeCount?: number;
   selectedFaceMaterialConfig?: Material3DConfig | null;
+  cursorPos?: [number, number, number];
+  lights?: SceneLightSummary[];
+  selectedLightId?: string | null;
+  envPreset?: EnvironmentPresetId;
+  envShowBackground?: boolean;
+  envBlur?: number;
+  hdriName?: string | null;
+  shadowMode?: ShadowMode;
+  cameraSettings?: CameraSettings3D;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  outlinerOpen?: boolean;
+  outlinerTab?: OutlinerTabId;
 }

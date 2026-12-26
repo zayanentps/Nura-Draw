@@ -3,8 +3,10 @@ import {
   Box,
   Check,
   ChevronDown,
+  CircleDot,
   Eye,
   Focus,
+  GitCommitHorizontal,
   Globe,
   Grid,
   Home,
@@ -12,22 +14,24 @@ import {
   Minus,
   MousePointer,
   Move,
+  PanelRight,
   RotateCw,
   Scale,
   SlidersHorizontal,
   Square,
+  SquareDashed,
 } from 'lucide-react';
 import {
+  AxisLock,
   Camera3DPreset,
   ProjectionMode,
   SelectionLevel,
+  SnapMode,
   TransformGizmoMode,
   ViewportShadingMode,
 } from '../types/three3d';
 
-export type ActiveViewLabel =
-  | Camera3DPreset
-  | 'custom';
+export type ActiveViewLabel = Camera3DPreset | 'custom';
 
 interface ViewportSettingsBarProps {
   isDark: boolean;
@@ -36,23 +40,30 @@ interface ViewportSettingsBarProps {
   shadingMode: ViewportShadingMode;
   showGrid: boolean;
   showAxes: boolean;
+  showOutline?: boolean;
   hasSelection: boolean;
   gizmoMode: TransformGizmoMode;
   transformSpace: 'world' | 'local';
   snapEnabled: boolean;
+  snapMode?: SnapMode;
+  axisLock?: AxisLock;
   selectionLevel?: SelectionLevel;
+  outlinerOpen?: boolean;
   onSelectView: (preset: Camera3DPreset) => void;
   onChangeProjection: (mode: ProjectionMode) => void;
   onChangeShadingMode: (mode: ViewportShadingMode) => void;
   onToggleGrid: () => void;
   onToggleAxes: () => void;
+  onToggleOutline?: () => void;
   onChangeGizmoMode: (mode: TransformGizmoMode) => void;
   onChangeSelectionLevel?: (level: SelectionLevel) => void;
   onToggleTransformSpace: () => void;
   onToggleSnap: () => void;
+  onChangeSnapMode?: (mode: SnapMode) => void;
+  onToggleOutliner?: () => void;
 }
 
-type OpenMenuId = 'settings' | 'view' | 'shading' | null;
+type OpenMenuId = 'settings' | 'view' | 'shading' | 'snap' | null;
 
 const VIEW_LABELS: Record<ActiveViewLabel, string> = {
   persp: 'Perspective',
@@ -89,8 +100,11 @@ const ISO_VIEWS: { id: Camera3DPreset; label: string; hint?: string }[] = [
 ];
 
 const SHADING_LABELS: Record<ViewportShadingMode, string> = {
-  shaded: 'Shaded',
   wireframe: 'Wireframe',
+  solid: 'Solid',
+  shaded: 'Material',
+  material: 'Material',
+  rendered: 'Rendered',
   xray: 'X-Ray',
 };
 
@@ -101,23 +115,31 @@ export const ViewportSettingsBar: React.FC<ViewportSettingsBarProps> = ({
   shadingMode,
   showGrid,
   showAxes,
+  showOutline = true,
   hasSelection,
+  gizmoMode,
+  transformSpace,
+  snapEnabled,
+  snapMode,
+  axisLock = null,
+  selectionLevel = 'object',
+  outlinerOpen = false,
   onSelectView,
   onChangeProjection,
   onChangeShadingMode,
   onToggleGrid,
   onToggleAxes,
-  gizmoMode,
-  transformSpace,
-  snapEnabled,
-  selectionLevel = 'object',
+  onToggleOutline,
   onChangeGizmoMode,
   onChangeSelectionLevel,
   onToggleTransformSpace,
   onToggleSnap,
+  onChangeSnapMode,
+  onToggleOutliner,
 }) => {
   const [openMenu, setOpenMenu] = useState<OpenMenuId>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const effectiveSnap: SnapMode = snapMode ?? (snapEnabled ? 'grid' : 'off');
 
   useEffect(() => {
     if (!openMenu) return;
@@ -140,8 +162,8 @@ export const ViewportSettingsBar: React.FC<ViewportSettingsBarProps> = ({
   }, [openMenu]);
 
   const barBg = isDark
-    ? 'bg-[#222731]/95 border-[#414a5b] text-zinc-100'
-    : 'bg-[#f4f6fa]/95 border-[#bac5d6] text-slate-900';
+    ? 'bg-[#222731] border-[#414a5b] text-zinc-100'
+    : 'bg-[#f4f6fa] border-[#bac5d6] text-slate-900';
 
   const menuBg = isDark
     ? 'bg-[#242933] border-[#444d5e] text-zinc-100'
@@ -152,9 +174,7 @@ export const ViewportSettingsBar: React.FC<ViewportSettingsBarProps> = ({
   const btnBase = (active = false) =>
     `h-[24px] px-2 flex items-center gap-1 text-[11px] font-medium transition cursor-pointer whitespace-nowrap select-none ${
       active
-        ? isDark
-          ? 'bg-[#0078d7] text-white'
-          : 'bg-[#0078d7] text-white'
+        ? 'bg-[#0078d7] text-white'
         : isDark
         ? 'hover:bg-[#323947] text-zinc-100'
         : 'hover:bg-[#e1e7f0] text-slate-800'
@@ -182,38 +202,32 @@ export const ViewportSettingsBar: React.FC<ViewportSettingsBarProps> = ({
   return (
     <div
       ref={rootRef}
-      className="absolute top-2.5 left-2.5 z-30 flex items-center pointer-events-auto"
+      className="absolute top-2.5 left-2.5 z-30 flex items-center gap-1.5 pointer-events-auto"
       style={{ fontFamily: 'Segoe UI, Tahoma, sans-serif' }}
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
     >
-      {/* Compact CAD-style Top-Left Viewport Control Bar */}
-      <div
-        className={`flex items-center rounded-sm border shadow-md overflow-hidden ${barBg}`}
-      >
-        {/* [ - ] Viewport Settings Menu */}
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => toggleMenu('settings')}
-            title="Viewport Settings"
-            className={btnBase(openMenu === 'settings')}
-          >
-            {openMenu === 'settings' ? (
-              <Minus className="w-3 h-3" />
-            ) : (
-              <SlidersHorizontal className="w-3 h-3" />
-            )}
-          </button>
-        </div>
+      {/* Top-Left CAD Viewport Settings Bar */}
+      <div className={`flex items-center rounded-sm border shadow-md overflow-hidden ${barBg}`}>
+        <button
+          type="button"
+          onClick={() => toggleMenu('settings')}
+          title="Viewport Settings & Overlays"
+          className={btnBase(openMenu === 'settings')}
+        >
+          {openMenu === 'settings' ? (
+            <Minus className="w-3 h-3" />
+          ) : (
+            <SlidersHorizontal className="w-3 h-3" />
+          )}
+        </button>
 
         <div className={`w-px h-4 ${dividerColor}`} />
 
-        {/* [ View Preset ▾ ] */}
         <button
           type="button"
           onClick={() => toggleMenu('view')}
-          title="Change Viewport Camera Angle"
+          title="Camera Angle Presets"
           className={btnBase(openMenu === 'view')}
         >
           <Box className="w-3 h-3 text-sky-400 shrink-0" />
@@ -223,7 +237,6 @@ export const ViewportSettingsBar: React.FC<ViewportSettingsBarProps> = ({
 
         <div className={`w-px h-4 ${dividerColor}`} />
 
-        {/* [ Perspective / Orthographic ] Direct Toggle */}
         <button
           type="button"
           onClick={() =>
@@ -231,7 +244,7 @@ export const ViewportSettingsBar: React.FC<ViewportSettingsBarProps> = ({
               projection === 'perspective' ? 'orthographic' : 'perspective'
             )
           }
-          title="Toggle Perspective / Orthographic Projection (Num 5)"
+          title="Toggle Perspective / Orthographic (Num 5)"
           className={btnBase(projection === 'orthographic')}
         >
           <span>{projection === 'perspective' ? 'Persp' : 'Ortho'}</span>
@@ -239,11 +252,10 @@ export const ViewportSettingsBar: React.FC<ViewportSettingsBarProps> = ({
 
         <div className={`w-px h-4 ${dividerColor}`} />
 
-        {/* [ Shaded / Wireframe / X-Ray ▾ ] */}
         <button
           type="button"
           onClick={() => toggleMenu('shading')}
-          title="Viewport Visual Style"
+          title="Shading / Visual Style"
           className={btnBase(openMenu === 'shading')}
         >
           <Eye className="w-3 h-3 opacity-80 shrink-0" />
@@ -253,7 +265,6 @@ export const ViewportSettingsBar: React.FC<ViewportSettingsBarProps> = ({
 
         <div className={`w-px h-4 ${dividerColor}`} />
 
-        {/* Quick Fit Selected */}
         <button
           type="button"
           onClick={() => onSelectView('focus')}
@@ -263,39 +274,75 @@ export const ViewportSettingsBar: React.FC<ViewportSettingsBarProps> = ({
         >
           <Focus className="w-3 h-3" />
         </button>
+
+        {onToggleOutliner && (
+          <>
+            <div className={`w-px h-4 ${dividerColor}`} />
+            <button
+              type="button"
+              onClick={onToggleOutliner}
+              title="Toggle Scene Outliner, Edit & Lights Panel"
+              className={`${btnBase(outlinerOpen)} px-2`}
+            >
+              <PanelRight className="w-3 h-3" />
+              <span className="hidden sm:inline">Inspector</span>
+            </button>
+          </>
+        )}
       </div>
 
-      {/* Dropdown 1: Viewport Settings */}
+      {/* Active Axis Lock indicator badge */}
+      {axisLock && (
+        <div
+          className={`px-2 py-0.5 rounded-sm border text-[10.5px] font-bold uppercase tracking-wide shadow-md ${
+            axisLock === 'x'
+              ? 'bg-red-600 border-red-400 text-white'
+              : axisLock === 'y'
+              ? 'bg-emerald-600 border-emerald-400 text-white'
+              : 'bg-blue-600 border-blue-400 text-white'
+          }`}
+          title="Press X / Y / Z again or Esc to unlock axis"
+        >
+          Axis Lock: {axisLock.toUpperCase()}
+        </div>
+      )}
+
+      {/* Dropdown 1: Viewport Settings & Overlays */}
       {openMenu === 'settings' && (
         <div
-          className={`absolute top-[30px] left-0 min-w-[196px] rounded-sm border shadow-xl p-1 z-40 ${menuBg}`}
+          className={`absolute top-[30px] left-0 min-w-[210px] rounded-sm border shadow-xl p-1 z-40 ${menuBg}`}
         >
-          <div className={sectionLabel}>Display Helpers</div>
-          <button
-            type="button"
-            onClick={() => onToggleGrid()}
-            className={menuItemClass(showGrid)}
-          >
+          <div className={sectionLabel}>Overlays</div>
+          <button type="button" onClick={onToggleGrid} className={menuItemClass(showGrid)}>
             <span className="flex items-center gap-2">
               <Grid className="w-3.5 h-3.5 opacity-80" />
-              <span>Show Ground Grid</span>
+              <span>Ground Grid</span>
             </span>
             {showGrid && <Check className="w-3.5 h-3.5 shrink-0" />}
           </button>
-          <button
-            type="button"
-            onClick={() => onToggleAxes()}
-            className={menuItemClass(showAxes)}
-          >
+          <button type="button" onClick={onToggleAxes} className={menuItemClass(showAxes)}>
             <span className="flex items-center gap-2">
               <span className="w-3.5 h-3.5 flex items-center justify-center font-bold text-[10px]">
                 <span className="text-red-500">X</span>
                 <span className="text-emerald-500">Y</span>
               </span>
-              <span>Show World Axes</span>
+              <span>Axis Lines (X, Y, Z)</span>
             </span>
             {showAxes && <Check className="w-3.5 h-3.5 shrink-0" />}
           </button>
+          {onToggleOutline && (
+            <button
+              type="button"
+              onClick={onToggleOutline}
+              className={menuItemClass(showOutline)}
+            >
+              <span className="flex items-center gap-2">
+                <SquareDashed className="w-3.5 h-3.5 opacity-80" />
+                <span>Selection Outline / BBox</span>
+              </span>
+              {showOutline && <Check className="w-3.5 h-3.5 shrink-0" />}
+            </button>
+          )}
 
           <div className={`h-px my-1 ${dividerColor}`} />
           <div className={sectionLabel}>Projection</div>
@@ -318,7 +365,7 @@ export const ViewportSettingsBar: React.FC<ViewportSettingsBarProps> = ({
             }}
             className={menuItemClass(projection === 'orthographic')}
           >
-            <span>Orthographic (Parallel)</span>
+            <span>Orthographic (Num 5)</span>
             {projection === 'orthographic' && <Check className="w-3.5 h-3.5 shrink-0" />}
           </button>
 
@@ -367,7 +414,7 @@ export const ViewportSettingsBar: React.FC<ViewportSettingsBarProps> = ({
         </div>
       )}
 
-      {/* Dropdown 2: Camera View Presets (6 Standard + 5 Isometric / Perspective + Fit) */}
+      {/* Dropdown 2: Camera Presets */}
       {openMenu === 'view' && (
         <div
           className={`absolute top-[30px] left-[28px] min-w-[205px] rounded-sm border shadow-xl p-1 z-40 ${menuBg}`}
@@ -445,145 +492,42 @@ export const ViewportSettingsBar: React.FC<ViewportSettingsBarProps> = ({
         </div>
       )}
 
-      {/* Dropdown 3: Visual Style */}
+      {/* Dropdown 3: Shading / View Modes */}
       {openMenu === 'shading' && (
         <div
-          className={`absolute top-[30px] left-[120px] min-w-[168px] rounded-sm border shadow-xl p-1 z-40 ${menuBg}`}
+          className={`absolute top-[30px] left-[138px] min-w-[184px] rounded-sm border shadow-xl p-1 z-40 ${menuBg}`}
         >
-          <div className={sectionLabel}>Visual Style</div>
+          <div className={sectionLabel}>Shading Mode</div>
           {(
             [
-              { id: 'shaded', label: 'Shaded (PBR)' },
               { id: 'wireframe', label: 'Wireframe' },
+              { id: 'solid', label: 'Solid (Clay)' },
+              { id: 'material', label: 'Material Preview' },
+              { id: 'rendered', label: 'Rendered (Shadows)' },
               { id: 'xray', label: 'X-Ray (Ghost)' },
             ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                onChangeShadingMode(item.id);
-                setOpenMenu(null);
-              }}
-              className={menuItemClass(shadingMode === item.id)}
-            >
-              <span>{item.label}</span>
-              {shadingMode === item.id && <Check className="w-3.5 h-3.5 shrink-0" />}
-            </button>
-          ))}
+          ).map((item) => {
+            const active =
+              shadingMode === item.id ||
+              (item.id === 'material' && shadingMode === 'shaded');
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  onChangeShadingMode(item.id);
+                  setOpenMenu(null);
+                }}
+                className={menuItemClass(active)}
+              >
+                <span>{item.label}</span>
+                {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+              </button>
+            );
+          })}
         </div>
       )}
-      {/* Compact Docked Left-Edge Gizmo Options Panel (Select / Move / Rotate / Scale + Space / Snap) */}
-      <div
-        className={`absolute top-[34px] left-0 flex flex-col items-center gap-0.5 p-1 rounded-sm border shadow-md ${barBg}`}
-        onPointerDown={(e) => e.stopPropagation()}
-        onPointerUp={(e) => e.stopPropagation()}
-      >
-        {/* Object vs Face Selection Mode */}
-        {onChangeSelectionLevel && (
-          <>
-            <button
-              type="button"
-              onClick={() => onChangeSelectionLevel('object')}
-              title="Object Mode (Tab)"
-              aria-label="Object Selection Mode"
-              className={`w-[28px] h-[26px] rounded-xs flex items-center justify-center transition cursor-pointer ${
-                selectionLevel === 'object'
-                  ? 'bg-[#0078d7] text-white shadow-inner'
-                  : isDark
-                  ? 'text-zinc-200 hover:bg-[#323947]'
-                  : 'text-slate-700 hover:bg-[#e1e7f0]'
-              }`}
-            >
-              <Box className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeSelectionLevel('face')}
-              title="Face Mode — Pick any single face to apply material (Tab)"
-              aria-label="Face Selection Mode"
-              className={`w-[28px] h-[26px] rounded-xs flex items-center justify-center transition cursor-pointer ${
-                selectionLevel === 'face'
-                  ? 'bg-sky-500 text-white shadow-inner'
-                  : isDark
-                  ? 'text-zinc-200 hover:bg-[#323947]'
-                  : 'text-slate-700 hover:bg-[#e1e7f0]'
-              }`}
-            >
-              <Square className="w-3.5 h-3.5 fill-current/25" />
-            </button>
-            <div className={`w-5 h-px my-0.5 ${dividerColor}`} />
-          </>
-        )}
 
-        {(
-          [
-            { id: 'select', label: 'Select (Q)', Icon: MousePointer },
-            { id: 'translate', label: 'Move Gizmo (G)', Icon: Move },
-            { id: 'rotate', label: 'Rotate Gizmo (R)', Icon: RotateCw },
-            { id: 'scale', label: 'Scale Gizmo (S)', Icon: Scale },
-          ] as const
-        ).map(({ id, label, Icon }) => {
-          const active = selectionLevel === 'object' && gizmoMode === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                if (selectionLevel === 'face' && onChangeSelectionLevel) {
-                  onChangeSelectionLevel('object');
-                }
-                onChangeGizmoMode(id);
-              }}
-              title={label}
-              aria-label={label}
-              className={`w-[28px] h-[28px] rounded-xs flex items-center justify-center transition cursor-pointer ${
-                active
-                  ? 'bg-[#0078d7] text-white shadow-inner'
-                  : isDark
-                  ? 'text-zinc-200 hover:bg-[#323947]'
-                  : 'text-slate-700 hover:bg-[#e1e7f0]'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-            </button>
-          );
-        })}
-
-        <div className={`w-5 h-px my-0.5 ${dividerColor}`} />
-
-        <button
-          type="button"
-          onClick={onToggleTransformSpace}
-          title={`Transform Space: ${transformSpace === 'world' ? 'World' : 'Local'} (click to toggle)`}
-          aria-label="Toggle World / Local Space"
-          className={`w-[28px] h-[24px] rounded-xs flex items-center justify-center transition cursor-pointer ${
-            transformSpace === 'local'
-              ? 'bg-sky-600/85 text-white'
-              : isDark
-              ? 'text-zinc-300 hover:bg-[#323947]'
-              : 'text-slate-700 hover:bg-[#e1e7f0]'
-          }`}
-        >
-          <Globe className="w-3.5 h-3.5" />
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleSnap}
-          title={`Grid Snap: ${snapEnabled ? 'On' : 'Off'} (0.25u / 15°)`}
-          aria-label="Toggle Grid Snap"
-          className={`w-[28px] h-[24px] rounded-xs flex items-center justify-center transition cursor-pointer ${
-            snapEnabled
-              ? 'bg-[#0078d7] text-white'
-              : isDark
-              ? 'text-zinc-300 hover:bg-[#323947]'
-              : 'text-slate-700 hover:bg-[#e1e7f0]'
-          }`}
-        >
-          <Magnet className="w-3.5 h-3.5" />
-        </button>
-      </div>
     </div>
   );
 };
