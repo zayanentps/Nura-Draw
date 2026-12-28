@@ -131,24 +131,57 @@ function createDefaultSlots(): MaterialSlot[] {
   return slots;
 }
 
+function sanitizeColorHex(value: unknown, fallback = '#b0b5bc'): string {
+  if (typeof value !== 'string') return fallback;
+  return normalizeHexColor(value) || fallback;
+}
+
+function sanitizeFiniteNumber(value: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
 function loadSavedSlots(): MaterialSlot[] {
+  const defaults = createDefaultSlots();
   try {
     const raw = localStorage.getItem(SLOTS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length === 24) {
-        return parsed.map((s: MaterialSlot, i: number) => ({
-          ...createDefaultSlots()[i],
-          ...s,
-          id: i,
-          config: { ...DEFAULT_MATERIAL_CONFIG, ...(s.config || {}), editorSlotId: i },
-        }));
+        return parsed.map((s: Partial<MaterialSlot>, i: number) => {
+          const def = defaults[i];
+          const rawCfg = (s?.config || {}) as Partial<Material3DConfig>;
+          const color = sanitizeColorHex(rawCfg.color, def.config.color);
+          return {
+            ...def,
+            ...s,
+            id: i,
+            ambientColor: sanitizeColorHex(s?.ambientColor, color),
+            specularColor: sanitizeColorHex(s?.specularColor, def.specularColor),
+            soften: sanitizeFiniteNumber(s?.soften, def.soften, 0, 1),
+            config: {
+              ...def.config,
+              ...rawCfg,
+              color,
+              metalness: sanitizeFiniteNumber(rawCfg.metalness, def.config.metalness, 0, 1),
+              roughness: sanitizeFiniteNumber(rawCfg.roughness, def.config.roughness, 0.02, 1),
+              opacity: sanitizeFiniteNumber(rawCfg.opacity, def.config.opacity, 0.05, 1),
+              transmission: sanitizeFiniteNumber(rawCfg.transmission, def.config.transmission, 0, 1),
+              emissiveIntensity: sanitizeFiniteNumber(rawCfg.emissiveIntensity, def.config.emissiveIntensity, 0, 10),
+              clearcoat: sanitizeFiniteNumber(rawCfg.clearcoat, def.config.clearcoat ?? 0, 0, 1),
+              clearcoatRoughness: sanitizeFiniteNumber(rawCfg.clearcoatRoughness, def.config.clearcoatRoughness ?? 0.1, 0, 1),
+              ior: sanitizeFiniteNumber(rawCfg.ior, def.config.ior, 1, 2.5),
+              editorSlotId: i,
+            },
+          };
+        });
       }
     }
   } catch {
     // ignore storage errors
   }
-  return createDefaultSlots();
+  return defaults;
 }
 
 function buildAssignableConfig(slot: MaterialSlot): Material3DConfig {
@@ -171,20 +204,25 @@ function buildMaterialSyncKey(
   selectedFaceLabel: string | null | undefined,
   cfg: Material3DConfig
 ): string {
-  const texSig = cfg.customTextureUrl
-    ? `${cfg.customTextureUrl.length}:${cfg.customTextureUrl.slice(-16)}`
-    : '';
+  const texSig =
+    typeof cfg.customTextureUrl === 'string' && cfg.customTextureUrl
+      ? `${cfg.customTextureUrl.length}:${cfg.customTextureUrl.slice(-16)}`
+      : '';
+  const fmt = (v: unknown, fallback: number) => {
+    const n = typeof v === 'number' ? v : Number(v);
+    return (Number.isFinite(n) ? n : fallback).toFixed(2);
+  };
   return [
     selectedObjectName || '',
     selectedFaceLabel || '',
     cfg.editorSlotId ?? '',
     cfg.presetId || '',
-    (cfg.color || '').toLowerCase(),
+    (typeof cfg.color === 'string' ? cfg.color : '').toLowerCase(),
     cfg.customTrayId || '',
     texSig,
-    (cfg.roughness ?? 0).toFixed(2),
-    (cfg.metalness ?? 0).toFixed(2),
-    (cfg.opacity ?? 1).toFixed(2),
+    fmt(cfg.roughness, 0.5),
+    fmt(cfg.metalness, 0),
+    fmt(cfg.opacity, 1),
     cfg.pattern || 'none',
   ].join('|');
 }
@@ -372,10 +410,20 @@ export const MaterialEditorWindow: React.FC<MaterialEditorWindowProps> = ({
   useEffect(() => {
     if (lastHexSyncedRef.current !== activeDiffuseHex) {
       lastHexSyncedRef.current = activeDiffuseHex;
-      setHexDraft(activeDiffuseHex.toUpperCase());
-      setCmykDraft(rgbToCmyk(activeDiffuseRgb[0], activeDiffuseRgb[1], activeDiffuseRgb[2]));
+      const upper = activeDiffuseHex.toUpperCase();
+      setHexDraft((prev) => (prev === upper ? prev : upper));
+      const [r, g, b] = hexToRgb(activeDiffuseHex);
+      const nextCmyk = rgbToCmyk(r, g, b);
+      setCmykDraft((prev) =>
+        prev[0] === nextCmyk[0] &&
+        prev[1] === nextCmyk[1] &&
+        prev[2] === nextCmyk[2] &&
+        prev[3] === nextCmyk[3]
+          ? prev
+          : nextCmyk
+      );
     }
-  }, [activeDiffuseHex, activeDiffuseRgb]);
+  }, [activeDiffuseHex]);
 
   const applyDiffuseColorHex = (hex: string, nextCmyk?: [number, number, number, number]) => {
     const clean = hex.toLowerCase();
@@ -469,24 +517,25 @@ export const MaterialEditorWindow: React.FC<MaterialEditorWindowProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasSelection, slots, activeMaterialConfig]);
 
+  const materialSyncKey = useMemo(
+    () => buildMaterialSyncKey(selectedObjectName, selectedFaceLabel, activeMaterialConfig),
+    [selectedObjectName, selectedFaceLabel, activeMaterialConfig]
+  );
+
   // Auto-focus & highlight the matching slot when opening or switching selected object/face/material
   const prevSyncKeyRef = useRef<string>('');
   useEffect(() => {
-    if (!open || !hasSelection) return;
-    const syncKey = buildMaterialSyncKey(selectedObjectName, selectedFaceLabel, activeMaterialConfig);
-    if (syncKey === prevSyncKeyRef.current) return;
-    prevSyncKeyRef.current = syncKey;
-    if (activeSceneSlotIdx !== -1) {
-      setActiveSlotIdx(activeSceneSlotIdx);
+    if (!open) {
+      prevSyncKeyRef.current = '';
+      return;
     }
-  }, [
-    open,
-    hasSelection,
-    selectedObjectName,
-    selectedFaceLabel,
-    activeMaterialConfig,
-    activeSceneSlotIdx,
-  ]);
+    if (!hasSelection) return;
+    if (materialSyncKey === prevSyncKeyRef.current) return;
+    prevSyncKeyRef.current = materialSyncKey;
+    if (activeSceneSlotIdx !== -1) {
+      setActiveSlotIdx((prev) => (prev === activeSceneSlotIdx ? prev : activeSceneSlotIdx));
+    }
+  }, [open, hasSelection, materialSyncKey, activeSceneSlotIdx]);
 
   // Save slots to localStorage whenever edited
   useEffect(() => {
@@ -628,7 +677,9 @@ export const MaterialEditorWindow: React.FC<MaterialEditorWindowProps> = ({
       false
     );
     prevSyncKeyRef.current = buildMaterialSyncKey(selectedObjectName, selectedFaceLabel, nextCfg);
-    onUpdateMaterialConfig({ editorSlotId: activeSlotIdx });
+    if (activeMaterialConfig.editorSlotId !== activeSlotIdx) {
+      onUpdateMaterialConfig({ editorSlotId: activeSlotIdx });
+    }
     flashStatus('Picked material from selection');
   };
 

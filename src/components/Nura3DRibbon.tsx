@@ -426,7 +426,7 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
     : 'bg-[#dde2e9] border-[#bfc6d1] text-zinc-900';
 
   const panelCardClass = (active = false) =>
-    `flex flex-col justify-between rounded-sm border px-1.5 pt-1 pb-0.5 shrink-0 transition ${
+    `flex-1 min-w-fit flex flex-col justify-between rounded-sm border px-[3px] pt-[2px] pb-[2px] transition ${
       active
         ? isDark
           ? 'bg-[#363d4b] border-sky-500/80 shadow-inner'
@@ -437,7 +437,7 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
     }`;
 
   const panelHeaderClass = (active = false) =>
-    `mt-0.5 pt-0.5 border-t text-[10px] leading-tight font-semibold tracking-wide flex items-center justify-center gap-1 cursor-pointer transition whitespace-nowrap ${
+    `mt-[2px] pt-[2px] border-t text-[9px] leading-none font-semibold tracking-tight flex items-center justify-center gap-0.5 cursor-pointer transition whitespace-nowrap ${
       active
         ? isDark
           ? 'border-sky-500/40 text-sky-300'
@@ -448,7 +448,16 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
     }`;
 
   const miniBtnClass = (active = false) =>
-    `px-1.5 h-[20px] rounded-xs text-[10.5px] flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0 ${
+    `px-1 h-[18px] rounded-xs text-[9.5px] flex items-center justify-center gap-0.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
+      active
+        ? 'bg-[#0078d7] text-white font-semibold'
+        : isDark
+        ? 'text-zinc-100 hover:bg-[#4f5563]'
+        : 'text-slate-800 hover:bg-[#d8dee8]'
+    }`;
+
+  const iconBtnClass = (active = false) =>
+    `w-[19px] h-[18px] rounded-xs flex items-center justify-center transition cursor-pointer shrink-0 ${
       active
         ? 'bg-[#0078d7] text-white font-semibold'
         : isDark
@@ -457,7 +466,7 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
     }`;
 
   const largeBtnClass = (active = false) =>
-    `px-1.5 py-0.5 rounded-xs flex flex-col items-center justify-center gap-0.5 transition cursor-pointer shrink-0 ${
+    `px-0.5 py-0.5 rounded-xs flex flex-col items-center justify-center gap-0.5 transition cursor-pointer shrink-0 ${
       active
         ? 'bg-[#0078d7]/25 ring-1 ring-[#38bdf8]'
         : isDark
@@ -495,7 +504,7 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
   return (
     <div
       ref={ribbonRef}
-      className={`relative px-2 py-1 flex items-stretch gap-1.5 overflow-x-auto border-t select-none ${ribbonBg}`}
+      className={`relative px-1 py-[3px] flex items-stretch gap-[3px] overflow-x-auto border-t select-none ${ribbonBg}`}
       style={{ fontFamily: 'Segoe UI, Tahoma, sans-serif' }}
     >
       {/* Hidden shared file inputs for 3D Import & HDRI */}
@@ -526,71 +535,63 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
           PANEL 1: CREATE PRIMITIVE
          ===================================================================== */}
       <div className={panelCardClass(activePopover === 'primitives')}>
-        <div className="flex items-center gap-1 h-[60px]">
+        <div className="flex items-center justify-center gap-[2px] h-[56px]">
           <button
             type="button"
             onClick={() => onAddPrimitive('cube')}
             title="Create 3D Box / Cube"
-            className={`${largeBtnClass(false)} w-[42px] h-[56px]`}
+            className={`${largeBtnClass(false)} w-[28px] h-[54px]`}
           >
-            {renderPrimitiveIcon('cube', 'w-7 h-7')}
-            <span className="text-[10px] leading-none">Box</span>
+            {renderPrimitiveIcon('cube', 'w-5 h-5')}
+            <span className="text-[8.5px] leading-none">Box</span>
           </button>
 
-          <div className="grid grid-cols-3 gap-x-1 gap-y-0.5 content-center">
-            <button type="button" onClick={() => onAddPrimitive('sphere')} className={miniBtnClass()} title="Add Sphere">
-              {renderPrimitiveIcon('sphere')}
-              <span>Sphere</span>
+          <div className="grid grid-cols-3 gap-[2px] content-center">
+            <button type="button" onClick={() => onAddPrimitive('sphere')} className={iconBtnClass()} title="Add Sphere">
+              {renderPrimitiveIcon('sphere', 'w-3.5 h-3.5')}
             </button>
-            <button type="button" onClick={() => onAddPrimitive('cylinder')} className={miniBtnClass()} title="Add Cylinder">
-              {renderPrimitiveIcon('cylinder')}
-              <span>Cylinder</span>
+            <button type="button" onClick={() => onAddPrimitive('cylinder')} className={iconBtnClass()} title="Add Cylinder">
+              {renderPrimitiveIcon('cylinder', 'w-3.5 h-3.5')}
             </button>
-            <button type="button" onClick={() => onAddPrimitive('cone')} className={miniBtnClass()} title="Add Cone">
-              {renderPrimitiveIcon('cone')}
-              <span>Cone</span>
+            <button type="button" onClick={() => onAddPrimitive('cone')} className={iconBtnClass()} title="Add Cone">
+              {renderPrimitiveIcon('cone', 'w-3.5 h-3.5')}
             </button>
 
-            <button type="button" onClick={() => onAddPrimitive('torus')} className={miniBtnClass()} title="Add Torus">
-              {renderPrimitiveIcon('torus')}
-              <span>Torus</span>
+            <button type="button" onClick={() => onAddPrimitive('torus')} className={iconBtnClass()} title="Add Torus">
+              {renderPrimitiveIcon('torus', 'w-3.5 h-3.5')}
             </button>
-            <button type="button" onClick={() => onAddPrimitive('plane')} className={miniBtnClass()} title="Add Plane">
-              {renderPrimitiveIcon('plane')}
-              <span>Plane</span>
+            <button type="button" onClick={() => onAddPrimitive('plane')} className={iconBtnClass()} title="Add Plane">
+              {renderPrimitiveIcon('plane', 'w-3.5 h-3.5')}
             </button>
-            <button type="button" onClick={() => onAddPrimitive('capsule')} className={miniBtnClass()} title="Add Capsule">
-              {renderPrimitiveIcon('capsule')}
-              <span>Capsule</span>
+            <button type="button" onClick={() => onAddPrimitive('capsule')} className={iconBtnClass()} title="Add Capsule">
+              {renderPrimitiveIcon('capsule', 'w-3.5 h-3.5')}
             </button>
 
-            <button type="button" onClick={() => onAddPrimitive('torus_knot')} className={miniBtnClass()} title="Add Torus Knot">
-              {renderPrimitiveIcon('torus_knot')}
-              <span>Knot</span>
+            <button type="button" onClick={() => onAddPrimitive('torus_knot')} className={iconBtnClass()} title="Add Torus Knot">
+              {renderPrimitiveIcon('torus_knot', 'w-3.5 h-3.5')}
             </button>
-            <button type="button" onClick={() => onAddPrimitive('icosahedron')} className={miniBtnClass()} title="Add Geodesic">
-              {renderPrimitiveIcon('icosahedron')}
-              <span>Geodesic</span>
+            <button type="button" onClick={() => onAddPrimitive('icosahedron')} className={iconBtnClass()} title="Add Geodesic">
+              {renderPrimitiveIcon('icosahedron', 'w-3.5 h-3.5')}
             </button>
             <button
               type="button"
               onClick={(e) => togglePopover('primitives', e.currentTarget)}
-              className={miniBtnClass(activePopover === 'primitives')}
+              className={iconBtnClass(activePopover === 'primitives')}
               title="Open All Primitives & Assemblies Panel"
             >
               <CadGrid2x2Icon className="w-3.5 h-3.5 shrink-0" />
-              <span>All ▾</span>
             </button>
           </div>
         </div>
         <button
           type="button"
           onClick={(e) => togglePopover('primitives', e.currentTarget)}
+          title="Create Primitive"
           className={panelHeaderClass(activePopover === 'primitives')}
         >
-          {renderPrimitiveIcon('cube', 'w-3 h-3 shrink-0')}
-          <span>Create Primitive</span>
-          <ChevronDown className="w-2.5 h-2.5" />
+          {renderPrimitiveIcon('cube', 'w-2.5 h-2.5 shrink-0')}
+          <span>Primitives</span>
+          <ChevronDown className="w-2 h-2 shrink-0" />
         </button>
       </div>
 
@@ -598,8 +599,8 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
           PANEL 1B: CONVERTIBLE SHAPES (2D Parametric Shapes ↔ 3D)
          ===================================================================== */}
       <div className={panelCardClass(activePopover === 'convertible')}>
-        <div className="flex items-center gap-1 h-[60px]">
-          <div className="grid grid-cols-3 gap-x-1 gap-y-0.5">
+        <div className="flex items-center justify-center h-[56px]">
+          <div className="grid grid-cols-3 gap-[2px]">
             {(
               [
                 { kind: 'line', label: 'Line' },
@@ -616,32 +617,31 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
                 key={s.kind}
                 type="button"
                 onClick={() => onAddConvertibleShape?.(s.kind)}
-                className={miniBtnClass()}
-                title={`Add Convertible 2D ${s.label} (edit in Properties & Convert to 3D)`}
+                className={iconBtnClass(state.activeDrawShape === s.kind)}
+                title={`Draw 2D ${s.label} in viewport (${s.kind === 'text' ? 'click to place' : 'click & drag to draw'})`}
               >
                 {renderConvertibleShapeIcon(s.kind, 'w-3.5 h-3.5 shrink-0')}
-                <span>{s.label}</span>
               </button>
             ))}
             <button
               type="button"
               onClick={(e) => togglePopover('convertible', e.currentTarget)}
-              className={miniBtnClass(activePopover === 'convertible')}
+              className={iconBtnClass(activePopover === 'convertible')}
               title="Open All Convertible Shapes Panel"
             >
               <CadGrid2x2Icon className="w-3.5 h-3.5 shrink-0" />
-              <span>All ▾</span>
             </button>
           </div>
         </div>
         <button
           type="button"
           onClick={(e) => togglePopover('convertible', e.currentTarget)}
+          title="Convertible Shapes"
           className={panelHeaderClass(activePopover === 'convertible')}
         >
-          <CadConvertTo3DIcon className="w-3 h-3 shrink-0" />
-          <span>Convertible Shapes</span>
-          <ChevronDown className="w-2.5 h-2.5" />
+          <CadConvertTo3DIcon className="w-2.5 h-2.5 shrink-0" />
+          <span>Shapes</span>
+          <ChevronDown className="w-2 h-2 shrink-0" />
         </button>
       </div>
 
@@ -649,7 +649,7 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
           PANEL 2: MODELING (Extrude 2D, Mesh Edit Commands, Edit Level)
          ===================================================================== */}
       <div className={panelCardClass(activePopover === 'modeling' || activePopover === 'extrude')}>
-        <div className="flex items-center gap-1 h-[60px]">
+        <div className="flex items-center justify-center gap-[2px] h-[56px]">
           <button
             type="button"
             onClick={onExtrudeFrom2D}
@@ -658,193 +658,98 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
                 ? 'Extrude Selected 2D Object → 3D'
                 : 'Select a 2D shape first or open Modeling panel for profiled solids'
             }
-            className={`${largeBtnClass(hasActive2DObject)} w-[46px] h-[56px]`}
+            className={`${largeBtnClass(hasActive2DObject)} w-[28px] h-[54px]`}
           >
-            <CadExtrudeIcon className="w-7 h-7" />
-            <span className="text-[10px] leading-none">Extrude</span>
+            <CadExtrudeIcon className="w-5 h-5" />
+            <span className="text-[8px] leading-none">Extrd</span>
           </button>
 
-          <div className="grid grid-cols-3 gap-x-1 gap-y-0.5 content-center">
+          <div className="grid grid-cols-3 gap-[2px] content-center">
             <button
               type="button"
               onClick={() => onRunMeshEdit?.('extrude')}
-              className={miniBtnClass()}
+              className={iconBtnClass()}
               title="Extrude Mesh Faces"
             >
               <CadExtrudeIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>Extrd F</span>
             </button>
             <button
               type="button"
               onClick={() => onRunMeshEdit?.('inset')}
-              className={miniBtnClass()}
+              className={iconBtnClass()}
               title="Inset Faces"
             >
               <CadInsetIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>Inset</span>
             </button>
             <button
               type="button"
               onClick={() => onRunMeshEdit?.('loop_cut', { axis: 'y', ratio: 0.5 })}
-              className={miniBtnClass()}
+              className={iconBtnClass()}
               title="Loop Cut / Knife"
             >
               <CadLoopCutIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>LoopCut</span>
             </button>
 
             <button
               type="button"
               onClick={() => onRunMeshEdit?.('bevel')}
-              className={miniBtnClass()}
+              className={iconBtnClass()}
               title="Bevel / Chamfer Edges"
             >
               <CadBevelIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>Bevel</span>
             </button>
             <button
               type="button"
               onClick={() => onRunMeshEdit?.('merge_weld')}
-              className={miniBtnClass()}
+              className={iconBtnClass()}
               title="Merge / Weld Vertices"
             >
               <CadWeldIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>Weld</span>
             </button>
             <button
               type="button"
               onClick={() => onRunMeshEdit?.('bridge_fill')}
-              className={miniBtnClass()}
+              className={iconBtnClass()}
               title="Bridge / Fill Holes"
             >
               <CadBridgeIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>Bridge</span>
             </button>
 
             <button
               type="button"
               onClick={() => onSetSelectionLevel?.('object')}
-              className={miniBtnClass(state.selectionLevel === 'object' || !state.selectionLevel)}
+              className={iconBtnClass(state.selectionLevel === 'object' || !state.selectionLevel)}
               title="Object Mode"
             >
               <CadObjectIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>Obj</span>
             </button>
             <button
               type="button"
               onClick={() => onSetSelectionLevel?.('face')}
-              className={miniBtnClass(state.selectionLevel === 'face')}
+              className={iconBtnClass(state.selectionLevel === 'face')}
               title="Face Selection Mode (Tab / 3)"
             >
               <CadFaceIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>Face</span>
             </button>
             <button
               type="button"
               onClick={(e) => togglePopover('modeling', e.currentTarget)}
-              className={miniBtnClass(activePopover === 'modeling')}
+              className={iconBtnClass(activePopover === 'modeling')}
               title="Open Full Modeling Panel"
             >
               <CadGrid2x2Icon className="w-3.5 h-3.5 shrink-0" />
-              <span>More ▾</span>
             </button>
           </div>
         </div>
         <button
           type="button"
           onClick={(e) => togglePopover('modeling', e.currentTarget)}
+          title="Modeling"
           className={panelHeaderClass(activePopover === 'modeling' || activePopover === 'extrude')}
         >
-          <CadExtrudeIcon className="w-3 h-3 shrink-0" />
+          <CadExtrudeIcon className="w-2.5 h-2.5 shrink-0" />
           <span>Modeling</span>
-          <ChevronDown className="w-2.5 h-2.5" />
-        </button>
-      </div>
-
-      {/* =====================================================================
-          PANEL 2B: EDIT POLY (3ds Max Style: 1-5 Sub-Objects, Editable Poly, F4)
-         ===================================================================== */}
-      <div className={panelCardClass(activePopover === 'edit_poly')}>
-        <div className="flex items-center gap-1 h-[60px]">
-          <button
-            type="button"
-            onClick={() => onConvertToEditablePoly?.()}
-            className={`${largeBtnClass(Boolean(selectedSummary?.isEditablePoly))} w-[48px] h-[56px]`}
-            title="Convert selected object to a clean Editable Poly base mesh (bakes modifiers)"
-          >
-            <CadEditPolyIcon className="w-6 h-6" />
-            <span className="text-[9.5px] leading-tight text-center">To Poly</span>
-          </button>
-
-          <div className="grid grid-cols-3 gap-x-1 gap-y-0.5 content-center">
-            {(
-              [
-                { lvl: 'vertex', key: '1', label: '1 Vtx', icon: <CadVertexIcon className="w-3.5 h-3.5 shrink-0" />, title: '1 – Vertex: move, weld, chamfer, connect, break' },
-                { lvl: 'edge', key: '2', label: '2 Edge', icon: <CadEdgeIcon className="w-3.5 h-3.5 shrink-0" />, title: '2 – Edge: ring/loop, connect, shape from edges' },
-                { lvl: 'border', key: '3', label: '3 Brdr', icon: <CadBorderIcon className="w-3.5 h-3.5 shrink-0" />, title: '3 – Border: open edge loops around holes' },
-                { lvl: 'face', key: '4', label: '4 Poly', icon: <CadFaceIcon className="w-3.5 h-3.5 shrink-0" />, title: '4 – Polygon: extrude, bevel, inset, bridge, flip' },
-                { lvl: 'element', key: '5', label: '5 Elem', icon: <CadElementIcon className="w-3.5 h-3.5 shrink-0" />, title: '5 – Element: connected shells within object' },
-              ] as { lvl: SelectionLevel; key: string; label: string; icon: React.ReactNode; title: string }[]
-            ).map((item) => (
-              <button
-                key={item.lvl}
-                type="button"
-                onClick={() => onSetSelectionLevel?.(state.selectionLevel === item.lvl ? 'object' : item.lvl)}
-                className={miniBtnClass(state.selectionLevel === item.lvl)}
-                title={item.title}
-              >
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
-            ))}
-
-            <button
-              type="button"
-              onClick={() => onToggleEdgedFaces?.()}
-              className={miniBtnClass(Boolean(state.edgedFaces))}
-              title="Toggle Edged Faces wireframe overlay (Shortcut: F4)"
-            >
-              <CadEdgedFacesIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>F4 Edge</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onRunMeshEdit?.('extrude')}
-              className={miniBtnClass()}
-              title="Extrude Polygons"
-            >
-              <CadExtrudeIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>Extrd</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onRunMeshEdit?.('flip_normals')}
-              className={miniBtnClass()}
-              title="Flip Normals / Faces"
-            >
-              <CadFlipNormalsIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>Flip</span>
-            </button>
-            <button
-              type="button"
-              onClick={(e) => togglePopover('edit_poly', e.currentTarget)}
-              className={miniBtnClass(activePopover === 'edit_poly')}
-              title="Open Full Edit Poly Command Panel"
-            >
-              <CadGrid2x2Icon className="w-3.5 h-3.5 shrink-0" />
-              <span>All ▾</span>
-            </button>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={(e) => togglePopover('edit_poly', e.currentTarget)}
-          className={panelHeaderClass(activePopover === 'edit_poly')}
-        >
-          <CadEditPolyIcon className="w-3 h-3 shrink-0" />
-          <span>Edit Poly</span>
-          <ChevronDown className="w-2.5 h-2.5" />
+          <ChevronDown className="w-2 h-2 shrink-0" />
         </button>
       </div>
 
@@ -852,77 +757,92 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
           PANEL 3: MODIFIERS (Non-Destructive Stack & Bake)
          ===================================================================== */}
       <div className={panelCardClass(activePopover === 'modifiers')}>
-        <div className="grid grid-cols-4 gap-x-1 gap-y-0.5 h-[60px] content-center">
-          <button type="button" onClick={() => onAddModifier('boolean')} className={miniBtnClass()} title="Boolean Union / Difference / Intersect">
-            {renderModifierIcon('boolean')}
-            <span>Boolean</span>
-          </button>
-          <button type="button" onClick={() => onAddModifier('subdivision')} className={miniBtnClass()} title="Subdivision Surface">
-            {renderModifierIcon('subdivision')}
-            <span>Subdiv</span>
-          </button>
-          <button type="button" onClick={() => onAddModifier('mirror')} className={miniBtnClass()} title="Mirror Across Axis">
-            {renderModifierIcon('mirror')}
-            <span>Mirror</span>
-          </button>
-          <button type="button" onClick={() => onAddModifier('solidify')} className={miniBtnClass()} title="Add Thickness (Solidify)">
-            {renderModifierIcon('solidify')}
-            <span>Solidify</span>
-          </button>
+        <div className="flex items-center justify-center h-[56px]">
+          <div className="grid grid-cols-5 gap-[2px] content-center">
+            <button type="button" onClick={() => onAddModifier('boolean')} className={iconBtnClass()} title="Boolean Union / Difference / Intersect">
+              {renderModifierIcon('boolean', 'w-3.5 h-3.5')}
+            </button>
+            <button type="button" onClick={() => onAddModifier('subdivision')} className={iconBtnClass()} title="Subdivision Surface">
+              {renderModifierIcon('subdivision', 'w-3.5 h-3.5')}
+            </button>
+            <button type="button" onClick={() => onAddModifier('mirror')} className={iconBtnClass()} title="Mirror Across Axis">
+              {renderModifierIcon('mirror', 'w-3.5 h-3.5')}
+            </button>
+            <button type="button" onClick={() => onAddModifier('solidify')} className={iconBtnClass()} title="Add Thickness (Solidify)">
+              {renderModifierIcon('solidify', 'w-3.5 h-3.5')}
+            </button>
+            <button
+              type="button"
+              onClick={() => onDuplicateSelected(false)}
+              disabled={!selectedSummary}
+              title="Clone Selected Object (Ctrl+D)"
+              className={`${iconBtnClass(false)} disabled:opacity-40`}
+            >
+              <CadCloneIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
 
-          <button type="button" onClick={() => onAddModifier('array')} className={miniBtnClass()} title="Linear / Radial Array">
-            {renderModifierIcon('array')}
-            <span>Array</span>
-          </button>
-          <button type="button" onClick={() => onAddModifier('bevel')} className={miniBtnClass()} title="Bevel / Chamfer">
-            {renderModifierIcon('bevel')}
-            <span>Bevel</span>
-          </button>
-          <button type="button" onClick={() => onAddModifier('bend')} className={miniBtnClass()} title="Bend Deformation">
-            {renderModifierIcon('bend')}
-            <span>Bend</span>
-          </button>
-          <button type="button" onClick={() => onAddModifier('twist')} className={miniBtnClass()} title="Helical Twist">
-            {renderModifierIcon('twist')}
-            <span>Twist</span>
-          </button>
+            <button type="button" onClick={() => onAddModifier('array')} className={iconBtnClass()} title="Linear / Radial Array">
+              {renderModifierIcon('array', 'w-3.5 h-3.5')}
+            </button>
+            <button type="button" onClick={() => onAddModifier('bevel')} className={iconBtnClass()} title="Bevel / Chamfer">
+              {renderModifierIcon('bevel', 'w-3.5 h-3.5')}
+            </button>
+            <button type="button" onClick={() => onAddModifier('bend')} className={iconBtnClass()} title="Bend Deformation">
+              {renderModifierIcon('bend', 'w-3.5 h-3.5')}
+            </button>
+            <button type="button" onClick={() => onAddModifier('twist')} className={iconBtnClass()} title="Helical Twist">
+              {renderModifierIcon('twist', 'w-3.5 h-3.5')}
+            </button>
+            <button
+              type="button"
+              onClick={() => onDuplicateSelected(true)}
+              disabled={!selectedSummary}
+              title="Instanced Clone (Linked Copy, Alt+D)"
+              className={`${iconBtnClass(false)} disabled:opacity-40`}
+            >
+              <CadInstanceIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
 
-          <button type="button" onClick={() => onAddModifier('taper')} className={miniBtnClass()} title="Taper Deformation">
-            {renderModifierIcon('taper')}
-            <span>Taper</span>
-          </button>
-          <button type="button" onClick={() => onAddModifier('displace')} className={miniBtnClass()} title="Surface Displace">
-            {renderModifierIcon('displace')}
-            <span>Disp</span>
-          </button>
-          <button
-            type="button"
-            onClick={onApplyAllModifiers}
-            disabled={!selectedSummary || selectedSummary.modifiers.length === 0}
-            title="Apply / Bake All Modifiers"
-            className={`${miniBtnClass(false)} justify-center disabled:opacity-40`}
-          >
-            <CadBakeIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Bake ({selectedSummary?.modifiers.length || 0})</span>
-          </button>
-          <button
-            type="button"
-            onClick={(e) => togglePopover('modifiers', e.currentTarget)}
-            className={miniBtnClass(activePopover === 'modifiers')}
-            title="Open Modifier Stack Panel"
-          >
-            <CadStackIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Stack</span>
-          </button>
+            <button type="button" onClick={() => onAddModifier('taper')} className={iconBtnClass()} title="Taper Deformation">
+              {renderModifierIcon('taper', 'w-3.5 h-3.5')}
+            </button>
+            <button type="button" onClick={() => onAddModifier('displace')} className={iconBtnClass()} title="Surface Displace">
+              {renderModifierIcon('displace', 'w-3.5 h-3.5')}
+            </button>
+            <button
+              type="button"
+              onClick={onApplyAllModifiers}
+              disabled={!selectedSummary || selectedSummary.modifiers.length === 0}
+              title={`Apply / Bake All Modifiers (${selectedSummary?.modifiers.length || 0})`}
+              className={`${iconBtnClass(false)} relative disabled:opacity-40`}
+            >
+              <CadBakeIcon className="w-3.5 h-3.5 shrink-0" />
+              {selectedSummary && selectedSummary.modifiers.length > 0 && (
+                <span className="absolute -top-[1px] -right-[1px] min-w-[10px] h-[10px] px-[2px] rounded-full bg-[#0078d7] text-white text-[6.5px] font-bold flex items-center justify-center leading-none">
+                  {selectedSummary.modifiers.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={(e) => togglePopover('modifiers', e.currentTarget)}
+              className={`${iconBtnClass(activePopover === 'modifiers')} col-span-2 w-full gap-0.5`}
+              title="Open Modifier Stack Panel"
+            >
+              <CadStackIcon className="w-3.5 h-3.5 shrink-0" />
+              <span className="text-[8px]">Stack</span>
+            </button>
+          </div>
         </div>
         <button
           type="button"
           onClick={(e) => togglePopover('modifiers', e.currentTarget)}
+          title="Modifiers"
           className={panelHeaderClass(activePopover === 'modifiers')}
         >
-          <CadStackIcon className="w-3 h-3 shrink-0" />
-          <span>Modifiers{selectedSummary?.modifiers.length ? ` (${selectedSummary.modifiers.length})` : ''}</span>
-          <ChevronDown className="w-2.5 h-2.5" />
+          <CadStackIcon className="w-2.5 h-2.5 shrink-0" />
+          <span>Modifiers{selectedSummary?.modifiers.length ? `(${selectedSummary.modifiers.length})` : ''}</span>
+          <ChevronDown className="w-2 h-2 shrink-0" />
         </button>
       </div>
 
@@ -930,119 +850,122 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
           GIZMO PANEL (Moved from Floating Viewport Window into Top Ribbon)
          ===================================================================== */}
       <div className={panelCardClass(activePopover === 'gizmo')}>
-        <div className="grid grid-cols-4 gap-x-0.5 gap-y-0.5 h-[60px] content-center">
-          <button
-            type="button"
-            onClick={() => onSetSelectionLevel?.('object')}
-            className={miniBtnClass((state.selectionLevel || 'object') === 'object')}
-            title="Object Mode (Tab)"
-          >
-            <CadObjectIcon className="w-3.5 h-3.5 shrink-0" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onSetSelectionLevel?.('vertex')}
-            className={miniBtnClass(state.selectionLevel === 'vertex')}
-            title="Vertex Edit Mode (1)"
-          >
-            <CadVertexIcon className="w-3.5 h-3.5 shrink-0" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onSetSelectionLevel?.('edge')}
-            className={miniBtnClass(state.selectionLevel === 'edge')}
-            title="Edge Edit Mode (2)"
-          >
-            <CadEdgeIcon className="w-3.5 h-3.5 shrink-0" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onSetSelectionLevel?.('face')}
-            className={miniBtnClass(state.selectionLevel === 'face')}
-            title="Face Edit Mode (3)"
-          >
-            <CadFaceIcon className="w-3.5 h-3.5 shrink-0" />
-          </button>
+        <div className="flex items-center justify-center h-[56px]">
+          <div className="grid grid-cols-4 gap-[2px] content-center">
+            <button
+              type="button"
+              onClick={() => onSetSelectionLevel?.('object')}
+              className={iconBtnClass((state.selectionLevel || 'object') === 'object')}
+              title="Object Mode (Tab)"
+            >
+              <CadObjectIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onSetSelectionLevel?.('vertex')}
+              className={iconBtnClass(state.selectionLevel === 'vertex')}
+              title="Vertex Edit Mode (1)"
+            >
+              <CadVertexIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onSetSelectionLevel?.('edge')}
+              className={iconBtnClass(state.selectionLevel === 'edge')}
+              title="Edge Edit Mode (2)"
+            >
+              <CadEdgeIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onSetSelectionLevel?.('face')}
+              className={iconBtnClass(state.selectionLevel === 'face')}
+              title="Face Edit Mode (3)"
+            >
+              <CadFaceIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              onSetSelectionLevel?.('object');
-              onSetGizmoMode('select');
-            }}
-            className={miniBtnClass((state.selectionLevel || 'object') === 'object' && state.gizmoMode === 'select')}
-            title="Select (Q)"
-          >
-            <CadSelectIcon className="w-3.5 h-3.5 shrink-0" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onSetSelectionLevel?.('object');
-              onSetGizmoMode('translate');
-            }}
-            className={miniBtnClass((state.selectionLevel || 'object') === 'object' && state.gizmoMode === 'translate')}
-            title="Move Gizmo (G)"
-          >
-            <CadMoveIcon className="w-3.5 h-3.5 shrink-0" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onSetSelectionLevel?.('object');
-              onSetGizmoMode('rotate');
-            }}
-            className={miniBtnClass((state.selectionLevel || 'object') === 'object' && state.gizmoMode === 'rotate')}
-            title="Rotate Gizmo (R)"
-          >
-            <CadRotateIcon className="w-3.5 h-3.5 shrink-0" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onSetSelectionLevel?.('object');
-              onSetGizmoMode('scale');
-            }}
-            className={miniBtnClass((state.selectionLevel || 'object') === 'object' && state.gizmoMode === 'scale')}
-            title="Scale Gizmo (S)"
-          >
-            <CadScaleIcon className="w-3.5 h-3.5 shrink-0" />
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSetSelectionLevel?.('object');
+                onSetGizmoMode('select');
+              }}
+              className={iconBtnClass((state.selectionLevel || 'object') === 'object' && state.gizmoMode === 'select')}
+              title="Select (Q)"
+            >
+              <CadSelectIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSetSelectionLevel?.('object');
+                onSetGizmoMode('translate');
+              }}
+              className={iconBtnClass((state.selectionLevel || 'object') === 'object' && state.gizmoMode === 'translate')}
+              title="Move Gizmo (G)"
+            >
+              <CadMoveIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSetSelectionLevel?.('object');
+                onSetGizmoMode('rotate');
+              }}
+              className={iconBtnClass((state.selectionLevel || 'object') === 'object' && state.gizmoMode === 'rotate')}
+              title="Rotate Gizmo (R)"
+            >
+              <CadRotateIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSetSelectionLevel?.('object');
+                onSetGizmoMode('scale');
+              }}
+              className={iconBtnClass((state.selectionLevel || 'object') === 'object' && state.gizmoMode === 'scale')}
+              title="Scale Gizmo (S)"
+            >
+              <CadScaleIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
 
-          <button
-            type="button"
-            onClick={onToggleTransformSpace}
-            className={`${miniBtnClass(state.transformSpace === 'local')} col-span-2 justify-center`}
-            title={`Transform Space: ${state.transformSpace === 'world' ? 'World' : 'Local'}`}
-          >
-            <CadSpaceIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>{state.transformSpace === 'world' ? 'W' : 'L'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onToggleSnap}
-            className={`${miniBtnClass(currentSnapMode !== 'off')} justify-center`}
-            title={`Snap: ${currentSnapMode}`}
-          >
-            <CadSnapIcon className="w-3.5 h-3.5 shrink-0" />
-          </button>
-          <button
-            type="button"
-            onClick={(e) => togglePopover('gizmo', e.currentTarget)}
-            className={`${miniBtnClass(activePopover === 'gizmo')} justify-center`}
-            title="Open Gizmo & Axis Lock Panel"
-          >
-            <ChevronDown className="w-3 h-3 shrink-0" />
-          </button>
+            <button
+              type="button"
+              onClick={onToggleTransformSpace}
+              className={`${miniBtnClass(state.transformSpace === 'local')} col-span-2 px-0.5 justify-center w-full`}
+              title={`Transform Space: ${state.transformSpace === 'world' ? 'World' : 'Local'}`}
+            >
+              <CadSpaceIcon className="w-3 h-3 shrink-0" />
+              <span className="text-[8.5px]">{state.transformSpace === 'world' ? 'W' : 'L'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onToggleSnap}
+              className={iconBtnClass(currentSnapMode !== 'off')}
+              title={`Snap: ${currentSnapMode}`}
+            >
+              <CadSnapIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => togglePopover('gizmo', e.currentTarget)}
+              className={iconBtnClass(activePopover === 'gizmo')}
+              title="Open Gizmo & Axis Lock Panel"
+            >
+              <ChevronDown className="w-3 h-3 shrink-0" />
+            </button>
+          </div>
         </div>
         <button
           type="button"
           onClick={(e) => togglePopover('gizmo', e.currentTarget)}
+          title="Gizmo"
           className={panelHeaderClass(activePopover === 'gizmo')}
         >
-          <CadMoveIcon className="w-3 h-3 shrink-0" />
+          <CadMoveIcon className="w-2.5 h-2.5 shrink-0" />
           <span>Gizmo</span>
-          <ChevronDown className="w-2.5 h-2.5" />
+          <ChevronDown className="w-2 h-2 shrink-0" />
         </button>
       </div>
 
@@ -1050,71 +973,70 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
           PANEL 4: TRANSFORMERS (Gizmos, Snap, Floor, Clone, Group, XYZ)
          ===================================================================== */}
       <div className={panelCardClass(activePopover === 'coords')}>
-        <div className="grid grid-cols-4 gap-x-1 gap-y-0.5 h-[60px] content-center">
-          <button type="button" onClick={() => onSetGizmoMode('select')} className={miniBtnClass(state.gizmoMode === 'select')} title="Select Tool (Q)">
-            <CadSelectIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Select</span>
-          </button>
-          <button type="button" onClick={() => onSetGizmoMode('translate')} className={miniBtnClass(state.gizmoMode === 'translate')} title="Move Gizmo (G)">
-            <CadMoveIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Move</span>
-          </button>
-          <button type="button" onClick={() => onSetGizmoMode('rotate')} className={miniBtnClass(state.gizmoMode === 'rotate')} title="Rotate Gizmo (R)">
-            <CadRotateIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Rotate</span>
-          </button>
-          <button type="button" onClick={() => onSetGizmoMode('scale')} className={miniBtnClass(state.gizmoMode === 'scale')} title="Scale Gizmo (S)">
-            <CadScaleIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Scale</span>
-          </button>
+        <div className="flex items-center justify-center h-[56px]">
+          <div className="grid grid-cols-4 gap-[2px] content-center">
+            <button type="button" onClick={() => onSetGizmoMode('select')} className={iconBtnClass(state.gizmoMode === 'select')} title="Select Tool (Q)">
+              <CadSelectIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button type="button" onClick={() => onSetGizmoMode('translate')} className={iconBtnClass(state.gizmoMode === 'translate')} title="Move Gizmo (G)">
+              <CadMoveIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button type="button" onClick={() => onSetGizmoMode('rotate')} className={iconBtnClass(state.gizmoMode === 'rotate')} title="Rotate Gizmo (R)">
+              <CadRotateIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button type="button" onClick={() => onSetGizmoMode('scale')} className={iconBtnClass(state.gizmoMode === 'scale')} title="Scale Gizmo (S)">
+              <CadScaleIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
 
-          <button type="button" onClick={onToggleTransformSpace} className={miniBtnClass()} title="Toggle World / Local Space">
-            <CadSpaceIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>{state.transformSpace === 'world' ? 'World' : 'Local'}</span>
-          </button>
-          <button type="button" onClick={onToggleSnap} className={miniBtnClass(currentSnapMode !== 'off')} title="Toggle Grid Snap">
-            <CadSnapIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Snap</span>
-          </button>
-          <button type="button" onClick={onDropToFloor} disabled={!selectedSummary} className={`${miniBtnClass()} disabled:opacity-40`} title="Drop Bottom to Floor">
-            <CadFloorIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Floor</span>
-          </button>
-          <button type="button" onClick={() => onDuplicateSelected(false)} disabled={!selectedSummary} className={`${miniBtnClass()} disabled:opacity-40`} title="Duplicate (Ctrl+D)">
-            <CadCloneIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Clone</span>
-          </button>
+            <button
+              type="button"
+              onClick={onToggleTransformSpace}
+              className={`${iconBtnClass(state.transformSpace === 'local')} relative`}
+              title={`Toggle World / Local Space (Current: ${state.transformSpace === 'world' ? 'World' : 'Local'})`}
+            >
+              <CadSpaceIcon className="w-3.5 h-3.5 shrink-0" />
+              <span className="absolute -bottom-[1px] right-0 text-[6.5px] font-bold leading-none">
+                {state.transformSpace === 'world' ? 'W' : 'L'}
+              </span>
+            </button>
+            <button type="button" onClick={onToggleSnap} className={iconBtnClass(currentSnapMode !== 'off')} title="Toggle Grid Snap">
+              <CadSnapIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button type="button" onClick={onDropToFloor} disabled={!selectedSummary} className={`${iconBtnClass()} disabled:opacity-40`} title="Drop Bottom to Floor">
+              <CadFloorIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button type="button" onClick={() => onDuplicateSelected(false)} disabled={!selectedSummary} className={`${iconBtnClass()} disabled:opacity-40`} title="Duplicate / Clone (Ctrl+D)">
+              <CadCloneIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
 
-          <button type="button" onClick={() => onDuplicateSelected(true)} disabled={!selectedSummary} className={`${miniBtnClass()} disabled:opacity-40`} title="Instanced Copy (Alt+D)">
-            <CadInstanceIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Inst</span>
-          </button>
-          <button type="button" onClick={onGroupSelected} disabled={!selectedSummary} className={`${miniBtnClass()} disabled:opacity-40`} title="Group Selected Objects">
-            <CadGroupIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Group</span>
-          </button>
-          <button type="button" onClick={onDeleteSelected} disabled={!selectedSummary} className={`${miniBtnClass()} disabled:opacity-40`} title="Delete (Del)">
-            <CadDeleteIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>Del</span>
-          </button>
-          <button
-            type="button"
-            onClick={(e) => togglePopover('coords', e.currentTarget)}
-            className={miniBtnClass(activePopover === 'coords')}
-            title="Exact X/Y/Z, Axis Lock & Pivot Panel"
-          >
-            <CadPivotIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>XYZ ▾</span>
-          </button>
+            <button type="button" onClick={() => onDuplicateSelected(true)} disabled={!selectedSummary} className={`${iconBtnClass()} disabled:opacity-40`} title="Instanced Copy (Alt+D)">
+              <CadInstanceIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button type="button" onClick={onGroupSelected} disabled={!selectedSummary} className={`${iconBtnClass()} disabled:opacity-40`} title="Group Selected Objects">
+              <CadGroupIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button type="button" onClick={onDeleteSelected} disabled={!selectedSummary} className={`${iconBtnClass()} disabled:opacity-40`} title="Delete (Del)">
+              <CadDeleteIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => togglePopover('coords', e.currentTarget)}
+              className={iconBtnClass(activePopover === 'coords')}
+              title="Exact X/Y/Z, Axis Lock & Pivot Panel"
+            >
+              <CadPivotIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+          </div>
         </div>
         <button
           type="button"
           onClick={(e) => togglePopover('coords', e.currentTarget)}
+          title="Transformers"
           className={panelHeaderClass(activePopover === 'coords')}
         >
-          <CadMoveIcon className="w-3 h-3 shrink-0" />
-          <span>Transformers</span>
-          <ChevronDown className="w-2.5 h-2.5" />
+          <CadMoveIcon className="w-2.5 h-2.5 shrink-0" />
+          <span>Transform</span>
+          <ChevronDown className="w-2 h-2 shrink-0" />
         </button>
       </div>
 
@@ -1122,7 +1044,7 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
           PANEL 5: MATERIAL EDITOR (Live Swatch, Presets, 3D Tray)
          ===================================================================== */}
       <div className={panelCardClass(activePopover === 'materials' || matEditorOpen)}>
-        <div className="flex items-center gap-1 h-[60px]">
+        <div className="flex items-center justify-center gap-[2px] h-[56px]">
           <button
             type="button"
             onClick={() => {
@@ -1130,20 +1052,20 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
               setMatEditorOpen((o) => !o);
             }}
             title="Open Floating Material Editor Window"
-            className={`${largeBtnClass(matEditorOpen)} w-[48px] h-[56px]`}
+            className={`${largeBtnClass(matEditorOpen)} w-[28px] h-[54px]`}
           >
             <span
-              className="w-6 h-6 rounded-full border border-black/30 shadow-inner shrink-0"
+              className="w-5 h-5 rounded-full border border-black/30 shadow-inner shrink-0"
               style={{
                 background: activeMatCfg.customTextureUrl
                   ? `center / cover no-repeat url("${activeMatCfg.customTextureUrl}")`
                   : MATERIAL_PRESETS[activeMatCfg.presetId]?.swatchCss || activeMatCfg.color,
               }}
             />
-            <span className="text-[10px] leading-none">Editor</span>
+            <span className="text-[8px] leading-none">Mat</span>
           </button>
 
-          <div className="grid grid-cols-3 gap-0.5 content-center">
+          <div className="grid grid-cols-3 gap-[2px] content-center">
             {quickPresetGrid.map((pid) => {
               const preset = MATERIAL_PRESETS[pid];
               const isActive = selectedSummary?.materialConfig.presetId === pid;
@@ -1153,13 +1075,14 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
                   type="button"
                   onClick={() => onApplyMaterialPreset(pid)}
                   title={`Apply ${preset.label}`}
-                  className={miniBtnClass(isActive)}
+                  className={iconBtnClass(isActive)}
                 >
                   <span
-                    className="w-2.5 h-2.5 rounded-full border border-black/25 shrink-0"
+                    className={`w-3.5 h-3.5 rounded-full border shrink-0 ${
+                      isActive ? 'border-white ring-1 ring-white/60' : 'border-black/25'
+                    }`}
                     style={{ background: preset.swatchCss }}
                   />
-                  <span className="max-w-[48px] truncate">{preset.label}</span>
                 </button>
               );
             })}
@@ -1168,11 +1091,12 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
         <button
           type="button"
           onClick={(e) => togglePopover('materials', e.currentTarget)}
+          title="Material Editor"
           className={panelHeaderClass(activePopover === 'materials')}
         >
-          <CadMaterialIcon className="w-3 h-3 shrink-0" />
-          <span>Material editor</span>
-          <ChevronDown className="w-2.5 h-2.5" />
+          <CadMaterialIcon className="w-2.5 h-2.5 shrink-0" />
+          <span>Materials</span>
+          <ChevronDown className="w-2 h-2 shrink-0" />
         </button>
       </div>
 
@@ -1180,9 +1104,8 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
           VIEWPORT PANEL (Moved from Floating ViewportSettingsBar into Ribbon)
          ===================================================================== */}
       <div className={panelCardClass(activePopover === 'viewport')}>
-        <div className="flex flex-col justify-center gap-0.5 h-[60px]">
-          <div className="flex items-center gap-0.5">
-            <CadObjectIcon className="w-3.5 h-3.5 shrink-0" />
+        <div className="flex flex-col justify-center gap-[2px] h-[56px]">
+          <div className="flex items-center justify-center gap-[2px]">
             <select
               value={
                 state.activeView === 'custom'
@@ -1196,100 +1119,104 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
                 if (v !== 'custom') onSetCameraPreset(v as Camera3DPreset);
               }}
               title="Camera Angle Presets"
-              className={`h-[20px] px-1 rounded-xs border text-[10px] w-[86px] outline-none cursor-pointer ${inputSurface}`}
+              className={`h-[18px] px-0.5 rounded-xs border text-[9px] w-[70px] outline-none cursor-pointer ${inputSurface}`}
             >
               {state.activeView === 'custom' && <option value="custom">Custom</option>}
-              <option value="persp">Perspective</option>
-              <option value="top">Top (Num 7)</option>
+              <option value="persp">Persp</option>
+              <option value="top">Top (7)</option>
               <option value="bottom">Bottom</option>
-              <option value="front">Front (Num 1)</option>
+              <option value="front">Front (1)</option>
               <option value="back">Back</option>
               <option value="left">Left</option>
-              <option value="right">Right (Num 3)</option>
+              <option value="right">Right (3)</option>
               <option value="se_iso">SE Iso (H)</option>
               <option value="sw_iso">SW Iso</option>
               <option value="ne_iso">NE Iso</option>
               <option value="nw_iso">NW Iso</option>
-              {state.activeView === 'focus' && <option value="focus">Focused</option>}
+              {state.activeView === 'focus' && <option value="focus">Focus</option>}
             </select>
             <button
               type="button"
               onClick={() =>
                 onSetProjection?.(currentProjection === 'perspective' ? 'orthographic' : 'perspective')
               }
-              title="Toggle Perspective / Orthographic (Num 5)"
-              className={miniBtnClass(currentProjection === 'orthographic')}
+              title={`Toggle Perspective / Orthographic (Num 5) — Current: ${currentProjection}`}
+              className={`${iconBtnClass(currentProjection === 'orthographic')} text-[8.5px] font-bold`}
             >
-              <span>{currentProjection === 'perspective' ? 'Persp' : 'Ortho'}</span>
+              {currentProjection === 'perspective' ? 'P' : 'O'}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-center gap-[2px]">
+            <select
+              value={currentShading === 'shaded' ? 'material' : currentShading}
+              onChange={(e) => onSetShadingMode?.(e.target.value as ViewportShadingMode)}
+              title="Shading / Visual Style"
+              className={`h-[18px] px-0.5 rounded-xs border text-[9px] w-[70px] outline-none cursor-pointer ${inputSurface}`}
+            >
+              <option value="wireframe">Wire</option>
+              <option value="solid">Solid</option>
+              <option value="material">Material</option>
+              <option value="rendered">Render</option>
+              <option value="xray">X-Ray</option>
+            </select>
+            {onToggleOutliner ? (
+              <button
+                type="button"
+                onClick={() => onToggleOutliner()}
+                title="Toggle Scene Inspector Panel"
+                className={iconBtnClass(Boolean(state.outlinerOpen))}
+              >
+                <CadInspectorIcon className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onSetCameraPreset('se_iso')}
+                title="Reset View — SE Iso (H)"
+                className={iconBtnClass()}
+              >
+                <CadHomeIcon className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center justify-center gap-[2px]">
+            <button type="button" onClick={onToggleGrid} className={iconBtnClass(showGrid)} title="Toggle Ground Grid">
+              <CadGridIcon className="w-3 h-3 shrink-0" />
+            </button>
+            <button type="button" onClick={onToggleAxes} className={iconBtnClass(showAxes)} title="Toggle Axis Lines (X, Y, Z)">
+              <span className="font-bold text-[8px] leading-none">
+                <span className="text-red-400">X</span>
+                <span className="text-emerald-400">Y</span>
+              </span>
+            </button>
+            <button type="button" onClick={onToggleOutline} className={iconBtnClass(showOutline)} title="Toggle Selection Outline / BBox">
+              <CadBBoxIcon className="w-3 h-3 shrink-0" />
             </button>
             <button
               type="button"
               onClick={() => onSetCameraPreset('focus')}
               disabled={!selectedSummary}
               title="Fit Selected Object (F)"
-              className={`${miniBtnClass()} disabled:opacity-40`}
+              className={`${iconBtnClass()} disabled:opacity-40`}
             >
-              <CadFocusIcon className="w-3.5 h-3.5 shrink-0" />
+              <CadFocusIcon className="w-3 h-3 shrink-0" />
             </button>
             <button
               type="button"
               onClick={() => onSetCameraPreset('se_iso')}
               title="Reset View — SE Iso (H)"
-              className={miniBtnClass()}
+              className={iconBtnClass()}
             >
-              <CadHomeIcon className="w-3.5 h-3.5 shrink-0" />
-            </button>
-          </div>
-
-          <div className="flex items-center gap-0.5">
-            <CadEyeIcon className="w-3.5 h-3.5 shrink-0" />
-            <select
-              value={currentShading === 'shaded' ? 'material' : currentShading}
-              onChange={(e) => onSetShadingMode?.(e.target.value as ViewportShadingMode)}
-              title="Shading / Visual Style"
-              className={`h-[20px] px-1 rounded-xs border text-[10px] w-[86px] outline-none cursor-pointer ${inputSurface}`}
-            >
-              <option value="wireframe">Wireframe</option>
-              <option value="solid">Solid (Clay)</option>
-              <option value="material">Material</option>
-              <option value="rendered">Rendered</option>
-              <option value="xray">X-Ray</option>
-            </select>
-            {onToggleOutliner && (
-              <button
-                type="button"
-                onClick={() => onToggleOutliner()}
-                title="Toggle Scene Inspector Panel"
-                className={miniBtnClass(Boolean(state.outlinerOpen))}
-              >
-                <CadInspectorIcon className="w-3.5 h-3.5 shrink-0" />
-                <span>Inspector</span>
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-0.5">
-            <button type="button" onClick={onToggleGrid} className={miniBtnClass(showGrid)} title="Toggle Ground Grid">
-              <CadGridIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>Grid</span>
-            </button>
-            <button type="button" onClick={onToggleAxes} className={miniBtnClass(showAxes)} title="Toggle Axis Lines (X, Y, Z)">
-              <span className="font-bold text-[9.5px] leading-none">
-                <span className="text-red-400">X</span>
-                <span className="text-emerald-400">Y</span>
-              </span>
-              <span>Axes</span>
-            </button>
-            <button type="button" onClick={onToggleOutline} className={miniBtnClass(showOutline)} title="Toggle Selection Outline / BBox">
-              <CadBBoxIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>BBox</span>
+              <CadHomeIcon className="w-3 h-3 shrink-0" />
             </button>
             {state.axisLock && (
               <button
                 type="button"
                 onClick={() => onSetAxisLock?.(null)}
                 title="Click to unlock axis"
-                className={`px-1 h-[18px] rounded-xs text-[9.5px] font-bold uppercase text-white cursor-pointer shrink-0 ${
+                className={`px-0.5 h-[16px] rounded-xs text-[8px] font-bold uppercase text-white cursor-pointer shrink-0 ${
                   state.axisLock === 'x'
                     ? 'bg-red-600'
                     : state.axisLock === 'y'
@@ -1305,11 +1232,12 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
         <button
           type="button"
           onClick={(e) => togglePopover('viewport', e.currentTarget)}
+          title="Viewport"
           className={panelHeaderClass(activePopover === 'viewport')}
         >
-          <CadEyeIcon className="w-3 h-3 shrink-0" />
+          <CadEyeIcon className="w-2.5 h-2.5 shrink-0" />
           <span>Viewport</span>
-          <ChevronDown className="w-2.5 h-2.5" />
+          <ChevronDown className="w-2 h-2 shrink-0" />
         </button>
       </div>
 
@@ -1317,14 +1245,13 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
           PANEL 6: SETTINGS (Scene Object, Unit Setup, Undo/Redo, Outliner)
          ===================================================================== */}
       <div className={panelCardClass(activePopover === 'settings')}>
-        <div className="flex flex-col justify-center gap-0.5 h-[60px]">
-          <div className="flex items-center gap-1">
-            <CadStackIcon className="w-3.5 h-3.5 shrink-0" />
+        <div className="flex flex-col justify-center gap-[2px] h-[56px]">
+          <div className="flex items-center justify-center gap-[2px]">
             <select
               value={state.selectedObjectId || ''}
               onChange={(e) => onSelectObjectById(e.target.value)}
               title="Active Scene Object"
-              className={`h-[20px] px-1 rounded-xs border text-[10.5px] w-[124px] outline-none ${inputSurface}`}
+              className={`h-[18px] px-0.5 rounded-xs border text-[9px] w-[90px] outline-none ${inputSurface}`}
             >
               <option value="">Scene ({state.sceneObjects.length})</option>
               {state.sceneObjects.map((obj) => (
@@ -1335,13 +1262,13 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
             </select>
           </div>
 
-          <div className="flex items-center gap-1">
-            <CadRulerIcon className="w-3.5 h-3.5 shrink-0" />
+          <div className="flex items-center justify-center gap-[2px]">
+            <CadRulerIcon className="w-3 h-3 shrink-0" />
             <select
               value={currentUnit}
               onChange={(e) => onSetUnit?.(e.target.value as SceneUnitId)}
               title="Scene Unit Setup (mm / cm / m / in / ft)"
-              className={`h-[20px] px-1 rounded-xs border text-[10px] font-semibold outline-none cursor-pointer ${inputSurface}`}
+              className={`h-[18px] px-0.5 rounded-xs border text-[9px] font-semibold outline-none cursor-pointer ${inputSurface}`}
             >
               <option value="mm">mm</option>
               <option value="cm">cm</option>
@@ -1349,19 +1276,19 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
               <option value="in">in</option>
               <option value="ft">ft</option>
             </select>
-            <span className="text-[9.5px] opacity-70 truncate">
-              1g={unitInfo.factor}{unitInfo.label}
+            <span className="text-[8px] opacity-70 truncate max-w-[40px]" title={`1 grid = ${unitInfo.factor}${unitInfo.label}`}>
+              {unitInfo.factor}{unitInfo.label}
             </span>
           </div>
 
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center justify-center gap-[2px]">
             {onUndo && (
-              <button type="button" onClick={onUndo} disabled={!state.canUndo} className={`${miniBtnClass()} disabled:opacity-35`} title="Undo (Ctrl+Z)">
+              <button type="button" onClick={onUndo} disabled={!state.canUndo} className={`${iconBtnClass()} disabled:opacity-35`} title="Undo (Ctrl+Z)">
                 <CadUndoIcon className="w-3.5 h-3.5 shrink-0" />
               </button>
             )}
             {onRedo && (
-              <button type="button" onClick={onRedo} disabled={!state.canRedo} className={`${miniBtnClass()} disabled:opacity-35`} title="Redo (Ctrl+Y)">
+              <button type="button" onClick={onRedo} disabled={!state.canRedo} className={`${iconBtnClass()} disabled:opacity-35`} title="Redo (Ctrl+Y)">
                 <CadRedoIcon className="w-3.5 h-3.5 shrink-0" />
               </button>
             )}
@@ -1369,31 +1296,31 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
               <button
                 type="button"
                 onClick={() => onToggleOutliner('outliner')}
-                className={miniBtnClass(Boolean(state.outlinerOpen && state.outlinerTab === 'outliner'))}
+                className={iconBtnClass(Boolean(state.outlinerOpen && state.outlinerTab === 'outliner'))}
                 title="Open Outliner / Scene Tree"
               >
                 <CadOutlinerIcon className="w-3.5 h-3.5 shrink-0" />
-                <span>Outliner</span>
               </button>
             )}
             <button
               type="button"
               onClick={(e) => togglePopover('settings', e.currentTarget)}
-              className={miniBtnClass(activePopover === 'settings')}
+              className={iconBtnClass(activePopover === 'settings')}
               title="Open All Scene & Unit Settings"
             >
-              <span>More ▾</span>
+              <CadSettingsIcon className="w-3 h-3 shrink-0" />
             </button>
           </div>
         </div>
         <button
           type="button"
           onClick={(e) => togglePopover('settings', e.currentTarget)}
+          title="Settings"
           className={panelHeaderClass(activePopover === 'settings')}
         >
-          <CadSettingsIcon className="w-3 h-3 shrink-0" />
+          <CadSettingsIcon className="w-2.5 h-2.5 shrink-0" />
           <span>Settings</span>
-          <ChevronDown className="w-2.5 h-2.5" />
+          <ChevronDown className="w-2 h-2 shrink-0" />
         </button>
       </div>
 
@@ -1401,91 +1328,103 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
           PANEL 7: RENDERING (Send to 2D, Lights, Render PNG, Import & Export)
          ===================================================================== */}
       <div className={panelCardClass(activePopover === 'rendering')}>
-        <div className="flex items-center gap-1.5 h-[60px]">
+        <div className="flex items-center justify-center gap-[2px] h-[56px]">
           <button
             type="button"
             onClick={onSnapshotTo2D}
             title="Render 3D Viewport as an Image on Your Active 2D Page"
-            className="px-2 h-[54px] rounded-xs bg-[#0078d7] hover:bg-[#0063b1] text-white flex flex-col items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+            className="w-[32px] h-[54px] rounded-xs bg-[#0078d7] hover:bg-[#0063b1] text-white flex flex-col items-center justify-center gap-0.5 cursor-pointer shrink-0"
           >
-            <Camera className="w-4 h-4" />
-            <span className="text-[10px] font-semibold leading-none">Send to 2D</span>
+            <Camera className="w-3.5 h-3.5" />
+            <span className="text-[8px] font-semibold leading-none text-center">To 2D</span>
           </button>
 
-          <div className="flex flex-col justify-center gap-0.5">
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => onToggleOutliner?.('lighting')}
-                className={miniBtnClass(Boolean(state.outlinerOpen && state.outlinerTab === 'lighting'))}
-                title="Open Lights & HDRI Inspector"
-              >
-                <CadLightIcon className="w-3.5 h-3.5 shrink-0" />
-                <span>Lights</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onExportModel('png')}
-                className={miniBtnClass()}
-                title="Quick Render Full HD PNG"
-              >
-                <CadCameraIcon className="w-3.5 h-3.5 shrink-0" />
-                <span>.PNG</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => import3DInputRef.current?.click()}
-                className={miniBtnClass()}
-                title="Import .OBJ / .STL / .GLB / .GLTF"
-              >
-                <CadImportIcon className="w-3.5 h-3.5 shrink-0" />
-                <span>Import</span>
-              </button>
-            </div>
+          <div className="grid grid-cols-3 gap-[2px] content-center">
+            <button
+              type="button"
+              onClick={() => onToggleOutliner?.('lighting')}
+              className={`${iconBtnClass(Boolean(state.outlinerOpen && state.outlinerTab === 'lighting'))} w-[22px]`}
+              title="Open Lights & HDRI Inspector"
+            >
+              <CadLightIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onExportModel('png')}
+              className={`${iconBtnClass()} w-[22px]`}
+              title="Quick Render Full HD PNG"
+            >
+              <CadCameraIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => import3DInputRef.current?.click()}
+              className={`${iconBtnClass()} w-[22px]`}
+              title="Import .OBJ / .STL / .GLB / .GLTF"
+            >
+              <CadImportIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
 
-            <div className="flex items-center gap-0.5">
-              <button type="button" onClick={() => onExportModel('obj')} className={miniBtnClass()} title="Export Wavefront .OBJ">
-                <CadExportIcon className="w-3.5 h-3.5 shrink-0" />
-                <span>.OBJ</span>
-              </button>
-              <button type="button" onClick={() => onExportModel('stl')} className={miniBtnClass()} title="Export 3D Print .STL">
-                <span>.STL</span>
-              </button>
-              <button type="button" onClick={() => onExportModel('glb')} className={miniBtnClass()} title="Export .GLB (Web/AR)">
-                <span>.GLB</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => onExportModel('obj')}
+              className={`${miniBtnClass()} w-[22px] px-0 text-[7.5px] font-semibold`}
+              title="Export Wavefront .OBJ"
+            >
+              OBJ
+            </button>
+            <button
+              type="button"
+              onClick={() => onExportModel('stl')}
+              className={`${miniBtnClass()} w-[22px] px-0 text-[7.5px] font-semibold`}
+              title="Export 3D Print .STL"
+            >
+              STL
+            </button>
+            <button
+              type="button"
+              onClick={() => onExportModel('glb')}
+              className={`${miniBtnClass()} w-[22px] px-0 text-[7.5px] font-semibold`}
+              title="Export .GLB (Web/AR)"
+            >
+              GLB
+            </button>
 
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => onToggleOutliner?.('render')}
-                className={miniBtnClass(Boolean(state.outlinerOpen && state.outlinerTab === 'render'))}
-                title="Open Render Tab in Inspector"
-              >
-                <CadInspectorIcon className="w-3.5 h-3.5 shrink-0" />
-                <span>Panel</span>
-              </button>
-              <button
-                type="button"
-                onClick={(e) => togglePopover('rendering', e.currentTarget)}
-                className={miniBtnClass(activePopover === 'rendering')}
-                title="Open Lighting, HDRI & Render Settings Panel"
-              >
-                <CadSettingsIcon className="w-3.5 h-3.5 shrink-0" />
-                <span>Setup ▾</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => onToggleOutliner?.('render')}
+              className={`${iconBtnClass(Boolean(state.outlinerOpen && state.outlinerTab === 'render'))} w-[22px]`}
+              title="Open Render Tab in Inspector"
+            >
+              <CadInspectorIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onExportModel('obj')}
+              className={`${iconBtnClass()} w-[22px]`}
+              title="Quick Export 3D Model (.OBJ)"
+            >
+              <CadExportIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => togglePopover('rendering', e.currentTarget)}
+              className={`${iconBtnClass(activePopover === 'rendering')} w-[22px]`}
+              title="Open Lighting, HDRI & Render Settings Panel"
+            >
+              <CadSettingsIcon className="w-3.5 h-3.5 shrink-0" />
+            </button>
           </div>
         </div>
         <button
           type="button"
           onClick={(e) => togglePopover('rendering', e.currentTarget)}
+          title="Rendering"
           className={panelHeaderClass(activePopover === 'rendering')}
         >
-          <CadCameraIcon className="w-3 h-3 shrink-0" />
-          <span>Rendering</span>
-          <ChevronDown className="w-2.5 h-2.5" />
+          <CadCameraIcon className="w-2.5 h-2.5 shrink-0" />
+          <span>Render</span>
+          <ChevronDown className="w-2 h-2 shrink-0" />
         </button>
       </div>
 
@@ -1575,10 +1514,12 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
                       onAddConvertibleShape?.(item.kind);
                       onChangePopover(null);
                     }}
-                    className={`px-2 py-1.5 rounded border text-[11px] text-left flex items-center gap-2 cursor-pointer transition ${inputSurface} ${
-                      isDark ? 'hover:border-sky-400' : 'hover:border-[#0078d7]'
+                    className={`px-2 py-1.5 rounded border text-[11px] text-left flex items-center gap-2 cursor-pointer transition ${
+                      state.activeDrawShape === item.kind
+                        ? 'bg-[#0078d7] border-[#0078d7] text-white font-semibold'
+                        : `${inputSurface} ${isDark ? 'hover:border-sky-400' : 'hover:border-[#0078d7]'}`
                     }`}
-                    title={item.description}
+                    title={`${item.description} (${item.kind === 'text' ? 'Click in viewport to place' : 'Click & drag in viewport to draw'})`}
                   >
                     {renderConvertibleShapeIcon(item.kind, 'w-4 h-4 shrink-0')}
                     <span className="truncate">{item.label}</span>
@@ -1909,16 +1850,30 @@ export const Nura3DRibbon: React.FC<Nura3DRibbonProps> = ({
                     <span className="opacity-70 font-normal">· {selectedSummary.name}</span>
                   )}
                 </div>
-                {selectedSummary && selectedSummary.modifiers.length > 0 && (
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={onApplyAllModifiers}
-                    className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                    disabled={!selectedSummary}
+                    onClick={() => onDuplicateSelected(false)}
+                    title="Clone Selected Object (Ctrl+D)"
+                    className={`px-2 py-1 rounded border text-[11px] font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer ${inputSurface} ${
+                      isDark ? 'hover:border-sky-400' : 'hover:border-[#0078d7]'
+                    }`}
                   >
-                    <Check className="w-3 h-3" />
-                    <span>Apply All ({selectedSummary.modifiers.length})</span>
+                    <CadCloneIcon className="w-3 h-3 shrink-0" />
+                    <span>Clone</span>
                   </button>
-                )}
+                  {selectedSummary && selectedSummary.modifiers.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={onApplyAllModifiers}
+                      className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>Apply All ({selectedSummary.modifiers.length})</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Icon-rich Quick Modifier Picker Grid */}

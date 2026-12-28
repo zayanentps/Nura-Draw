@@ -241,11 +241,9 @@ export const PaletteEditorModal: React.FC<PaletteEditorModalProps> = ({
           cmyk: res.cmyk,
         };
         setPaletteView('document');
-        setDraftSwatches((prev) => {
-          const next = [...prev, nextItem];
-          setSelectedIndex(next.length - 1);
-          return next;
-        });
+        const nextSwatches = [...draftSwatches, nextItem];
+        setDraftSwatches(nextSwatches);
+        setSelectedIndex(nextSwatches.length - 1);
         setHasModified(true);
       }
     }

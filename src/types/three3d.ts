@@ -259,6 +259,7 @@ export interface SceneObjectSummary {
   position: [number, number, number];
   rotationDeg: [number, number, number];
   scale: [number, number, number];
+  dimensions: [number, number, number];
   modifiers: ModifierItem[];
   materialConfig: Material3DConfig;
   convertibleShape?: ConvertibleShapeData | null;
@@ -343,4 +344,5 @@ export interface Studio3DRibbonState {
   canRedo?: boolean;
   outlinerOpen?: boolean;
   outlinerTab?: OutlinerTabId;
+  activeDrawShape?: ConvertibleShapeKind | null;
 }

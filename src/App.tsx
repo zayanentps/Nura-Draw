@@ -560,17 +560,20 @@ export default function App() {
     setActiveDocker((prev) => (prev === id ? null : id));
   }, []);
 
+  const openDockersRef = useRef<DockerId[]>(openDockers);
+  openDockersRef.current = openDockers;
+
   const closeDockerById = useCallback((id: DockerId) => {
-    setOpenDockers((prev) => {
-      const idx = prev.indexOf(id);
-      if (idx === -1) return prev;
-      const next = prev.filter((d) => d !== id);
-      setActiveDocker((cur) => {
-        if (cur !== id) return cur;
-        if (next.length === 0) return null;
-        return next[Math.min(idx, next.length - 1)];
-      });
-      return next;
+    const prev = openDockersRef.current;
+    const idx = prev.indexOf(id);
+    if (idx === -1) return;
+    const next = prev.filter((d) => d !== id);
+    openDockersRef.current = next;
+    setOpenDockers(next);
+    setActiveDocker((cur) => {
+      if (cur !== id) return cur;
+      if (next.length === 0) return null;
+      return next[Math.min(idx, next.length - 1)];
     });
   }, []);
 
@@ -1196,9 +1199,9 @@ export default function App() {
     }
   }, [projectTimers]);
 
+  const hasAnyRunningTimer = Object.values(projectTimers).some((t) => t.status === 'running');
   useEffect(() => {
-    const hasAnyRunning = Object.values(projectTimers).some((t) => t.status === 'running');
-    if (!hasAnyRunning) return;
+    if (!hasAnyRunningTimer) return;
     const interval = window.setInterval(() => {
       setProjectTimers((prev) => {
         let changed = false;
@@ -1217,7 +1220,7 @@ export default function App() {
       });
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [projectTimers]);
+  }, [hasAnyRunningTimer]);
 
   const handleTimerPlay = useCallback(() => {
     const key = activeDocTabRef.current;
@@ -11429,6 +11432,17 @@ export default function App() {
             showToast(next ? 'Ortho Mode: ON (0° / 90°)' : 'Ortho Mode: OFF');
             return { ...prev, orthoMode: next };
           })
+        }
+        is3DMode={show3DModelingTab}
+        selected3DObjectName={
+          studio3DState.sceneObjects.find((o) => o.id === studio3DState.selectedObjectId)?.name || null
+        }
+        selected3DPosition={
+          studio3DState.sceneObjects.find((o) => o.id === studio3DState.selectedObjectId)?.position || null
+        }
+        scene3DUnit={studio3DState.unit || 'm'}
+        onUpdate3DPosition={(axisIdx, val) =>
+          studio3DRef.current?.updateTransformNumeric('pos', axisIdx, val)
         }
       />
 

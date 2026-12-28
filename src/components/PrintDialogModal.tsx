@@ -701,6 +701,9 @@ export const PrintDialogModal: React.FC<PrintDialogModalProps> = ({
     };
   }, []);
 
+  const settingsRef = useRef<PrintSettings>(settings);
+  settingsRef.current = settings;
+
   useEffect(() => {
     if (!isOpen) return;
     setActiveTab('general');
@@ -708,16 +711,15 @@ export const PrintDialogModal: React.FC<PrintDialogModalProps> = ({
     setShowHelpTip(false);
     const nextIdx = Math.max(0, Math.min(Math.max(0, pageImages.length - 1), activePageIndex));
     setPreviewPageIdx(nextIdx);
-    setSettings((prev) => {
-      const next: PrintSettings = {
-        ...prev,
-        fileInfoText: documentName || 'Untitled-1',
-        pagesText: String(nextIdx + 1),
-        rangeMode: prev.rangeMode === 'selection' && !hasSelection ? 'document' : prev.rangeMode,
-      };
-      setAppliedSnapshot(JSON.stringify(next));
-      return next;
-    });
+    const prev = settingsRef.current;
+    const next: PrintSettings = {
+      ...prev,
+      fileInfoText: documentName || 'Untitled-1',
+      pagesText: String(nextIdx + 1),
+      rangeMode: prev.rangeMode === 'selection' && !hasSelection ? 'document' : prev.rangeMode,
+    };
+    setSettings(next);
+    setAppliedSnapshot(JSON.stringify(next));
   }, [isOpen, documentName, pageImages.length, activePageIndex, hasSelection]);
 
   const isDirty = useMemo(

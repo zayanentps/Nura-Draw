@@ -54,6 +54,7 @@ import {
 } from '../types/three3d';
 import { Studio3DOutlinerPanel } from './Studio3DOutlinerPanel';
 import { Studio3DPropertyDocker } from './Studio3DPropertyDocker';
+import { renderConvertibleShapeIcon } from './Cad3DIcons';
 import {
   CONVERTIBLE_SHAPE_CATALOG,
   buildConvertibleShapeGeometry,
@@ -253,6 +254,36 @@ function countObjectStats(obj: THREE.Object3D): { vertices: number; triangles: n
     }
   });
   return { vertices, triangles };
+}
+
+function computeLocalBaseSize(obj: THREE.Object3D): THREE.Vector3 {
+  obj.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(obj.matrixWorld).invert();
+  const localBox = new THREE.Box3();
+  const tempBox = new THREE.Box3();
+  const tempMat = new THREE.Matrix4();
+
+  obj.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    if (mesh.userData?.isHelper || mesh.userData?.isOverlay) return;
+    if (!mesh.geometry.boundingBox) {
+      mesh.geometry.computeBoundingBox();
+    }
+    const bb = mesh.geometry.boundingBox;
+    if (!bb || bb.isEmpty()) return;
+    tempBox.copy(bb);
+    if (child !== obj) {
+      tempMat.multiplyMatrices(invRoot, child.matrixWorld);
+      tempBox.applyMatrix4(tempMat);
+    }
+    localBox.union(tempBox);
+  });
+
+  if (localBox.isEmpty()) {
+    return new THREE.Vector3(0, 0, 0);
+  }
+  return localBox.getSize(new THREE.Vector3());
 }
 
 function getFirstEditableMesh(obj: THREE.Object3D | null): THREE.Mesh | null {
@@ -455,6 +486,8 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       } catch {}
       return 'm';
     });
+    const sceneUnitRef = useRef<SceneUnitId>(sceneUnit);
+    sceneUnitRef.current = sceneUnit;
 
     // Collapsible Inspector / Outliner Drawer & Fixed Right-Side Properties Docker
     const [outlinerOpen, setOutlinerOpen] = useState<boolean>(false);
@@ -509,6 +542,28 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
     const redoStackRef = useRef<HistorySnapshotEntry[]>([]);
     const [canUndo, setCanUndo] = useState<boolean>(false);
     const [canRedo, setCanRedo] = useState<boolean>(false);
+    const [activeDrawShape, setActiveDrawShape] = useState<ConvertibleShapeKind | null>(null);
+    const activeDrawShapeRef = useRef<ConvertibleShapeKind | null>(null);
+    activeDrawShapeRef.current = activeDrawShape;
+    const drawPreviewRef = useRef<{
+      active: boolean;
+      kind: ConvertibleShapeKind;
+      startPt: THREE.Vector3;
+      mesh: THREE.Mesh;
+      lastRebuildMs: number;
+      dragged: boolean;
+    } | null>(null);
+    const createDrawMeshRef = useRef<
+      ((kind: ConvertibleShapeKind, startPt: THREE.Vector3) => THREE.Mesh | null) | null
+    >(null);
+    const updateDrawMeshRef = useRef<
+      ((mesh: THREE.Mesh, kind: ConvertibleShapeKind, startPt: THREE.Vector3, curPt: THREE.Vector3, useDefaultSize?: boolean) => void) | null
+    >(null);
+    const selectSceneObjectRef = useRef<((obj: THREE.Object3D | null) => void) | null>(null);
+    const syncSceneSummaryRef = useRef<(() => void) | null>(null);
+    const pushUndoRef = useRef<(() => void) | null>(null);
+    const drawCursorBadgeRef = useRef<HTMLDivElement | null>(null);
+    const drawCursorTextRef = useRef<HTMLSpanElement | null>(null);
 
     const marqueeRef = useRef<HTMLDivElement | null>(null);
 
@@ -550,6 +605,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         canRedo,
         outlinerOpen,
         outlinerTab,
+        activeDrawShape,
       });
     }, [
       sceneObjects,
@@ -587,6 +643,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       canRedo,
       outlinerOpen,
       outlinerTab,
+      activeDrawShape,
     ]);
 
     // Mutable Three.js engine state inside refs so React state updates never rebuild the WebGL context
@@ -702,6 +759,11 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           mesh?.userData?.materialConfig || { ...DEFAULT_MATERIAL_CONFIG };
         const parentObj = child.parent && child.parent !== eng.userRoot ? child.parent : null;
 
+        const baseSize = computeLocalBaseSize(child);
+        const dimX = baseSize.x * Math.abs(child.scale.x);
+        const dimY = baseSize.y * Math.abs(child.scale.y);
+        const dimZ = baseSize.z * Math.abs(child.scale.z);
+
         list.push({
           id: child.userData.studioId || child.uuid,
           name: child.name || 'Object 3D',
@@ -712,9 +774,9 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           parentId: parentObj ? parentObj.userData?.studioId || parentObj.uuid : null,
           instanceGroupId: child.userData.instanceGroupId || null,
           position: [
-            Number(child.position.x.toFixed(2)),
-            Number(child.position.y.toFixed(2)),
-            Number(child.position.z.toFixed(2)),
+            Number(child.position.x.toFixed(4)),
+            Number(child.position.y.toFixed(4)),
+            Number(child.position.z.toFixed(4)),
           ],
           rotationDeg: [
             Number(THREE.MathUtils.radToDeg(child.rotation.x).toFixed(1)),
@@ -725,6 +787,11 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
             Number(child.scale.x.toFixed(2)),
             Number(child.scale.y.toFixed(2)),
             Number(child.scale.z.toFixed(2)),
+          ],
+          dimensions: [
+            Number(dimX.toFixed(4)),
+            Number(dimY.toFixed(4)),
+            Number(dimZ.toFixed(4)),
           ],
           modifiers: modifiers.map((m) => ({ ...m })),
           materialConfig: { ...materialConfig },
@@ -1116,15 +1183,29 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       [resolveBooleanTargetFor, syncSketchOutlineOnMesh, syncSceneSummary]
     );
 
-    const spawnConvertibleShape = useCallback(
-      (kind: ConvertibleShapeKind) => {
+    const createConvertibleShapeMeshAt = useCallback(
+      (kind: ConvertibleShapeKind, startPt: THREE.Vector3): THREE.Mesh | null => {
         const eng = engineRef.current;
-        if (!eng) return;
+        if (!eng) return null;
         eng.objectCounter += 1;
         const entry = CONVERTIBLE_SHAPE_CATALOG.find((c) => c.kind === kind);
         const label = `${entry?.label || 'Shape'} ${eng.objectCounter}`;
         const studioId = `shape3d_${Date.now().toString(36)}_${eng.objectCounter}`;
-        const shapeData = createDefaultConvertibleShape(kind);
+        const baseDefault = createDefaultConvertibleShape(kind);
+        const shapeData: ConvertibleShapeData =
+          kind === 'text'
+            ? baseDefault
+            : {
+                ...baseDefault,
+                width: 0.12,
+                height: 0.12,
+                radius: 0.08,
+                innerRadius: 0.04,
+                lineLength: 0.12,
+                cornerRadius: 0,
+                arrowHeadLength: 0.08,
+                arrowHeadWidth: 0.14,
+              };
         const { geometry: baseGeo, outlineGeometry } = buildConvertibleShapeGeometry(shapeData);
 
         const defaultMatCfg: Material3DConfig = {
@@ -1155,26 +1236,136 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         mesh.userData.modifiers = [];
         mesh.userData.materialConfig = defaultMatCfg;
         mesh.userData.convertibleShape = shapeData;
+        mesh.position.set(startPt.x, 0, startPt.z);
 
         syncSketchOutlineOnMesh(mesh, outlineGeometry, true);
-
-        const count = eng.userRoot.children.length;
-        if (count > 0) {
-          const angle = ((count - 1) % 8) * (Math.PI / 4);
-          const rad = 1.9;
-          mesh.position.set(
-            Number((Math.cos(angle) * rad).toFixed(2)),
-            0,
-            Number((Math.sin(angle) * rad).toFixed(2))
-          );
-        }
         eng.userRoot.add(mesh);
-        setPropertyDockerOpen(true);
-        selectSceneObject(mesh);
-        onToastRef.current?.(`Added 2D Convertible ${entry?.shortLabel || kind} — edit in Properties or click Convert to 3D`);
+        eng.requestRender();
+        return mesh;
       },
-      [selectSceneObject, syncSketchOutlineOnMesh, wireOverlay]
+      [syncSketchOutlineOnMesh, wireOverlay]
     );
+
+    const updateDrawnConvertibleShapeMesh = useCallback(
+      (
+        mesh: THREE.Mesh,
+        kind: ConvertibleShapeKind,
+        startPt: THREE.Vector3,
+        curPt: THREE.Vector3,
+        useDefaultSize = false
+      ) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const baseDefault = createDefaultConvertibleShape(kind);
+        let nextData: ConvertibleShapeData = { ...baseDefault };
+
+        if (useDefaultSize) {
+          mesh.position.set(startPt.x, 0, startPt.z);
+          mesh.rotation.set(0, 0, 0);
+        } else {
+          const dx = curPt.x - startPt.x;
+          const dz = curPt.z - startPt.z;
+          const dist = Math.hypot(dx, dz);
+          const midX = (startPt.x + curPt.x) * 0.5;
+          const midZ = (startPt.z + curPt.z) * 0.5;
+
+          if (kind === 'rectangle' || kind === 'ellipse') {
+            const w = Math.max(0.08, Math.abs(dx));
+            const h = Math.max(0.08, Math.abs(dz));
+            nextData = {
+              ...baseDefault,
+              width: Number(w.toFixed(3)),
+              height: Number(h.toFixed(3)),
+              cornerRadius:
+                kind === 'rectangle'
+                  ? Number(Math.min(baseDefault.cornerRadius, Math.min(w, h) * 0.35).toFixed(3))
+                  : 0,
+            };
+            mesh.position.set(midX, 0, midZ);
+            mesh.rotation.set(0, 0, 0);
+          } else if (kind === 'line') {
+            nextData = {
+              ...baseDefault,
+              lineLength: Number(Math.max(0.1, dist).toFixed(3)),
+            };
+            mesh.position.set(midX, 0, midZ);
+            mesh.rotation.set(0, -Math.atan2(dz, dx), 0);
+          } else if (kind === 'arrow') {
+            const totalL = Math.max(0.25, dist);
+            const shaftW = Math.max(0.08, Math.min(0.9, totalL * 0.22));
+            nextData = {
+              ...baseDefault,
+              width: Number(totalL.toFixed(3)),
+              height: Number(shaftW.toFixed(3)),
+              arrowHeadLength: Number(Math.max(0.12, Math.min(totalL * 0.6, totalL * 0.3)).toFixed(3)),
+              arrowHeadWidth: Number(Math.max(0.18, shaftW * 2.1).toFixed(3)),
+            };
+            mesh.position.set(midX, 0, midZ);
+            mesh.rotation.set(0, -Math.atan2(dz, dx), 0);
+          } else if (kind === 'text') {
+            nextData = {
+              ...baseDefault,
+              fontSize: Number(Math.max(0.25, dist * 0.65).toFixed(3)),
+            };
+            mesh.position.set(startPt.x, 0, startPt.z);
+            mesh.rotation.set(0, 0, 0);
+          } else {
+            // circle, polygon, star, ring, arc
+            const r = Math.max(0.08, dist);
+            const innerRatio = kind === 'star' ? 0.45 : 0.6;
+            nextData = {
+              ...baseDefault,
+              radius: Number(r.toFixed(3)),
+              innerRadius: Number(Math.max(0.03, r * innerRatio).toFixed(3)),
+            };
+            mesh.position.set(startPt.x, 0, startPt.z);
+            mesh.rotation.set(0, 0, 0);
+          }
+        }
+
+        const { geometry: newBaseGeo, outlineGeometry } = buildConvertibleShapeGeometry(nextData);
+        const prevBase = mesh.userData.baseGeometry as THREE.BufferGeometry | undefined;
+        if (prevBase && prevBase !== newBaseGeo) prevBase.dispose();
+        if (mesh.geometry && mesh.geometry !== prevBase) mesh.geometry.dispose();
+        mesh.userData.baseGeometry = newBaseGeo;
+        mesh.geometry = newBaseGeo.clone();
+        mesh.userData.convertibleShape = nextData;
+        mesh.updateMatrixWorld(true);
+        syncSketchOutlineOnMesh(mesh, outlineGeometry, true);
+        eng.requestRender();
+      },
+      [syncSketchOutlineOnMesh]
+    );
+
+    const startDrawConvertibleShape = useCallback(
+      (kind: ConvertibleShapeKind) => {
+        // Toggle off if clicking the already active shape draw tool
+        if (activeDrawShapeRef.current === kind) {
+          setActiveDrawShape(null);
+          onToastRef.current?.('Draw mode cancelled');
+          return;
+        }
+        // Exit sub-object edit mode & detach gizmo for clean drawing
+        if (selectionLevelRef.current !== 'object') {
+          setSelectionLevel('object');
+        }
+        engineRef.current?.transform.detach();
+        setActiveDrawShape(kind);
+        const entry = CONVERTIBLE_SHAPE_CATALOG.find((c) => c.kind === kind);
+        onToastRef.current?.(
+          kind === 'text'
+            ? `Place 2D Text: click on the viewport grid (Esc to cancel)`
+            : `Draw 2D ${entry?.shortLabel || kind}: click & drag on the viewport grid (Esc to cancel)`
+        );
+      },
+      []
+    );
+
+    createDrawMeshRef.current = createConvertibleShapeMeshAt;
+    updateDrawMeshRef.current = updateDrawnConvertibleShapeMesh;
+    selectSceneObjectRef.current = selectSceneObject;
+    syncSceneSummaryRef.current = syncSceneSummary;
+    pushUndoRef.current = pushUndoSnapshot;
 
     const handleUpdateConvertibleShape = useCallback(
       (id: string, patch: Partial<ConvertibleShapeData>) => {
@@ -2106,6 +2297,20 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           }
           return;
         }
+        if (e.button === 2 && !e.shiftKey && activeDrawShapeRef.current) {
+          e.preventDefault();
+          const prev = drawPreviewRef.current;
+          if (prev) {
+            prev.mesh.parent?.remove(prev.mesh);
+            prev.mesh.geometry?.dispose();
+            const bg = prev.mesh.userData.baseGeometry as THREE.BufferGeometry | undefined;
+            if (bg && bg !== prev.mesh.geometry) bg.dispose();
+            drawPreviewRef.current = null;
+          }
+          setActiveDrawShape(null);
+          onToastRef.current?.('Draw mode cancelled');
+          return;
+        }
         if (e.button === 0 && e.altKey) {
           orbit.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
           altOrbitActive = true;
@@ -2116,8 +2321,39 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         altOrbitActive = false;
       };
 
+      const groundDrawPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+      const raycastGroundPt = (clientX: number, clientY: number): THREE.Vector3 | null => {
+        const eng = engineRef.current;
+        if (!eng) return null;
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointerNdc, eng.camera);
+        const hitPt = new THREE.Vector3();
+        return raycaster.ray.intersectPlane(groundDrawPlane, hitPt) ? hitPt : null;
+      };
+
       const onPointerDown = (e: PointerEvent) => {
         if (e.button !== 0 || e.altKey) return;
+        const drawKind = activeDrawShapeRef.current;
+        if (drawKind) {
+          const hitPt = raycastGroundPt(e.clientX, e.clientY);
+          if (!hitPt) return;
+          pushUndoRef.current?.();
+          const mesh = createDrawMeshRef.current?.(drawKind, hitPt);
+          if (!mesh) return;
+          drawPreviewRef.current = {
+            active: true,
+            kind: drawKind,
+            startPt: hitPt.clone(),
+            mesh,
+            lastRebuildMs: performance.now(),
+            dragged: false,
+          };
+          boxCandidate = false;
+          boxActive = false;
+          return;
+        }
         if (isDraggingGizmo || (transform as any).axis !== null) return;
         boxCandidate = true;
         boxActive = false;
@@ -2130,7 +2366,99 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
 
       let lastHoverRaycast = 0;
 
+      const unitFactorMap: Record<SceneUnitId, { factor: number; label: string; dec: number }> = {
+        mm: { factor: 1000, label: 'mm', dec: 0 },
+        cm: { factor: 100, label: 'cm', dec: 1 },
+        m: { factor: 1, label: 'm', dec: 2 },
+        in: { factor: 39.37, label: 'in', dec: 1 },
+        ft: { factor: 3.281, label: 'ft', dec: 2 },
+      };
+
+      const updateDrawCursorBadge = (
+        clientX: number,
+        clientY: number,
+        kind: ConvertibleShapeKind | null,
+        sizeText?: string
+      ) => {
+        const badge = drawCursorBadgeRef.current;
+        if (!badge) return;
+        if (!kind) {
+          badge.style.display = 'none';
+          return;
+        }
+        const rect = renderer.domElement.getBoundingClientRect();
+        const inside =
+          clientX >= rect.left &&
+          clientX <= rect.right &&
+          clientY >= rect.top &&
+          clientY <= rect.bottom;
+        if (!inside) {
+          badge.style.display = 'none';
+          return;
+        }
+        const lx = Math.min(rect.width - 140, Math.max(8, clientX - rect.left + 16));
+        const ly = Math.min(rect.height - 28, Math.max(8, clientY - rect.top + 16));
+        badge.style.display = 'flex';
+        badge.style.transform = `translate3d(${lx}px, ${ly}px, 0)`;
+        if (drawCursorTextRef.current) {
+          if (sizeText) {
+            drawCursorTextRef.current.textContent = sizeText;
+          } else {
+            const entry = CONVERTIBLE_SHAPE_CATALOG.find((c) => c.kind === kind);
+            drawCursorTextRef.current.textContent =
+              kind === 'text'
+                ? 'Click to place Text'
+                : `Draw ${entry?.shortLabel || kind}`;
+          }
+        }
+      };
+
       const onPointerMoveWindow = (e: PointerEvent) => {
+        // Live interactive 2D shape drawing on the viewport ground plane
+        const drawPreview = drawPreviewRef.current;
+        if (drawPreview && drawPreview.active) {
+          const hitPt = raycastGroundPt(e.clientX, e.clientY);
+          if (hitPt) {
+            const dx = hitPt.x - drawPreview.startPt.x;
+            const dz = hitPt.z - drawPreview.startPt.z;
+            const dist = Math.hypot(dx, dz);
+            if (dist > 0.08) {
+              drawPreview.dragged = true;
+            }
+            const u = unitFactorMap[sceneUnitRef.current] || unitFactorMap.m;
+            let readout = '';
+            if (drawPreview.kind === 'rectangle' || drawPreview.kind === 'ellipse') {
+              readout = `${(Math.abs(dx) * u.factor).toFixed(u.dec)} × ${(Math.abs(dz) * u.factor).toFixed(u.dec)} ${u.label}`;
+            } else if (drawPreview.kind === 'line' || drawPreview.kind === 'arrow') {
+              readout = `L: ${(dist * u.factor).toFixed(u.dec)} ${u.label}`;
+            } else if (drawPreview.kind === 'text') {
+              readout = `Size: ${(Math.max(0.25, dist * 0.65) * u.factor).toFixed(u.dec)} ${u.label}`;
+            } else {
+              readout = `R: ${(dist * u.factor).toFixed(u.dec)} ${u.label}`;
+            }
+            updateDrawCursorBadge(e.clientX, e.clientY, drawPreview.kind, readout);
+            const now = performance.now();
+            if (now - drawPreview.lastRebuildMs >= 16) {
+              drawPreview.lastRebuildMs = now;
+              updateDrawMeshRef.current?.(
+                drawPreview.mesh,
+                drawPreview.kind,
+                drawPreview.startPt,
+                hitPt,
+                false
+              );
+            }
+          }
+          return;
+        }
+
+        // Update floating cursor badge whenever a 2D draw command is armed
+        if (activeDrawShapeRef.current) {
+          updateDrawCursorBadge(e.clientX, e.clientY, activeDrawShapeRef.current);
+        } else if (drawCursorBadgeRef.current && drawCursorBadgeRef.current.style.display !== 'none') {
+          drawCursorBadgeRef.current.style.display = 'none';
+        }
+
         // Subtle face hover highlight when in Face Mode and not dragging marquee/orbit
         if (
           selectionLevelRef.current === 'face' &&
@@ -2196,6 +2524,28 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       };
 
       const onPointerUpWindow = (e: PointerEvent) => {
+        if (drawPreviewRef.current && drawPreviewRef.current.active && e.button === 0) {
+          const preview = drawPreviewRef.current;
+          drawPreviewRef.current = null;
+          const endPt = raycastGroundPt(e.clientX, e.clientY) || preview.startPt;
+          const draggedDist = endPt.distanceTo(preview.startPt);
+          updateDrawMeshRef.current?.(
+            preview.mesh,
+            preview.kind,
+            preview.startPt,
+            endPt,
+            !preview.dragged && draggedDist <= 0.08
+          );
+          setActiveDrawShape(null);
+          setPropertyDockerOpen(true);
+          selectSceneObjectRef.current?.(preview.mesh);
+          syncSceneSummaryRef.current?.();
+          const entry = CONVERTIBLE_SHAPE_CATALOG.find((c) => c.kind === preview.kind);
+          onToastRef.current?.(
+            `Drew 2D ${entry?.shortLabel || preview.kind} — edit in Properties or click Convert to 3D`
+          );
+          return;
+        }
         if (altOrbitActive && e.button === 0) {
           orbit.mouseButtons.LEFT = null as unknown as THREE.MOUSE;
           altOrbitActive = false;
@@ -3176,18 +3526,16 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           setAxisLock(null);
         } else if ((k === 'x' || k === 'y' || k === 'z') && !e.ctrlKey && !e.metaKey && gizmoMode !== 'select') {
           const ax = k as 'x' | 'y' | 'z';
-          setAxisLock((prev) => {
-            const next = prev === ax ? null : ax;
-            onToastRef.current?.(next ? `Axis lock: ${next.toUpperCase()}` : 'Axis lock cleared');
-            return next;
-          });
+          const next = axisLockRef.current === ax ? null : ax;
+          axisLockRef.current = next;
+          setAxisLock(next);
+          onToastRef.current?.(next ? `Axis lock: ${next.toUpperCase()}` : 'Axis lock cleared');
         } else if (e.key === 'F4') {
           e.preventDefault();
-          setEdgedFaces((prev) => {
-            const next = !prev;
-            onToastRef.current?.(next ? 'Edged Faces ON (F4)' : 'Edged Faces OFF');
-            return next;
-          });
+          const next = !edgedFacesRef.current;
+          edgedFacesRef.current = next;
+          setEdgedFaces(next);
+          onToastRef.current?.(next ? 'Edged Faces ON (F4)' : 'Edged Faces OFF');
         } else if (k === '0' && !e.ctrlKey && !e.metaKey && e.code !== 'Numpad0') {
           setSelectionLevel('object');
           clearFaceSelectionInternal();
@@ -3225,15 +3573,25 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           handleChangeProjection(projection === 'perspective' ? 'orthographic' : 'perspective');
         } else if (e.key === 'Tab') {
           e.preventDefault();
-          setSelectionLevel((lvl) => {
-            const next: SelectionLevel = lvl === 'object' ? 'face' : 'object';
-            onToastRef.current?.(
-              next === 'face' ? 'Face Mode: click any face to apply material' : 'Object Mode'
-            );
-            return next;
-          });
+          const next: SelectionLevel = selectionLevelRef.current === 'object' ? 'face' : 'object';
+          selectionLevelRef.current = next;
+          setSelectionLevel(next);
+          onToastRef.current?.(
+            next === 'face' ? 'Face Mode: click any face to apply material' : 'Object Mode'
+          );
         } else if (e.key === 'Escape') {
-          if (axisLockRef.current) {
+          if (activeDrawShapeRef.current || drawPreviewRef.current) {
+            const prev = drawPreviewRef.current;
+            if (prev) {
+              prev.mesh.parent?.remove(prev.mesh);
+              prev.mesh.geometry?.dispose();
+              const bg = prev.mesh.userData.baseGeometry as THREE.BufferGeometry | undefined;
+              if (bg && bg !== prev.mesh.geometry) bg.dispose();
+              drawPreviewRef.current = null;
+            }
+            setActiveDrawShape(null);
+            onToastRef.current?.('Draw mode cancelled');
+          } else if (axisLockRef.current) {
             setAxisLock(null);
             onToastRef.current?.('Axis lock cleared');
           } else if (selectionLevelRef.current !== 'object') {
@@ -3353,6 +3711,84 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         next[axisIdx] = clamped;
         obj.scale.set(next[0], next[1], next[2]);
       }
+      obj.updateMatrixWorld(true);
+      eng.syncSelectionHelpers();
+      syncSceneSummary();
+      eng.requestRender();
+    };
+
+    const handleUpdateDimensionNumeric = (
+      axisIdx: 0 | 1 | 2 | 'xz' | 'xyz',
+      targetDim: number,
+      uniform = false
+    ) => {
+      const eng = engineRef.current;
+      if (!eng?.selectedObj || !Number.isFinite(targetDim) || targetDim <= 0) return;
+      const obj = eng.selectedObj;
+      const baseSize = computeLocalBaseSize(obj);
+
+      if (axisIdx === 'xyz') {
+        const refRaw = Math.max(baseSize.x, baseSize.y, baseSize.z);
+        if (refRaw <= 1e-5) return;
+        const refAxis =
+          baseSize.x >= baseSize.y && baseSize.x >= baseSize.z
+            ? 'x'
+            : baseSize.y >= baseSize.z
+            ? 'y'
+            : 'z';
+        const prevAbs = Math.max(1e-5, Math.abs(obj.scale[refAxis] || 1));
+        const nextAbs = Math.max(0.005, targetDim / refRaw);
+        const ratio = nextAbs / prevAbs;
+        obj.scale.set(
+          Math.max(0.005, Math.abs(obj.scale.x) * ratio) * (obj.scale.x < 0 ? -1 : 1),
+          Math.max(0.005, Math.abs(obj.scale.y) * ratio) * (obj.scale.y < 0 ? -1 : 1),
+          Math.max(0.005, Math.abs(obj.scale.z) * ratio) * (obj.scale.z < 0 ? -1 : 1)
+        );
+      } else if (axisIdx === 'xz') {
+        const rawX = baseSize.x;
+        const rawZ = baseSize.z;
+        if (rawX <= 1e-5 && rawZ <= 1e-5) return;
+        const signX = obj.scale.x < 0 ? -1 : 1;
+        const signZ = obj.scale.z < 0 ? -1 : 1;
+        if (uniform) {
+          const refRaw = Math.max(rawX, rawZ);
+          const refScale = rawX >= rawZ ? obj.scale.x : obj.scale.z;
+          const prevAbs = Math.max(1e-5, Math.abs(refScale || 1));
+          const ratio = Math.max(0.005, targetDim / refRaw) / prevAbs;
+          obj.scale.set(
+            Math.max(0.005, Math.abs(obj.scale.x) * ratio) * signX,
+            Math.max(0.005, Math.abs(obj.scale.y) * ratio) * (obj.scale.y < 0 ? -1 : 1),
+            Math.max(0.005, Math.abs(obj.scale.z) * ratio) * signZ
+          );
+        } else {
+          const nextX = rawX > 1e-5 ? Math.max(0.005, targetDim / rawX) * signX : obj.scale.x;
+          const nextZ = rawZ > 1e-5 ? Math.max(0.005, targetDim / rawZ) * signZ : obj.scale.z;
+          obj.scale.set(nextX, obj.scale.y, nextZ);
+        }
+      } else {
+        const axisKey = axisIdx === 0 ? 'x' : axisIdx === 1 ? 'y' : 'z';
+        const raw = baseSize[axisKey];
+        if (raw <= 1e-5) return;
+
+        const prevScaleAxis = obj.scale[axisKey] || 1;
+        const prevAbs = Math.max(1e-5, Math.abs(prevScaleAxis));
+        const sign = prevScaleAxis < 0 ? -1 : 1;
+        const nextAbs = Math.max(0.005, targetDim / raw);
+
+        if (uniform) {
+          const ratio = nextAbs / prevAbs;
+          obj.scale.set(
+            Math.max(0.005, Math.abs(obj.scale.x) * ratio) * (obj.scale.x < 0 ? -1 : 1),
+            Math.max(0.005, Math.abs(obj.scale.y) * ratio) * (obj.scale.y < 0 ? -1 : 1),
+            Math.max(0.005, Math.abs(obj.scale.z) * ratio) * (obj.scale.z < 0 ? -1 : 1)
+          );
+        } else {
+          const next: [number, number, number] = [obj.scale.x, obj.scale.y, obj.scale.z];
+          next[axisIdx] = nextAbs * sign;
+          obj.scale.set(next[0], next[1], next[2]);
+        }
+      }
+
       obj.updateMatrixWorld(true);
       eng.syncSelectionHelpers();
       syncSceneSummary();
@@ -4315,6 +4751,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
             if (
               applyMaterialConfigToSelectedFace({
                 ...curFaceCfg,
+                editorSlotId: null,
                 color: '#ffffff',
                 pattern: 'none',
                 patternScale: 1,
@@ -4395,11 +4832,10 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         clearFaceSelection: () => clearFaceSelectionInternal(),
         toggleTransformSpace: () => setTransformSpace((s) => (s === 'world' ? 'local' : 'world')),
         toggleSnap: () => {
-          setSnapMode((prev) => {
-            const next: SnapMode = prev === 'off' ? 'grid' : 'off';
-            setSnapEnabled(next !== 'off');
-            return next;
-          });
+          const next: SnapMode = snapModeRef.current === 'off' ? 'grid' : 'off';
+          snapModeRef.current = next;
+          setSnapMode(next);
+          setSnapEnabled(next !== 'off');
         },
         setSnapMode: (mode) => {
           setSnapMode(mode);
@@ -4480,16 +4916,15 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           } catch {}
           onToastRef.current?.(`Scene units set to ${u.toUpperCase()}`);
         },
-        addConvertibleShape: (kind) => spawnConvertibleShape(kind),
+        addConvertibleShape: (kind) => startDrawConvertibleShape(kind),
         updateConvertibleShape: (id, patch) => handleUpdateConvertibleShape(id, patch),
         setConvertibleShapeMode: (id, convertTo3D) => handleSetConvertibleShapeMode(id, convertTo3D),
         togglePropertyDocker: () => setPropertyDockerOpen((prev) => !prev),
         toggleEdgedFaces: () => {
-          setEdgedFaces((prev) => {
-            const next = !prev;
-            onToastRef.current?.(next ? 'Edged Faces ON (F4)' : 'Edged Faces OFF');
-            return next;
-          });
+          const next = !edgedFacesRef.current;
+          edgedFacesRef.current = next;
+          setEdgedFaces(next);
+          onToastRef.current?.(next ? 'Edged Faces ON (F4)' : 'Edged Faces OFF');
         },
         convertToEditablePoly: (id) => {
           const eng = engineRef.current;
@@ -4525,7 +4960,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       }),
       [
         spawnPrimitive,
-        spawnConvertibleShape,
+        startDrawConvertibleShape,
         handleUpdateConvertibleShape,
         handleSetConvertibleShapeMode,
         addModifierToSelected,
@@ -4570,8 +5005,58 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         onContextMenu={(e) => e.preventDefault()}
       >
         {/* Main 3D Viewport Area (flex-1 so right-side Inspector sits cleanly beside canvas) */}
-        <div className="relative flex-1 min-w-0 h-full overflow-hidden">
+        <div
+          className={`relative flex-1 min-w-0 h-full overflow-hidden ${
+            activeDrawShape ? 'cursor-crosshair' : ''
+          }`}
+        >
           <div ref={mountRef} className="w-full h-full" />
+
+          {/* Active 2D Shape Draw Mode Indicator (Top Bar) */}
+          {activeDrawShape && (
+            <div
+              className={`absolute top-2.5 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded border shadow-lg text-[11px] flex items-center gap-2 ${
+                isDark
+                  ? 'bg-[#1e2430]/95 border-sky-500/70 text-zinc-100'
+                  : 'bg-white/95 border-[#0078d7] text-slate-900'
+              }`}
+            >
+              <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse shrink-0" />
+              {renderConvertibleShapeIcon(activeDrawShape, 'w-3.5 h-3.5 shrink-0')}
+              <span className="font-semibold text-sky-500">
+                Draw 2D {CONVERTIBLE_SHAPE_CATALOG.find((c) => c.kind === activeDrawShape)?.shortLabel || activeDrawShape}
+              </span>
+              <span className="opacity-75">
+                {activeDrawShape === 'text'
+                  ? 'Click on grid to place (Esc to cancel)'
+                  : 'Click & drag on grid (Esc to cancel)'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveDrawShape(null)}
+                className="px-1.5 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/35 text-sky-400 font-semibold text-[10px] cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+
+          {/* Live Cursor-Following Active Command Badge (Zero-GC DOM Ref) */}
+          {activeDrawShape && (
+            <div
+              ref={drawCursorBadgeRef}
+              style={{ display: 'none', left: 0, top: 0 }}
+              className={`pointer-events-none absolute z-30 px-2 py-0.5 rounded border shadow-md text-[10px] font-medium flex items-center gap-1.5 whitespace-nowrap ${
+                isDark
+                  ? 'bg-[#12161f]/90 border-sky-400/80 text-sky-100'
+                  : 'bg-white/95 border-[#0078d7] text-slate-900'
+              }`}
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse shrink-0" />
+              {renderConvertibleShapeIcon(activeDrawShape, 'w-3 h-3 shrink-0')}
+              <span ref={drawCursorTextRef} className="tabular-nums" />
+            </div>
+          )}
 
           {/* Zero-GC Window (blue solid) / Crossing (green dashed) Selection Box Overlay */}
           <div
@@ -4692,6 +5177,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
             if (match) handleDeleteObjects([match]);
           }}
           onUpdateTransformNumeric={handleUpdateTransformNumeric}
+          onUpdateDimensionNumeric={handleUpdateDimensionNumeric}
           onResetTransform={() => {
             const eng = engineRef.current;
             if (!eng?.selectedObj) return;

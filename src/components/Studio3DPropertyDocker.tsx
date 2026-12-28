@@ -4,10 +4,12 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Link2,
   Lock,
   RotateCcw,
   Trash2,
   Unlock,
+  Unlink2,
 } from 'lucide-react';
 import {
   ConvertMode3D,
@@ -59,6 +61,7 @@ interface Studio3DPropertyDockerProps {
   onDuplicateObject: (id: string) => void;
   onDeleteObject: (id: string) => void;
   onUpdateTransformNumeric: (kind: 'pos' | 'rot' | 'scale', axisIdx: 0 | 1 | 2, val: number) => void;
+  onUpdateDimensionNumeric: (axisIdx: 0 | 1 | 2 | 'xz' | 'xyz', targetDim: number, uniform?: boolean) => void;
   onResetTransform: () => void;
   onDropToFloor: () => void;
   onApplyMaterialPreset: (presetId: MaterialPresetId) => void;
@@ -75,6 +78,7 @@ interface PropSliderProps {
   max: number;
   step: number;
   unit?: string;
+  allowUnboundedMax?: boolean;
   isDark: boolean;
   onChange: (val: number) => void;
 }
@@ -86,12 +90,44 @@ const PropSlider: React.FC<PropSliderProps> = ({
   max,
   step,
   unit = '',
+  allowUnboundedMax = false,
   isDark,
   onChange,
 }) => {
   const numClass = isDark
     ? 'bg-[#1a1d24] border-[#3b4252] text-zinc-100'
     : 'bg-white border-slate-300 text-slate-900';
+  const decimals = step >= 1 ? 0 : step >= 0.1 ? 2 : 3;
+  const formatted = Number.isFinite(value) ? String(Number(value.toFixed(decimals))) : '0';
+  const [focused, setFocused] = useState(false);
+  const [draft, setDraft] = useState(formatted);
+  const [trackMax, setTrackMax] = useState(() =>
+    allowUnboundedMax
+      ? Math.max(max, Math.ceil((Number.isFinite(value) ? value : max) * 1.25))
+      : max
+  );
+  const draggingRangeRef = React.useRef(false);
+
+  useEffect(() => {
+    if (!focused) setDraft(formatted);
+  }, [formatted, focused]);
+
+  useEffect(() => {
+    if (!allowUnboundedMax) {
+      setTrackMax(max);
+      return;
+    }
+    if (!draggingRangeRef.current && Number.isFinite(value)) {
+      if (value > trackMax) {
+        setTrackMax(Math.ceil(value * 1.25));
+      } else if (trackMax > max && value < max * 0.7) {
+        setTrackMax(max);
+      }
+    }
+  }, [allowUnboundedMax, max, value, trackMax]);
+
+  const sliderMax = allowUnboundedMax ? Math.max(max, trackMax) : max;
+
   return (
     <div className="space-y-0.5">
       <div className="flex items-center justify-between gap-1 text-[10.5px]">
@@ -99,31 +135,161 @@ const PropSlider: React.FC<PropSliderProps> = ({
         <div className="flex items-center gap-0.5">
           <input
             type="number"
-            value={Number.isFinite(value) ? Number(value.toFixed(step >= 1 ? 0 : step >= 0.1 ? 2 : 3)) : 0}
+            value={focused ? draft : formatted}
             step={step}
             min={min}
-            max={max}
+            max={allowUnboundedMax ? undefined : max}
+            onFocus={() => {
+              setFocused(true);
+              setDraft(formatted);
+            }}
             onChange={(e) => {
-              const parsed = parseFloat(e.target.value);
+              const raw = e.target.value;
+              setDraft(raw);
+              const parsed = parseFloat(raw);
               if (Number.isFinite(parsed)) {
-                onChange(Math.max(min, Math.min(max, parsed)));
+                const nextVal = allowUnboundedMax
+                  ? Math.max(min, parsed)
+                  : Math.max(min, Math.min(max, parsed));
+                if (allowUnboundedMax && nextVal > trackMax) {
+                  setTrackMax(Math.ceil(nextVal * 1.25));
+                }
+                onChange(nextVal);
               }
             }}
-            className={`w-[58px] px-1 py-0.5 text-[10.5px] rounded border text-right tabular-nums outline-none focus:border-[#2f72e0] ${numClass}`}
+            onBlur={() => {
+              setFocused(false);
+              const parsed = parseFloat(draft);
+              if (Number.isFinite(parsed)) {
+                const nextVal = allowUnboundedMax
+                  ? Math.max(min, parsed)
+                  : Math.max(min, Math.min(max, parsed));
+                if (allowUnboundedMax && nextVal > trackMax) {
+                  setTrackMax(Math.ceil(nextVal * 1.25));
+                }
+                onChange(nextVal);
+              } else {
+                setDraft(formatted);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') {
+                setDraft(formatted);
+                setFocused(false);
+                e.currentTarget.blur();
+              }
+            }}
+            className={`w-[64px] px-1 py-0.5 text-[10.5px] rounded border text-right tabular-nums outline-none focus:border-[#2f72e0] ${numClass}`}
           />
-          {unit && <span className="text-[9.5px] opacity-55 w-4">{unit}</span>}
+          {unit && <span className="text-[9.5px] opacity-55 w-5">{unit}</span>}
         </div>
       </div>
       <input
         type="range"
         min={min}
-        max={max}
+        max={sliderMax}
         step={step}
-        value={Math.max(min, Math.min(max, Number.isFinite(value) ? value : min))}
+        value={Math.max(min, Math.min(sliderMax, Number.isFinite(value) ? value : min))}
+        onPointerDown={() => {
+          draggingRangeRef.current = true;
+        }}
+        onPointerUp={() => {
+          draggingRangeRef.current = false;
+          if (allowUnboundedMax && Number.isFinite(value)) {
+            if (value >= trackMax * 0.95) {
+              setTrackMax(Math.ceil(value * 1.5));
+            } else if (trackMax > max && value < max * 0.7) {
+              setTrackMax(max);
+            }
+          }
+        }}
+        onBlur={() => {
+          draggingRangeRef.current = false;
+        }}
         onChange={(e) => onChange(parseFloat(e.target.value))}
         className="w-full h-1.5 accent-[#2f72e0] cursor-pointer"
       />
     </div>
+  );
+};
+
+const DimensionInput: React.FC<{
+  axisLabel: string;
+  axisColorClass: string;
+  value: number;
+  step: number;
+  disabled: boolean;
+  inputBg: string;
+  tooltip: string;
+  onCommit: (nextVal: number) => void;
+}> = ({ axisLabel, axisColorClass, value, step, disabled, inputBg, tooltip, onCommit }) => {
+  const decimals = step >= 1 ? 1 : 2;
+  const formatted = Number.isFinite(value) ? String(Number(value.toFixed(decimals))) : '0';
+  const [focused, setFocused] = useState(false);
+  const [draft, setDraft] = useState(formatted);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(formatted);
+    }
+  }, [formatted, focused]);
+
+  const commitDraft = (raw: string) => {
+    const parsed = parseFloat(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      onCommit(parsed);
+    } else {
+      setDraft(formatted);
+    }
+  };
+
+  return (
+    <label
+      title={tooltip}
+      className={`flex items-center rounded border overflow-hidden ${inputBg} ${
+        disabled ? 'opacity-50' : ''
+      }`}
+    >
+      <span className={`px-1 py-0.5 text-[9.5px] font-bold ${axisColorClass}`}>
+        {axisLabel}
+      </span>
+      <input
+        type="number"
+        min={0.001}
+        step={step}
+        disabled={disabled}
+        value={focused ? draft : formatted}
+        onFocus={() => {
+          setFocused(true);
+          setDraft(formatted);
+        }}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setDraft(raw);
+          const parsed = parseFloat(raw);
+          if (Number.isFinite(parsed) && parsed > 0) {
+            onCommit(parsed);
+          }
+        }}
+        onBlur={() => {
+          setFocused(false);
+          commitDraft(draft);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            commitDraft(draft);
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            setDraft(formatted);
+            setFocused(false);
+            e.currentTarget.blur();
+          }
+        }}
+        className="w-full min-w-0 px-1 py-0.5 text-[10px] bg-transparent outline-none tabular-nums text-right disabled:cursor-not-allowed"
+      />
+    </label>
   );
 };
 
@@ -142,6 +308,7 @@ export const Studio3DPropertyDocker: React.FC<Studio3DPropertyDockerProps> = ({
   onDuplicateObject,
   onDeleteObject,
   onUpdateTransformNumeric,
+  onUpdateDimensionNumeric,
   onResetTransform,
   onDropToFloor,
   onApplyMaterialPreset,
@@ -151,6 +318,7 @@ export const Studio3DPropertyDocker: React.FC<Studio3DPropertyDockerProps> = ({
   onOpenModifiersPopover,
 }) => {
   const [nameDraft, setNameDraft] = useState(selectedObject?.name || '');
+  const [lockDimensions, setLockDimensions] = useState(false);
 
   useEffect(() => {
     setNameDraft(selectedObject?.name || '');
@@ -758,13 +926,17 @@ export const Studio3DPropertyDocker: React.FC<Studio3DPropertyDockerProps> = ({
                     <>
                       <PropSlider
                         label="Extrude Depth"
-                        value={cs.extrudeDepth}
-                        min={0.05}
-                        max={4.0}
-                        step={0.02}
+                        value={cs.extrudeDepth * unitInfo.factor}
+                        min={Number((0.001 * unitInfo.factor).toFixed(unitInfo.step >= 1 ? 0 : 3)) || 0.001}
+                        max={10 * unitInfo.factor}
+                        step={unitInfo.factor >= 100 ? 1 : unitInfo.step >= 0.5 ? 0.1 : 0.01}
+                        unit={unitInfo.label}
+                        allowUnboundedMax={true}
                         isDark={isDark}
                         onChange={(v) =>
-                          onUpdateConvertibleShape(selectedObject.id, { extrudeDepth: v })
+                          onUpdateConvertibleShape(selectedObject.id, {
+                            extrudeDepth: Math.max(0.001, v / unitInfo.factor),
+                          })
                         }
                       />
                       <label className="flex items-center justify-between cursor-pointer text-[10.5px]">
@@ -851,13 +1023,27 @@ export const Studio3DPropertyDocker: React.FC<Studio3DPropertyDockerProps> = ({
               </>
             )}
 
-            {/* 3. Transform Properties */}
+            {/* 3. Dimensions & Transform Properties (Position intentionally omitted) */}
             <div className={`rounded border p-2 space-y-2 ${cardBg}`}>
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-bold uppercase tracking-wider opacity-75">
-                  Transform ({unitInfo.label})
+                  Dimensions ({unitInfo.label})
                 </span>
                 <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setLockDimensions((v) => !v)}
+                    title={lockDimensions ? 'Proportions Locked (Uniform Resize)' : 'Unlock Proportions (Resize Axes Independently)'}
+                    className={`p-0.5 rounded border cursor-pointer ${
+                      lockDimensions ? btnActive : btnIdle
+                    }`}
+                  >
+                    {lockDimensions ? (
+                      <Link2 className="w-3 h-3 text-sky-400" />
+                    ) : (
+                      <Unlink2 className="w-3 h-3 opacity-75" />
+                    )}
+                  </button>
                   <button
                     type="button"
                     onClick={onDropToFloor}
@@ -877,14 +1063,179 @@ export const Studio3DPropertyDocker: React.FC<Studio3DPropertyDockerProps> = ({
                 </div>
               </div>
 
+              {(() => {
+                const dimX = selectedObject.dimensions?.[0] ?? 0;
+                const dimY = selectedObject.dimensions?.[1] ?? 0;
+                const dimZ = selectedObject.dimensions?.[2] ?? 0;
+                const dec = unitInfo.step >= 1 ? 0 : 2;
+                const fmt = (m: number) => Number((m * unitInfo.factor).toFixed(dec));
+                const kind = (selectedObject.kind || '').toLowerCase();
+                const csKind = cs?.kind || null;
+
+                type DimFieldSpec = {
+                  key: string;
+                  shortLabel: string;
+                  fullLabel: string;
+                  axisIdx: 0 | 1 | 2 | 'xz' | 'xyz';
+                  color: string;
+                  valueMeters: number;
+                  toTargetDim: (enteredMeters: number) => number;
+                };
+
+                let fields: DimFieldSpec[] = [];
+                let subtitle = '';
+                let readout = '';
+
+                if (kind === 'sphere' || kind === 'icosahedron') {
+                  const rad = Math.max(dimX, dimY, dimZ) * 0.5;
+                  subtitle = kind === 'sphere' ? 'Sphere' : 'Geodesic';
+                  readout = `Ø ${fmt(rad * 2)} ${unitInfo.label}`;
+                  fields = [
+                    {
+                      key: 'radius',
+                      shortLabel: 'R',
+                      fullLabel: 'Radius',
+                      axisIdx: 'xyz',
+                      color: 'text-sky-500',
+                      valueMeters: rad,
+                      toTargetDim: (r) => r * 2,
+                    },
+                  ];
+                } else if (kind === 'cube') {
+                  subtitle = 'Cube (L × W × H)';
+                  readout = `${fmt(dimX)} × ${fmt(dimZ)} × ${fmt(dimY)} ${unitInfo.label}`;
+                  fields = [
+                    { key: 'len', shortLabel: 'L', fullLabel: 'Length (X)', axisIdx: 0, color: 'text-rose-500', valueMeters: dimX, toTargetDim: (v) => v },
+                    { key: 'wid', shortLabel: 'W', fullLabel: 'Width (Z)', axisIdx: 2, color: 'text-sky-500', valueMeters: dimZ, toTargetDim: (v) => v },
+                    { key: 'hgt', shortLabel: 'H', fullLabel: 'Height (Y)', axisIdx: 1, color: 'text-emerald-500', valueMeters: dimY, toTargetDim: (v) => v },
+                  ];
+                } else if (kind === 'cone') {
+                  const botRad = Math.max(dimX, dimZ) * 0.5;
+                  subtitle = 'Cone';
+                  readout = `R ${fmt(botRad)} · H ${fmt(dimY)} ${unitInfo.label}`;
+                  fields = [
+                    { key: 'botR', shortLabel: 'R', fullLabel: 'Bottom Radius', axisIdx: 'xz', color: 'text-rose-500', valueMeters: botRad, toTargetDim: (r) => r * 2 },
+                    { key: 'hgt', shortLabel: 'H', fullLabel: 'Height', axisIdx: 1, color: 'text-emerald-500', valueMeters: dimY, toTargetDim: (v) => v },
+                  ];
+                } else if (kind === 'cylinder' || kind === 'prism' || kind === 'capsule') {
+                  const rad = Math.max(dimX, dimZ) * 0.5;
+                  subtitle = kind === 'prism' ? 'Hex Prism' : kind === 'capsule' ? 'Capsule' : 'Cylinder';
+                  readout = `R ${fmt(rad)} · H ${fmt(dimY)} ${unitInfo.label}`;
+                  fields = [
+                    { key: 'rad', shortLabel: 'R', fullLabel: 'Radius', axisIdx: 'xz', color: 'text-rose-500', valueMeters: rad, toTargetDim: (r) => r * 2 },
+                    { key: 'hgt', shortLabel: 'H', fullLabel: 'Height', axisIdx: 1, color: 'text-emerald-500', valueMeters: dimY, toTargetDim: (v) => v },
+                  ];
+                } else if (kind === 'torus') {
+                  const outerRad = Math.max(dimX, dimZ) * 0.5;
+                  subtitle = 'Torus';
+                  readout = `R ${fmt(outerRad)} · H ${fmt(dimY)} ${unitInfo.label}`;
+                  fields = [
+                    { key: 'outerR', shortLabel: 'R', fullLabel: 'Outer Radius', axisIdx: 'xz', color: 'text-rose-500', valueMeters: outerRad, toTargetDim: (r) => r * 2 },
+                    { key: 'hgt', shortLabel: 'H', fullLabel: 'Tube Height', axisIdx: 1, color: 'text-emerald-500', valueMeters: dimY, toTargetDim: (v) => v },
+                  ];
+                } else if (kind === 'plane') {
+                  subtitle = 'Plane (L × W)';
+                  readout = `${fmt(dimX)} × ${fmt(dimZ)} ${unitInfo.label}`;
+                  fields = [
+                    { key: 'len', shortLabel: 'L', fullLabel: 'Length (X)', axisIdx: 0, color: 'text-rose-500', valueMeters: dimX, toTargetDim: (v) => v },
+                    { key: 'wid', shortLabel: 'W', fullLabel: 'Width (Z)', axisIdx: 2, color: 'text-sky-500', valueMeters: dimZ, toTargetDim: (v) => v },
+                  ];
+                } else if (
+                  csKind === 'circle' ||
+                  csKind === 'polygon' ||
+                  csKind === 'star' ||
+                  csKind === 'ring' ||
+                  csKind === 'arc'
+                ) {
+                  const rad = Math.max(dimX, dimZ) * 0.5;
+                  subtitle = `${csKind.charAt(0).toUpperCase()}${csKind.slice(1)}`;
+                  readout = cs?.isConverted
+                    ? `R ${fmt(rad)} · H ${fmt(dimY)} ${unitInfo.label}`
+                    : `R ${fmt(rad)} ${unitInfo.label}`;
+                  fields = [
+                    { key: 'rad', shortLabel: 'R', fullLabel: 'Outer Radius', axisIdx: 'xz', color: 'text-rose-500', valueMeters: rad, toTargetDim: (r) => r * 2 },
+                  ];
+                  if (cs?.isConverted) {
+                    fields.push({ key: 'hgt', shortLabel: 'H', fullLabel: 'Extrude Height', axisIdx: 1, color: 'text-emerald-500', valueMeters: dimY, toTargetDim: (v) => v });
+                  }
+                } else if (csKind === 'line' || csKind === 'arrow') {
+                  subtitle = csKind === 'line' ? 'Line / Curve' : 'Arrow';
+                  readout = cs?.isConverted
+                    ? `${fmt(dimX)} × ${fmt(dimZ)} × ${fmt(dimY)} ${unitInfo.label}`
+                    : `L ${fmt(dimX)} · W ${fmt(dimZ)} ${unitInfo.label}`;
+                  fields = [
+                    { key: 'len', shortLabel: 'L', fullLabel: 'Length', axisIdx: 0, color: 'text-rose-500', valueMeters: dimX, toTargetDim: (v) => v },
+                    { key: 'wid', shortLabel: 'W', fullLabel: 'Width', axisIdx: 2, color: 'text-sky-500', valueMeters: dimZ, toTargetDim: (v) => v },
+                  ];
+                  if (cs?.isConverted) {
+                    fields.push({ key: 'hgt', shortLabel: 'H', fullLabel: 'Height', axisIdx: 1, color: 'text-emerald-500', valueMeters: dimY, toTargetDim: (v) => v });
+                  }
+                } else {
+                  subtitle = 'Size (L / H / W)';
+                  readout = `${fmt(dimX)} × ${fmt(dimY)} × ${fmt(dimZ)} ${unitInfo.label}`;
+                  fields = [
+                    { key: 'len', shortLabel: 'L', fullLabel: 'Length (X)', axisIdx: 0, color: 'text-rose-500', valueMeters: dimX, toTargetDim: (v) => v },
+                    { key: 'hgt', shortLabel: 'H', fullLabel: 'Height (Y)', axisIdx: 1, color: 'text-emerald-500', valueMeters: dimY, toTargetDim: (v) => v },
+                    { key: 'wid', shortLabel: 'W', fullLabel: 'Width (Z)', axisIdx: 2, color: 'text-sky-500', valueMeters: dimZ, toTargetDim: (v) => v },
+                  ];
+                }
+
+                const gridColsClass =
+                  fields.length === 1
+                    ? 'grid-cols-1'
+                    : fields.length === 2
+                    ? 'grid-cols-2'
+                    : 'grid-cols-3';
+
+                return (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[9.5px] opacity-65">
+                      <span>{subtitle}</span>
+                      <span className="tabular-nums">{readout}</span>
+                    </div>
+                    <div className={`grid ${gridColsClass} gap-1`}>
+                      {fields.map((f) => {
+                        const isFlatAxis = f.valueMeters <= 1e-5;
+                        return (
+                          <div key={f.key} className="space-y-0.5">
+                            {fields.length <= 2 && (
+                              <div className="text-[9px] opacity-60 truncate">{f.fullLabel}</div>
+                            )}
+                            <DimensionInput
+                              axisLabel={f.shortLabel}
+                              axisColorClass={f.color}
+                              value={f.valueMeters * unitInfo.factor}
+                              step={unitInfo.step}
+                              disabled={isFlatAxis}
+                              inputBg={inputBg}
+                              tooltip={
+                                isFlatAxis
+                                  ? `${f.fullLabel} has 0 thickness`
+                                  : `${f.fullLabel} in ${unitInfo.label}`
+                              }
+                              onCommit={(valInUnit) =>
+                                onUpdateDimensionNumeric(
+                                  f.axisIdx,
+                                  f.toTargetDim(valInUnit / unitInfo.factor),
+                                  lockDimensions
+                                )
+                              }
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {(
                 [
-                  { key: 'pos', label: 'Position', vals: selectedObject.position, mult: unitInfo.factor, step: unitInfo.step },
                   { key: 'rot', label: 'Rotation °', vals: selectedObject.rotationDeg, mult: 1, step: 1 },
                   { key: 'scale', label: 'Scale', vals: selectedObject.scale, mult: 1, step: 0.05 },
-                ] as { key: 'pos' | 'rot' | 'scale'; label: string; vals: [number, number, number]; mult: number; step: number }[]
+                ] as { key: 'rot' | 'scale'; label: string; vals: [number, number, number]; mult: number; step: number }[]
               ).map((row) => (
-                <div key={row.key} className="space-y-1">
+                <div key={row.key} className="space-y-1 pt-0.5">
                   <div className="text-[9.5px] opacity-60">{row.label}</div>
                   <div className="grid grid-cols-3 gap-1">
                     {(['X', 'Y', 'Z'] as const).map((axis, idx) => (

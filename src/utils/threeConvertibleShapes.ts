@@ -678,15 +678,21 @@ export function buildConvertibleShapeGeometry(data: ConvertibleShapeData): {
     }
   } else {
     // 3D Extrude Mode (with optional bevel)
-    const depth = Math.max(0.04, data.extrudeDepth);
+    const depth = Math.max(0.001, data.extrudeDepth);
     const bevelOn = data.bevelEnabled && data.bevelSize > 0.002 && data.bevelThickness > 0.002;
+    const effBevelThickness = bevelOn
+      ? Math.min(Math.max(0.001, data.bevelThickness), Math.max(0.001, depth * 0.45))
+      : 0;
+    const effBevelSize = bevelOn
+      ? Math.min(Math.max(0.001, data.bevelSize), Math.max(0.001, depth * 0.45))
+      : 0;
     geometry = new THREE.ExtrudeGeometry(shapes, {
       depth,
       steps: 1,
       curveSegments: segs,
       bevelEnabled: bevelOn,
-      bevelThickness: bevelOn ? Math.max(0.005, data.bevelThickness) : 0,
-      bevelSize: bevelOn ? Math.max(0.005, data.bevelSize) : 0,
+      bevelThickness: effBevelThickness,
+      bevelSize: effBevelSize,
       bevelSegments: bevelOn ? Math.max(1, Math.min(6, Math.round(data.bevelSegments))) : 1,
     });
   }

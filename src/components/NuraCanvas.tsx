@@ -1655,6 +1655,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     | null
   >(null);
   const [cropDraftRect, setCropDraftRect] = useState<CropRegion | null>(null);
+  const cropSelectedTargetsRef = useRef<fabric.FabricObject[]>([]);
   const knifeStartRef = useRef<{ x: number; y: number } | null>(null);
   const [knifePreviewLine, setKnifePreviewLine] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const eraserTrailRef = useRef<{ x: number; y: number }[] | null>(null);
@@ -3522,6 +3523,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     }
     if (activeTool !== 'crop') {
       cropDragRef.current = null;
+      cropSelectedTargetsRef.current = [];
       setCropDraftRect(null);
       if (cropToolsConfigRef.current?.cropRegion) {
         onUpdateCropToolsConfig?.({ cropRegion: null });
@@ -3937,6 +3939,18 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       });
 
       if (isValidSelection && curSelected) {
+        const rawMembers: fabric.FabricObject[] =
+          curSelected.type === 'activeselection' && typeof (curSelected as any).getObjects === 'function'
+            ? [...((curSelected as any).getObjects() as fabric.FabricObject[])]
+            : [curSelected];
+        cropSelectedTargetsRef.current = rawMembers.filter(
+          (o) =>
+            o &&
+            o.visible !== false &&
+            !(o as any).excludeFromExport &&
+            !(o as any).isDimension &&
+            !(o as any).isGuideline
+        );
         curSelected.set({
           selectable: false,
           evented: false,
@@ -3958,6 +3972,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         }
         canvas.setActiveObject(curSelected);
       } else {
+        cropSelectedTargetsRef.current = [];
         canvas.discardActiveObject();
       }
       canvas.requestRenderAll();
@@ -4158,15 +4173,19 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
 
       // CorelDRAW behavior: if specific object(s) are selected, crop ONLY those object(s)
       // and leave every other unselected object on the canvas completely untouched.
+      // Fabric.js discards activeObject during mousedown when objects have selectable: false,
+      // so we fall back to cropSelectedTargetsRef which preserves the user's crop scope.
       const activeObj = canvas.getActiveObject();
+      const canvasObjectsSet = new Set(canvas.getObjects());
       const rawSelectedList: fabric.FabricObject[] = activeObj
         ? activeObj.type === 'activeselection' && typeof (activeObj as any).getObjects === 'function'
           ? [...((activeObj as any).getObjects() as fabric.FabricObject[])]
           : [activeObj]
-        : [];
+        : cropSelectedTargetsRef.current;
       const selectedTargets = rawSelectedList.filter(
         (o) =>
           o &&
+          canvasObjectsSet.has(o) &&
           o.visible !== false &&
           !(o as any).excludeFromExport &&
           !(o as any).isDimension &&
@@ -4216,6 +4235,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
       }
 
       cropDragRef.current = null;
+      cropSelectedTargetsRef.current = [];
       setCropDraftRect(null);
       onUpdateCropToolsConfig?.({ cropRegion: null });
 
@@ -5095,6 +5115,24 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
 
       // Interactive Crop Tool (Create marquee, Drag to Move, or Drag 8 Handles to Resize)
       if (activeTool === 'crop') {
+        const curActiveObj = canvas.getActiveObject();
+        if (curActiveObj) {
+          const members: fabric.FabricObject[] =
+            curActiveObj.type === 'activeselection' && typeof (curActiveObj as any).getObjects === 'function'
+              ? [...((curActiveObj as any).getObjects() as fabric.FabricObject[])]
+              : [curActiveObj];
+          const validMembers = members.filter(
+            (o) =>
+              o &&
+              o.visible !== false &&
+              !(o as any).excludeFromExport &&
+              !(o as any).isDimension &&
+              !(o as any).isGuideline
+          );
+          if (validMembers.length > 0) {
+            cropSelectedTargetsRef.current = validMembers;
+          }
+        }
         const curRegion = cropToolsConfigRef.current?.cropRegion;
         const tol = 10 / curZoom;
         if (curRegion) {
@@ -9653,6 +9691,32 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         cropDragRef.current = null;
         const evt = opt.e as MouseEvent;
         const endPt = canvas.getScenePoint(evt);
+        const restoreCropSelectionVisual = () => {
+          if (canvas.getActiveObject()) return;
+          const allSet = new Set(canvas.getObjects());
+          const saved = cropSelectedTargetsRef.current.filter(
+            (o) =>
+              o &&
+              allSet.has(o) &&
+              o.visible !== false &&
+              !(o as any).excludeFromExport &&
+              !(o as any).isDimension &&
+              !(o as any).isGuideline
+          );
+          if (saved.length === 1) {
+            saved[0].set({ hasControls: false, hasBorders: true, lockMovementX: true, lockMovementY: true });
+            canvas.setActiveObject(saved[0]);
+            onSelectionChange(saved[0]);
+          } else if (saved.length > 1) {
+            saved.forEach((o) =>
+              o.set({ hasControls: false, lockMovementX: true, lockMovementY: true })
+            );
+            const multi = new fabric.ActiveSelection(saved, { canvas });
+            multi.set({ hasControls: false, hasBorders: true, lockMovementX: true, lockMovementY: true });
+            canvas.setActiveObject(multi);
+            onSelectionChange(multi);
+          }
+        };
         if (drag.mode === 'create') {
           const left = Math.min(drag.startX, endPt.x);
           const top = Math.min(drag.startY, endPt.y);
@@ -9662,6 +9726,7 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           setCropDraftRect(null);
           if (width >= 10 && height >= 10 && dragDist >= 6) {
             onUpdateCropToolsConfig?.({ cropRegion: { x: left, y: top, width, height } });
+            restoreCropSelectionVisual();
           } else {
             onUpdateCropToolsConfig?.({ cropRegion: null });
             // Simple click (not drag) when no crop marquee was active -> select/toggle target object
@@ -9678,13 +9743,18 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
 
               if (validHit) {
                 if (evt.shiftKey) {
-                  const prevObjs = canvas.getActiveObjects().filter(
+                  const baseObjs =
+                    canvas.getActiveObjects().length > 0
+                      ? canvas.getActiveObjects()
+                      : cropSelectedTargetsRef.current;
+                  const prevObjs = baseObjs.filter(
                     (o) => !(o as any).isDimension && !(o as any).isGuideline
                   );
                   const exists = prevObjs.includes(validHit);
                   const nextObjs = exists
                     ? prevObjs.filter((o) => o !== validHit)
                     : [...prevObjs, validHit];
+                  cropSelectedTargetsRef.current = nextObjs;
                   canvas.discardActiveObject();
                   if (nextObjs.length === 1) {
                     nextObjs[0].set({ hasControls: false, hasBorders: true, lockMovementX: true, lockMovementY: true });
@@ -9702,17 +9772,25 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                     onSelectionChange(null);
                   }
                 } else {
+                  cropSelectedTargetsRef.current = [validHit];
                   validHit.set({ hasControls: false, hasBorders: true, lockMovementX: true, lockMovementY: true });
                   canvas.setActiveObject(validHit);
                   onSelectionChange(validHit);
                 }
               } else {
+                cropSelectedTargetsRef.current = [];
                 canvas.discardActiveObject();
                 onSelectionChange(null);
               }
               canvas.requestRenderAll();
+            } else {
+              restoreCropSelectionVisual();
+              canvas.requestRenderAll();
             }
           }
+        } else {
+          restoreCropSelectionVisual();
+          canvas.requestRenderAll();
         }
         return;
       }
