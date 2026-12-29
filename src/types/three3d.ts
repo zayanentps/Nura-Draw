@@ -260,6 +260,9 @@ export interface SceneObjectSummary {
   rotationDeg: [number, number, number];
   scale: [number, number, number];
   dimensions: [number, number, number];
+  boxRadius?: number;
+  segmentsH?: number;
+  segmentsV?: number;
   modifiers: ModifierItem[];
   materialConfig: Material3DConfig;
   convertibleShape?: ConvertibleShapeData | null;
@@ -306,6 +309,21 @@ export type MeshEditCommand =
   | 'loop_select'
   | 'create_shape_from_edges'
   | 'detach_element';
+
+export type InsetMode = 'boundary' | 'individual';
+export type WeldMode = 'distance' | 'center';
+
+export interface MeshEditOptions {
+  amount?: number;
+  depth?: number;
+  insetMode?: InsetMode;
+  axis?: 'x' | 'y' | 'z';
+  ratio?: number;
+  segments?: number;
+  weldMode?: WeldMode;
+  weldThreshold?: number;
+  twist?: number;
+}
 
 export interface Studio3DRibbonState {
   sceneObjects: SceneObjectSummary[];

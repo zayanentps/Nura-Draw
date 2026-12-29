@@ -119,6 +119,22 @@ export function detectLogicalFace(
   const triCount = getGeometryTriangleCount(geo);
   if (hitFaceIndex < 0 || hitFaceIndex >= triCount) return null;
 
+  // Respect exact stored polygon regions from Inset so inner cap vs border frame stay cleanly selectable
+  const storedRegions = geo.userData?.insetRegions as
+    | { triIndices: number[]; label: string }[]
+    | undefined;
+  if (Array.isArray(storedRegions) && storedRegions.length > 0) {
+    for (const reg of storedRegions) {
+      if (reg.triIndices.includes(hitFaceIndex)) {
+        const valid = reg.triIndices.filter((t) => t >= 0 && t < triCount);
+        if (valid.length > 0) {
+          valid.sort((a, b) => a - b);
+          return { triIndices: valid, label: reg.label };
+        }
+      }
+    }
+  }
+
   const seedVerts = getTriVertexIndices(geo, hitFaceIndex);
   if (!seedVerts) return null;
   if (!computeTriangleNormalAndVertex(pos, seedVerts[0], seedVerts[1], seedVerts[2], _seedNormal, _seedPoint)) {
@@ -469,5 +485,58 @@ export function buildFaceHighlightGeometry(
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(positions.subarray(0, ptr), 3));
   out.computeVertexNormals();
+  return out;
+}
+
+/**
+ * Builds world-space LineSegments containing ONLY the outer boundary perimeter edges
+ * of `triIndices` (excludes internal triangulation diagonals for crisp 3ds Max-style face outlines).
+ */
+export function buildFaceBoundarySegments(
+  mesh: THREE.Mesh,
+  triIndices: number[]
+): THREE.BufferGeometry | null {
+  const geo = mesh.geometry;
+  const pos = geo?.getAttribute('position');
+  if (!pos || triIndices.length === 0) return null;
+
+  mesh.updateMatrixWorld(true);
+  const edgeMap = new Map<string, { count: number; a: THREE.Vector3; b: THREE.Vector3 }>();
+
+  for (let i = 0; i < triIndices.length; i++) {
+    const verts = getTriVertexIndices(geo, triIndices[i]);
+    if (!verts) continue;
+    const keys = [
+      quantizeVertexKey(pos, verts[0]),
+      quantizeVertexKey(pos, verts[1]),
+      quantizeVertexKey(pos, verts[2]),
+    ];
+    for (let k = 0; k < 3; k++) {
+      const k2 = (k + 1) % 3;
+      const ka = keys[k];
+      const kb = keys[k2];
+      if (ka === kb) continue;
+      const ek = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+      const existing = edgeMap.get(ek);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        const pa = new THREE.Vector3().fromBufferAttribute(pos, verts[k]).applyMatrix4(mesh.matrixWorld);
+        const pb = new THREE.Vector3().fromBufferAttribute(pos, verts[k2]).applyMatrix4(mesh.matrixWorld);
+        edgeMap.set(ek, { count: 1, a: pa, b: pb });
+      }
+    }
+  }
+
+  const coords: number[] = [];
+  for (const entry of edgeMap.values()) {
+    if (entry.count === 1) {
+      coords.push(entry.a.x, entry.a.y, entry.a.z, entry.b.x, entry.b.y, entry.b.z);
+    }
+  }
+
+  if (coords.length === 0) return null;
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(coords, 3));
   return out;
 }

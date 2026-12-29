@@ -10344,7 +10344,7 @@ export default function App() {
           onImport3DFile: (file: File) => studio3DRef.current?.importModelFile(file),
           onExportModel: (fmt: 'obj' | 'stl' | 'glb' | 'gltf' | 'png') =>
             studio3DRef.current?.exportModel(fmt),
-          onRunMeshEdit: (cmd: import('./types/three3d').MeshEditCommand, opts?: { amount?: number; axis?: 'x' | 'y' | 'z'; ratio?: number }) =>
+          onRunMeshEdit: (cmd: import('./types/three3d').MeshEditCommand, opts?: import('./types/three3d').MeshEditOptions) =>
             studio3DRef.current?.runMeshEdit(cmd, opts),
           onSetPivot: (target: import('./types/three3d').PivotTarget) =>
             studio3DRef.current?.setPivot(target),

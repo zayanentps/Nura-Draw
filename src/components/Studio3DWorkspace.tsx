@@ -21,7 +21,7 @@ import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
-import { Box } from 'lucide-react';
+import { Box, Check, ChevronDown, ChevronUp, X } from 'lucide-react';
 import { ThemeMode } from '../types';
 import {
   AxisLock,
@@ -31,10 +31,12 @@ import {
   ConvertibleShapeKind,
   Custom3DTrayItem,
   EnvironmentPresetId,
+  InsetMode,
   Light3DKind,
   Material3DConfig,
   MaterialPresetId,
   MeshEditCommand,
+  MeshEditOptions,
   ModifierItem,
   ModifierType,
   OutlinerTabId,
@@ -68,8 +70,10 @@ import {
   applyModifierStackToGeometry,
   buildCompositeAssemblyGroup,
   createBaseGeometryForPrimitive,
+  createBoxGeometryWithRadius,
   createDefaultModifier,
   createExtrudedGeometryFromFabricObject,
+  getPrimitiveSegmentSpec,
   placeObjectOnGround,
 } from '../utils/threeModifiers';
 import {
@@ -81,6 +85,7 @@ import {
 import {
   SelectedFaceTarget,
   applyMaterialToMeshFaces,
+  buildFaceBoundarySegments,
   buildFaceHighlightGeometry,
   clearMeshFaceMaterials,
   detectLogicalFace,
@@ -88,9 +93,9 @@ import {
   getMeshFaceMaterialConfig,
 } from '../utils/threeFaceGroups';
 import {
-  bevelEditGeometry,
+  bevelEditGeometryDetailed,
   breakVerticesGeometry,
-  bridgeFillGeometry,
+  bridgeFillGeometryDetailed,
   capBorderGeometry,
   connectEdgesGeometry,
   deleteFacesGeometry,
@@ -99,11 +104,13 @@ import {
   extractConnectedElements,
   extractUniqueEdges,
   extractUniqueVertices,
-  extrudeGeometryFaces,
+  extrudeEdgesGeometry,
+  extrudeGeometryFacesDetailed,
+  extrudeVerticesGeometry,
   flipNormalsGeometry,
-  insetGeometryFaces,
+  insetGeometryFacesDetailed,
   loopCutGeometry,
-  mergeWeldGeometry,
+  mergeWeldGeometryDetailed,
   shiftGeometryOrigin,
 } from '../utils/threeMeshEdit';
 
@@ -130,7 +137,7 @@ export interface Studio3DWorkspaceHandle {
   selectObjectById: (id: string) => void;
   setSelectionLevel: (level: SelectionLevel) => void;
   clearFaceSelection: () => void;
-  runMeshEdit: (cmd: MeshEditCommand, opts?: { amount?: number; axis?: 'x' | 'y' | 'z'; ratio?: number }) => void;
+  runMeshEdit: (cmd: MeshEditCommand, opts?: MeshEditOptions) => void;
   setPivot: (target: PivotTarget) => void;
   undo: () => void;
   redo: () => void;
@@ -401,6 +408,10 @@ interface HistorySnapshotEntry {
     materialConfig: Material3DConfig;
     modifiers: ModifierItem[];
     convertibleShape?: ConvertibleShapeData | null;
+    boxRadius?: number;
+    boxBaseSize?: [number, number, number];
+    segmentsH?: number;
+    segmentsV?: number;
   }[];
 }
 
@@ -519,6 +530,102 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
     } | null>(null);
     const cursorPosRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
     const [cursorPos, setCursorPos] = useState<[number, number, number]>([0, 0, 0]);
+    const lastInsetOptsRef = useRef<MeshEditOptions>({
+      amount: 0.16,
+      depth: 0,
+      insetMode: 'boundary',
+    });
+    const lastExtrudeDistRef = useRef<number>(0.35);
+    const runMeshEditRef = useRef<((cmd: MeshEditCommand, opts?: MeshEditOptions) => void) | null>(null);
+    const [activeInset, setActiveInset] = useState<{
+      amount: number;
+      mode: InsetMode;
+      depth: number;
+      faceCount: number;
+      objectName: string;
+    } | null>(null);
+    const insetSessionRef = useRef<{
+      active: boolean;
+      amount: number;
+      mode: InsetMode;
+      depth: number;
+      mesh: THREE.Mesh | null;
+      rootObj: THREE.Object3D | null;
+      triIndices: number[];
+    }>({
+      active: false,
+      amount: 0.16,
+      mode: 'boundary',
+      depth: 0,
+      mesh: null,
+      rootObj: null,
+      triIndices: [],
+    });
+    const insetHudRef = useRef<HTMLDivElement | null>(null);
+    const insetDragRef = useRef<{
+      active: boolean;
+      startX: number;
+      startY: number;
+      startAmount: number;
+      faceCenterScreenX: number;
+      faceCenterScreenY: number;
+      startDistToCenter: number;
+      hasCenter: boolean;
+    }>({
+      active: false,
+      startX: 0,
+      startY: 0,
+      startAmount: 0.16,
+      faceCenterScreenX: 0,
+      faceCenterScreenY: 0,
+      startDistToCenter: 0,
+      hasCenter: false,
+    });
+    const applyActiveInsetRef = useRef<(() => void) | null>(null);
+    const cancelActiveInsetRef = useRef<(() => void) | null>(null);
+    const startInsetModeRef = useRef<((opts?: MeshEditOptions) => void) | null>(null);
+
+    const [activeExtrude, setActiveExtrude] = useState<{
+      amount: number;
+      faceCount: number;
+      objectName: string;
+    } | null>(null);
+    const extrudeSessionRef = useRef<{
+      active: boolean;
+      amount: number;
+      mesh: THREE.Mesh | null;
+      rootObj: THREE.Object3D | null;
+      triIndices: number[];
+    }>({
+      active: false,
+      amount: 0.35,
+      mesh: null,
+      rootObj: null,
+      triIndices: [],
+    });
+    const extrudeHudRef = useRef<HTMLDivElement | null>(null);
+    const extrudeDragRef = useRef<{
+      active: boolean;
+      dragged: boolean;
+      startX: number;
+      startY: number;
+      startAmount: number;
+      dirX: number;
+      dirY: number;
+      metersPerPx: number;
+    }>({
+      active: false,
+      dragged: false,
+      startX: 0,
+      startY: 0,
+      startAmount: 0.35,
+      dirX: 0,
+      dirY: -1,
+      metersPerPx: 0.006,
+    });
+    const applyActiveExtrudeRef = useRef<(() => void) | null>(null);
+    const cancelActiveExtrudeRef = useRef<(() => void) | null>(null);
+    const startExtrudeModeRef = useRef<((opts?: MeshEditOptions) => void) | null>(null);
 
     // Phase 6: Dynamic Lights, Environment, HDRI, Shadows & Camera DOF
     const [lightsSummary, setLightsSummary] = useState<SceneLightSummary[]>([]);
@@ -684,6 +791,10 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       syncSelectionHelpers: () => void;
       syncFaceHighlights: () => void;
       syncEditOverlays: () => void;
+      syncInsetPreview: () => void;
+      updateInsetHudPos: () => void;
+      syncExtrudePreview: () => void;
+      updateExtrudeHudPos: () => void;
       objectCounter: number;
     } | null>(null);
 
@@ -713,6 +824,12 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
             convertibleShape: child.userData.convertibleShape
               ? { ...child.userData.convertibleShape }
               : null,
+            boxRadius:
+              child.userData.kind === 'cube' && typeof child.userData.boxRadius === 'number'
+                ? child.userData.boxRadius
+                : 0,
+            segmentsH: typeof child.userData.segmentsH === 'number' ? child.userData.segmentsH : undefined,
+            segmentsV: typeof child.userData.segmentsV === 'number' ? child.userData.segmentsV : undefined,
           };
         }),
       };
@@ -793,6 +910,24 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
             Number(dimY.toFixed(4)),
             Number(dimZ.toFixed(4)),
           ],
+          boxRadius:
+            child.userData.kind === 'cube' && typeof child.userData.boxRadius === 'number'
+              ? Number(child.userData.boxRadius.toFixed(4))
+              : 0,
+          segmentsH: (() => {
+            const spec = getPrimitiveSegmentSpec(child.userData.kind);
+            if (!spec) return undefined;
+            return typeof child.userData.segmentsH === 'number'
+              ? child.userData.segmentsH
+              : spec.defaultH;
+          })(),
+          segmentsV: (() => {
+            const spec = getPrimitiveSegmentSpec(child.userData.kind);
+            if (!spec) return undefined;
+            return typeof child.userData.segmentsV === 'number'
+              ? child.userData.segmentsV
+              : spec.defaultV;
+          })(),
           modifiers: modifiers.map((m) => ({ ...m })),
           materialConfig: { ...materialConfig },
           convertibleShape: child.userData.convertibleShape
@@ -1382,6 +1517,193 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       [applyConvertibleShapeDataToObject]
     );
 
+    const applyBoxRadiusToObject = useCallback(
+      (
+        obj: THREE.Object3D,
+        radiusMeters: number,
+        skipSync = false,
+        overrideBaseSize?: [number, number, number]
+      ) => {
+        const eng = engineRef.current;
+        if (!eng || !(obj instanceof THREE.Mesh) || obj.userData.kind !== 'cube') return;
+
+        let w: number;
+        let h: number;
+        let d: number;
+        const signX = obj.scale.x < 0 ? -1 : 1;
+        const signY = obj.scale.y < 0 ? -1 : 1;
+        const signZ = obj.scale.z < 0 ? -1 : 1;
+
+        if (overrideBaseSize) {
+          w = Math.max(0.001, overrideBaseSize[0]);
+          h = Math.max(0.001, overrideBaseSize[1]);
+          d = Math.max(0.001, overrideBaseSize[2]);
+        } else {
+          // Measure unmodified baseGeometry so active modifiers (Array/Mirror/etc.) never distort box dimensions
+          const prevBaseGeo =
+            (obj.userData.baseGeometry as THREE.BufferGeometry | undefined) || obj.geometry;
+          if (!prevBaseGeo.boundingBox) prevBaseGeo.computeBoundingBox();
+          const curBase = new THREE.Vector3(1.4, 1.4, 1.4);
+          if (prevBaseGeo.boundingBox) {
+            prevBaseGeo.boundingBox.getSize(curBase);
+          }
+          const sx = Math.max(0.005, Math.abs(obj.scale.x));
+          const sy = Math.max(0.005, Math.abs(obj.scale.y));
+          const sz = Math.max(0.005, Math.abs(obj.scale.z));
+          w = Math.max(0.001, curBase.x * sx);
+          h = Math.max(0.001, curBase.y * sy);
+          d = Math.max(0.001, curBase.z * sz);
+          obj.scale.set(signX, signY, signZ);
+        }
+
+        const maxR = Math.min(w, h, d) * 0.49;
+        const clampedR = Math.max(0, Math.min(Number.isFinite(radiusMeters) ? radiusMeters : 0, maxR));
+        obj.userData.boxRadius = clampedR;
+
+        const cubeSpec = getPrimitiveSegmentSpec('cube');
+        const cubeSegH =
+          typeof obj.userData.segmentsH === 'number' ? obj.userData.segmentsH : cubeSpec?.defaultH ?? 8;
+        const cubeSegV =
+          typeof obj.userData.segmentsV === 'number' ? obj.userData.segmentsV : cubeSpec?.defaultV ?? 8;
+        const newBaseGeo = createBoxGeometryWithRadius(w, h, d, clampedR, cubeSegH, cubeSegV);
+        const prevBase = obj.userData.baseGeometry as THREE.BufferGeometry | undefined;
+        const modifiers: ModifierItem[] = Array.isArray(obj.userData.modifiers)
+          ? obj.userData.modifiers
+          : [];
+        const resolver = resolveBooleanTargetFor(obj);
+        const nextGeo =
+          modifiers.length > 0
+            ? applyModifierStackToGeometry(newBaseGeo, modifiers, resolver)
+            : newBaseGeo.clone();
+
+        const oldGeo = obj.geometry;
+        obj.userData.baseGeometry = newBaseGeo;
+        obj.geometry = nextGeo;
+        obj.updateMatrixWorld(true);
+
+        // Keep linked instances synchronized
+        const igid = obj.userData.instanceGroupId as string | undefined;
+        if (igid) {
+          for (const other of getAllSceneStudioObjects(eng.userRoot)) {
+            if (other !== obj && other instanceof THREE.Mesh && other.userData.instanceGroupId === igid) {
+              other.userData.boxRadius = clampedR;
+              other.userData.baseGeometry = newBaseGeo;
+              other.geometry = nextGeo;
+              other.scale.set(signX, signY, signZ);
+            }
+          }
+        }
+
+        if (prevBase && prevBase !== newBaseGeo) {
+          prevBase.dispose();
+        }
+        if (oldGeo && oldGeo !== prevBase && oldGeo !== nextGeo) {
+          oldGeo.dispose();
+        }
+
+        if (!skipSync) {
+          eng.syncSelectionHelpers();
+          eng.syncFaceHighlights();
+          eng.syncEditOverlays();
+          syncSceneSummary();
+          eng.requestRender();
+        }
+      },
+      [resolveBooleanTargetFor, syncSceneSummary]
+    );
+
+    const handleUpdateBoxRadius = useCallback(
+      (id: string, radiusMeters: number) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const obj = findStudioObjectById(eng.userRoot, id);
+        if (!obj || obj.userData.kind !== 'cube') return;
+        applyBoxRadiusToObject(obj, radiusMeters);
+      },
+      [applyBoxRadiusToObject]
+    );
+
+    const applyObjectSegmentsToObject = useCallback(
+      (obj: THREE.Object3D, nextH: number, nextV: number, skipSync = false) => {
+        const eng = engineRef.current;
+        if (!eng || !(obj instanceof THREE.Mesh)) return;
+        const kind = obj.userData.kind as string | undefined;
+        const spec = getPrimitiveSegmentSpec(kind);
+        if (!spec || !kind) return;
+
+        const clampedH = Math.max(spec.minH, Math.min(spec.maxH, Math.round(nextH)));
+        const clampedV = Math.max(spec.minV, Math.min(spec.maxV, Math.round(nextV)));
+        obj.userData.segmentsH = clampedH;
+        obj.userData.segmentsV = clampedV;
+
+        if (kind === 'cube') {
+          const curR = typeof obj.userData.boxRadius === 'number' ? obj.userData.boxRadius : 0;
+          applyBoxRadiusToObject(obj, curR, skipSync);
+          return;
+        }
+
+        const newBaseGeo = createBaseGeometryForPrimitive(
+          kind as Exclude<Primitive3DKind, 'arch_column' | 'studio_lamp' | 'gear_assembly'>,
+          { segmentsH: clampedH, segmentsV: clampedV }
+        );
+        const prevBase = obj.userData.baseGeometry as THREE.BufferGeometry | undefined;
+        const modifiers: ModifierItem[] = Array.isArray(obj.userData.modifiers)
+          ? obj.userData.modifiers
+          : [];
+        const resolver = resolveBooleanTargetFor(obj);
+        const nextGeo =
+          modifiers.length > 0
+            ? applyModifierStackToGeometry(newBaseGeo, modifiers, resolver)
+            : newBaseGeo.clone();
+
+        const oldGeo = obj.geometry;
+        obj.userData.baseGeometry = newBaseGeo;
+        obj.geometry = nextGeo;
+        obj.updateMatrixWorld(true);
+
+        // Keep linked instances synchronized
+        const igid = obj.userData.instanceGroupId as string | undefined;
+        if (igid) {
+          for (const other of getAllSceneStudioObjects(eng.userRoot)) {
+            if (other !== obj && other instanceof THREE.Mesh && other.userData.instanceGroupId === igid) {
+              other.userData.segmentsH = clampedH;
+              other.userData.segmentsV = clampedV;
+              other.userData.baseGeometry = newBaseGeo;
+              other.geometry = nextGeo;
+            }
+          }
+        }
+
+        if (prevBase && prevBase !== newBaseGeo) {
+          prevBase.dispose();
+        }
+        if (oldGeo && oldGeo !== prevBase && oldGeo !== nextGeo) {
+          oldGeo.dispose();
+        }
+
+        if (!skipSync) {
+          eng.syncSelectionHelpers();
+          eng.syncFaceHighlights();
+          eng.syncEditOverlays();
+          syncSceneSummary();
+          eng.requestRender();
+        }
+      },
+      [applyBoxRadiusToObject, resolveBooleanTargetFor, syncSceneSummary]
+    );
+
+    const handleUpdateObjectSegments = useCallback(
+      (id: string, segmentsH: number, segmentsV: number) => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const obj = findStudioObjectById(eng.userRoot, id);
+        if (!obj) return;
+        pushUndoSnapshot();
+        applyObjectSegmentsToObject(obj, segmentsH, segmentsV);
+      },
+      [applyObjectSegmentsToObject, pushUndoSnapshot]
+    );
+
     const handleSetConvertibleShapeMode = useCallback(
       (id: string | undefined, convertTo3D: boolean) => {
         const eng = engineRef.current;
@@ -1732,15 +2054,11 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
       });
-      const selectedFaceWireMat = new THREE.MeshBasicMaterial({
+      const selectedFaceWireMat = new THREE.LineBasicMaterial({
         color: 0xbae6fd,
-        wireframe: true,
-        opacity: 0.55,
         transparent: true,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -3,
-        polygonOffsetUnits: -3,
+        opacity: 0.95,
+        depthTest: false,
       });
       const hoverFaceFillMat = new THREE.MeshBasicMaterial({
         color: 0x38bdf8,
@@ -1756,7 +2074,10 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       const selectedFaceMesh = new THREE.Mesh(new THREE.BufferGeometry(), selectedFaceFillMat);
       selectedFaceMesh.raycast = () => {};
       selectedFaceMesh.renderOrder = 10;
-      const selectedFaceWireMesh = new THREE.Mesh(new THREE.BufferGeometry(), selectedFaceWireMat);
+      const selectedFaceWireMesh = new THREE.LineSegments(
+        new THREE.BufferGeometry(),
+        selectedFaceWireMat
+      );
       selectedFaceWireMesh.raycast = () => {};
       selectedFaceWireMesh.renderOrder = 11;
       const hoverFaceMesh = new THREE.Mesh(new THREE.BufferGeometry(), hoverFaceFillMat);
@@ -1764,21 +2085,308 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       hoverFaceMesh.renderOrder = 9;
       faceHighlightGroup.add(hoverFaceMesh, selectedFaceMesh, selectedFaceWireMesh);
 
+      // Live Interactive Inset Outline & Ghost Preview (supports inside > 0 and outside < 0!)
+      const insetPreviewOutlineMat = new THREE.LineBasicMaterial({
+        color: 0x06b6d4,
+        transparent: true,
+        opacity: 0.98,
+        depthTest: false,
+      });
+      const insetPreviewLine = new THREE.LineSegments(
+        new THREE.BufferGeometry(),
+        insetPreviewOutlineMat
+      );
+      insetPreviewLine.raycast = () => {};
+      insetPreviewLine.renderOrder = 32;
+      insetPreviewLine.visible = false;
+
+      const insetPreviewFillMat = new THREE.MeshBasicMaterial({
+        color: 0x06b6d4,
+        transparent: true,
+        opacity: 0.22,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      });
+      const insetPreviewFill = new THREE.Mesh(
+        new THREE.BufferGeometry(),
+        insetPreviewFillMat
+      );
+      insetPreviewFill.raycast = () => {};
+      insetPreviewFill.renderOrder = 31;
+      insetPreviewFill.visible = false;
+      faceHighlightGroup.add(insetPreviewFill, insetPreviewLine);
+
+      const updateInsetHudPos = () => {
+        const hud = insetHudRef.current;
+        const sess = insetSessionRef.current;
+        if (!hud) return;
+        if (!sess.active || !sess.rootObj || !sess.rootObj.parent) {
+          hud.style.display = 'none';
+          return;
+        }
+        const eng = engineRef.current;
+        if (!eng) return;
+        const rect = renderer.domElement.getBoundingClientRect();
+        const box = new THREE.Box3().setFromObject(sess.rootObj);
+        if (box.isEmpty()) {
+          hud.style.display = 'none';
+          return;
+        }
+        const corners = [
+          new THREE.Vector3(box.min.x, box.min.y, box.min.z),
+          new THREE.Vector3(box.min.x, box.min.y, box.max.z),
+          new THREE.Vector3(box.min.x, box.max.y, box.min.z),
+          new THREE.Vector3(box.min.x, box.max.y, box.max.z),
+          new THREE.Vector3(box.max.x, box.min.y, box.min.z),
+          new THREE.Vector3(box.max.x, box.min.y, box.max.z),
+          new THREE.Vector3(box.max.x, box.max.y, box.min.z),
+          new THREE.Vector3(box.max.x, box.max.y, box.max.z),
+        ];
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        let anyVisible = false;
+        for (const c of corners) {
+          c.project(eng.camera);
+          if (c.z >= -1 && c.z <= 1) {
+            anyVisible = true;
+            const sx = (c.x * 0.5 + 0.5) * rect.width;
+            const sy = (-c.y * 0.5 + 0.5) * rect.height;
+            if (sx > maxX) maxX = sx;
+            if (sy < minY) minY = sy;
+            if (sy > maxY) maxY = sy;
+          }
+        }
+        if (!anyVisible) {
+          hud.style.display = 'none';
+          return;
+        }
+        const midY = (minY + maxY) * 0.5;
+        const hudWidth = 228;
+        const hudHeight = 116;
+        const left = Math.max(12, Math.min(rect.width - hudWidth - 12, maxX + 18));
+        const top = Math.max(12, Math.min(rect.height - hudHeight - 12, midY - hudHeight * 0.5));
+        hud.style.display = 'flex';
+        hud.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+      };
+
+      const syncInsetPreview = () => {
+        const sess = insetSessionRef.current;
+        insetPreviewLine.geometry?.dispose();
+        insetPreviewFill.geometry?.dispose();
+        if (!sess.active || !sess.mesh || !sess.mesh.parent || sess.triIndices.length === 0) {
+          insetPreviewLine.geometry = new THREE.BufferGeometry();
+          insetPreviewFill.geometry = new THREE.BufferGeometry();
+          insetPreviewLine.visible = false;
+          insetPreviewFill.visible = false;
+          updateInsetHudPos();
+          return;
+        }
+        const srcGeo: THREE.BufferGeometry =
+          (sess.mesh.userData.baseGeometry as THREE.BufferGeometry | undefined) || sess.mesh.geometry;
+        if (Math.abs(sess.amount) < 0.0005) {
+          insetPreviewLine.geometry = new THREE.BufferGeometry();
+          insetPreviewFill.geometry = new THREE.BufferGeometry();
+          insetPreviewLine.visible = false;
+          insetPreviewFill.visible = false;
+          updateInsetHudPos();
+          return;
+        }
+        const res = insetGeometryFacesDetailed(srcGeo, sess.triIndices, sess.amount, {
+          mode: sess.mode,
+          depth: sess.depth,
+        });
+        const isOut = sess.amount < 0;
+        const colorHex = isOut ? 0xf59e0b : 0x06b6d4;
+        insetPreviewOutlineMat.color.setHex(colorHex);
+        insetPreviewFillMat.color.setHex(colorHex);
+
+        const lineGeo = new THREE.BufferGeometry();
+        if (res.outlineSegments.length >= 6) {
+          lineGeo.setAttribute(
+            'position',
+            new THREE.Float32BufferAttribute(res.outlineSegments, 3)
+          );
+          insetPreviewLine.visible = true;
+        } else {
+          insetPreviewLine.visible = false;
+        }
+        insetPreviewLine.geometry = lineGeo;
+        sess.mesh.updateWorldMatrix(true, false);
+        insetPreviewLine.matrixAutoUpdate = false;
+        insetPreviewLine.matrix.copy(sess.mesh.matrixWorld);
+        insetPreviewLine.matrixWorldNeedsUpdate = true;
+
+        res.geometry.dispose();
+        insetPreviewFill.geometry = res.previewGeometry;
+        insetPreviewFill.matrixAutoUpdate = false;
+        insetPreviewFill.matrix.copy(sess.mesh.matrixWorld);
+        insetPreviewFill.matrixWorldNeedsUpdate = true;
+        insetPreviewFill.visible = true;
+        updateInsetHudPos();
+      };
+
+      // Live Interactive Face Extrude Outline & Ghost Preview (+ outward emerald / - inward rose)
+      const extrudePreviewOutlineMat = new THREE.LineBasicMaterial({
+        color: 0x10b981,
+        transparent: true,
+        opacity: 0.98,
+        depthTest: false,
+      });
+      const extrudePreviewLine = new THREE.LineSegments(
+        new THREE.BufferGeometry(),
+        extrudePreviewOutlineMat
+      );
+      extrudePreviewLine.raycast = () => {};
+      extrudePreviewLine.renderOrder = 32;
+      extrudePreviewLine.visible = false;
+
+      const extrudePreviewFillMat = new THREE.MeshBasicMaterial({
+        color: 0x10b981,
+        transparent: true,
+        opacity: 0.24,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      });
+      const extrudePreviewFill = new THREE.Mesh(
+        new THREE.BufferGeometry(),
+        extrudePreviewFillMat
+      );
+      extrudePreviewFill.raycast = () => {};
+      extrudePreviewFill.renderOrder = 31;
+      extrudePreviewFill.visible = false;
+      faceHighlightGroup.add(extrudePreviewFill, extrudePreviewLine);
+
+      const updateExtrudeHudPos = () => {
+        const hud = extrudeHudRef.current;
+        const sess = extrudeSessionRef.current;
+        if (!hud) return;
+        if (!sess.active || !sess.rootObj || !sess.rootObj.parent) {
+          hud.style.display = 'none';
+          return;
+        }
+        const eng = engineRef.current;
+        if (!eng) return;
+        const rect = renderer.domElement.getBoundingClientRect();
+        const box = new THREE.Box3().setFromObject(sess.rootObj);
+        if (box.isEmpty()) {
+          hud.style.display = 'none';
+          return;
+        }
+        const corners = [
+          new THREE.Vector3(box.min.x, box.min.y, box.min.z),
+          new THREE.Vector3(box.min.x, box.min.y, box.max.z),
+          new THREE.Vector3(box.min.x, box.max.y, box.min.z),
+          new THREE.Vector3(box.min.x, box.max.y, box.max.z),
+          new THREE.Vector3(box.max.x, box.min.y, box.min.z),
+          new THREE.Vector3(box.max.x, box.min.y, box.max.z),
+          new THREE.Vector3(box.max.x, box.max.y, box.min.z),
+          new THREE.Vector3(box.max.x, box.max.y, box.max.z),
+        ];
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        let anyVisible = false;
+        for (const c of corners) {
+          c.project(eng.camera);
+          if (c.z >= -1 && c.z <= 1) {
+            anyVisible = true;
+            const sx = (c.x * 0.5 + 0.5) * rect.width;
+            const sy = (-c.y * 0.5 + 0.5) * rect.height;
+            if (sx > maxX) maxX = sx;
+            if (sy < minY) minY = sy;
+            if (sy > maxY) maxY = sy;
+          }
+        }
+        if (!anyVisible) {
+          hud.style.display = 'none';
+          return;
+        }
+        const midY = (minY + maxY) * 0.5;
+        const hudWidth = 228;
+        const hudHeight = 112;
+        const left = Math.max(12, Math.min(rect.width - hudWidth - 12, maxX + 18));
+        const top = Math.max(12, Math.min(rect.height - hudHeight - 12, midY - hudHeight * 0.5));
+        hud.style.display = 'flex';
+        hud.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+      };
+
+      const syncExtrudePreview = () => {
+        const sess = extrudeSessionRef.current;
+        extrudePreviewLine.geometry?.dispose();
+        extrudePreviewFill.geometry?.dispose();
+        if (!sess.active || !sess.mesh || !sess.mesh.parent || sess.triIndices.length === 0) {
+          extrudePreviewLine.geometry = new THREE.BufferGeometry();
+          extrudePreviewFill.geometry = new THREE.BufferGeometry();
+          extrudePreviewLine.visible = false;
+          extrudePreviewFill.visible = false;
+          updateExtrudeHudPos();
+          return;
+        }
+        const srcGeo: THREE.BufferGeometry =
+          (sess.mesh.userData.baseGeometry as THREE.BufferGeometry | undefined) || sess.mesh.geometry;
+        if (Math.abs(sess.amount) < 0.0005) {
+          extrudePreviewLine.geometry = new THREE.BufferGeometry();
+          extrudePreviewFill.geometry = new THREE.BufferGeometry();
+          extrudePreviewLine.visible = false;
+          extrudePreviewFill.visible = false;
+          updateExtrudeHudPos();
+          return;
+        }
+        const res = extrudeGeometryFacesDetailed(srcGeo, sess.triIndices, sess.amount);
+        res.geometry.dispose();
+        const isIn = sess.amount < 0;
+        const colorHex = isIn ? 0xf43f5e : 0x10b981;
+        extrudePreviewOutlineMat.color.setHex(colorHex);
+        extrudePreviewFillMat.color.setHex(colorHex);
+
+        const lineGeo = new THREE.BufferGeometry();
+        if (res.outlineSegments.length >= 6) {
+          lineGeo.setAttribute(
+            'position',
+            new THREE.Float32BufferAttribute(res.outlineSegments, 3)
+          );
+          extrudePreviewLine.visible = true;
+        } else {
+          extrudePreviewLine.visible = false;
+        }
+        extrudePreviewLine.geometry = lineGeo;
+        sess.mesh.updateWorldMatrix(true, false);
+        extrudePreviewLine.matrixAutoUpdate = false;
+        extrudePreviewLine.matrix.copy(sess.mesh.matrixWorld);
+        extrudePreviewLine.matrixWorldNeedsUpdate = true;
+
+        extrudePreviewFill.geometry = res.previewGeometry;
+        extrudePreviewFill.matrixAutoUpdate = false;
+        extrudePreviewFill.matrix.copy(sess.mesh.matrixWorld);
+        extrudePreviewFill.matrixWorldNeedsUpdate = true;
+        extrudePreviewFill.visible = true;
+        updateExtrudeHudPos();
+      };
+
       const syncFaceHighlights = () => {
         const sel = selectedFaceRef.current;
         selectedFaceMesh.geometry?.dispose();
         selectedFaceWireMesh.geometry?.dispose();
         if (sel && sel.mesh.parent && sel.triIndices.length > 0) {
           const geo = buildFaceHighlightGeometry(sel.mesh, sel.triIndices);
+          const bGeo = buildFaceBoundarySegments(sel.mesh, sel.triIndices);
           if (geo) {
             selectedFaceMesh.geometry = geo;
-            selectedFaceWireMesh.geometry = geo.clone();
             selectedFaceMesh.visible = true;
-            selectedFaceWireMesh.visible = true;
           } else {
             selectedFaceMesh.geometry = new THREE.BufferGeometry();
-            selectedFaceWireMesh.geometry = new THREE.BufferGeometry();
             selectedFaceMesh.visible = false;
+          }
+          if (bGeo) {
+            selectedFaceWireMesh.geometry = bGeo;
+            selectedFaceWireMesh.visible = true;
+          } else {
+            selectedFaceWireMesh.geometry = new THREE.BufferGeometry();
             selectedFaceWireMesh.visible = false;
           }
         } else {
@@ -1882,6 +2490,17 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
               eLines.raycast = () => {};
               eLines.renderOrder = 6;
               editOverlayGroup.add(eLines);
+
+              const polyEdges = child.geometry.userData?.polyEdges as Float32Array | undefined;
+              if (polyEdges && polyEdges.length >= 6) {
+                const pGeo = new THREE.BufferGeometry();
+                pGeo.setAttribute('position', new THREE.BufferAttribute(polyEdges.slice(), 3));
+                const pLines = new THREE.LineSegments(pGeo, edgedFacesMat);
+                pLines.applyMatrix4(child.matrixWorld);
+                pLines.raycast = () => {};
+                pLines.renderOrder = 7;
+                editOverlayGroup.add(pLines);
+              }
             }
           });
         }
@@ -2109,6 +2728,10 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         syncSelectionHelpers,
         syncFaceHighlights,
         syncEditOverlays,
+        syncInsetPreview,
+        updateInsetHudPos,
+        syncExtrudePreview,
+        updateExtrudeHudPos,
         objectCounter: 0,
       };
 
@@ -2166,7 +2789,11 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       syncSceneSummary();
 
       // Orbit & Transform events
-      const handleOrbitChange = () => requestRender();
+      const handleOrbitChange = () => {
+        updateInsetHudPos();
+        updateExtrudeHudPos();
+        requestRender();
+      };
       const handleOrbitStart = () => {
         cameraAnimating = false;
         setActiveViewSynced('custom');
@@ -2354,6 +2981,99 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           boxActive = false;
           return;
         }
+        if (insetSessionRef.current.active && !e.shiftKey) {
+          const sess = insetSessionRef.current;
+          if (sess.mesh && sess.rootObj && sess.triIndices.length > 0) {
+            // Check if clicking on the mesh/face or empty viewport — drag smoothly adjusts inside/outside offset!
+            const eng = engineRef.current;
+            let fcX = 0;
+            let fcY = 0;
+            let hasCenter = false;
+            let startDist = 0;
+            if (eng) {
+              const rect = renderer.domElement.getBoundingClientRect();
+              const g = buildFaceHighlightGeometry(sess.mesh, sess.triIndices);
+              if (g) {
+                g.computeBoundingBox();
+                if (g.boundingBox) {
+                  const ctr = new THREE.Vector3();
+                  g.boundingBox.getCenter(ctr);
+                  ctr.project(eng.camera);
+                  fcX = rect.left + (ctr.x * 0.5 + 0.5) * rect.width;
+                  fcY = rect.top + (-ctr.y * 0.5 + 0.5) * rect.height;
+                  hasCenter = true;
+                  startDist = Math.hypot(e.clientX - fcX, e.clientY - fcY);
+                }
+                g.dispose();
+              }
+            }
+            insetDragRef.current = {
+              active: true,
+              startX: e.clientX,
+              startY: e.clientY,
+              startAmount: sess.amount,
+              faceCenterScreenX: fcX,
+              faceCenterScreenY: fcY,
+              startDistToCenter: startDist,
+              hasCenter,
+            };
+            orbit.enabled = false;
+            boxCandidate = false;
+            boxActive = false;
+            return;
+          }
+        }
+        if (extrudeSessionRef.current.active && !e.shiftKey) {
+          const sess = extrudeSessionRef.current;
+          if (sess.mesh && sess.rootObj && sess.triIndices.length > 0) {
+            const eng = engineRef.current;
+            let dirX = 0;
+            let dirY = -1;
+            let metersPerPx = 0.006;
+            if (eng) {
+              const srcGeo: THREE.BufferGeometry =
+                (sess.mesh.userData.baseGeometry as THREE.BufferGeometry | undefined) || sess.mesh.geometry;
+              const info = extrudeGeometryFacesDetailed(srcGeo, sess.triIndices, 0);
+              info.geometry.dispose();
+              info.previewGeometry.dispose();
+              sess.mesh.updateWorldMatrix(true, false);
+              const p0 = info.faceCenter.clone().applyMatrix4(sess.mesh.matrixWorld);
+              const p1 = info.faceCenter
+                .clone()
+                .add(info.avgNormal)
+                .applyMatrix4(sess.mesh.matrixWorld);
+              const rect = renderer.domElement.getBoundingClientRect();
+              p0.project(eng.camera);
+              p1.project(eng.camera);
+              const s0x = (p0.x * 0.5 + 0.5) * rect.width;
+              const s0y = (-p0.y * 0.5 + 0.5) * rect.height;
+              const s1x = (p1.x * 0.5 + 0.5) * rect.width;
+              const s1y = (-p1.y * 0.5 + 0.5) * rect.height;
+              const vx = s1x - s0x;
+              const vy = s1y - s0y;
+              const vlen = Math.hypot(vx, vy);
+              if (vlen > 6) {
+                dirX = vx / vlen;
+                dirY = vy / vlen;
+                metersPerPx = Math.max(0.001, Math.min(0.04, 1 / vlen));
+              }
+            }
+            extrudeDragRef.current = {
+              active: true,
+              dragged: false,
+              startX: e.clientX,
+              startY: e.clientY,
+              startAmount: sess.amount,
+              dirX,
+              dirY,
+              metersPerPx,
+            };
+            orbit.enabled = false;
+            boxCandidate = false;
+            boxActive = false;
+            return;
+          }
+        }
         if (isDraggingGizmo || (transform as any).axis !== null) return;
         boxCandidate = true;
         boxActive = false;
@@ -2414,6 +3134,49 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       };
 
       const onPointerMoveWindow = (e: PointerEvent) => {
+        // Live interactive Inset offset dragging (closer to center = +inside, farther outward = -outside!)
+        if (insetDragRef.current.active && insetSessionRef.current.active) {
+          const d = insetDragRef.current;
+          let deltaMeters = 0;
+          if (d.hasCenter) {
+            const curDist = Math.hypot(e.clientX - d.faceCenterScreenX, e.clientY - d.faceCenterScreenY);
+            // Moving inward toward face center increases positive inset; outward creates negative offset
+            deltaMeters = (d.startDistToCenter - curDist) * 0.0045;
+          } else {
+            deltaMeters = (e.clientX - d.startX) * 0.0045;
+          }
+          const nextAmt = Math.max(-2.5, Math.min(2.5, Number((d.startAmount + deltaMeters).toFixed(3))));
+          insetSessionRef.current.amount = nextAmt;
+          lastInsetOptsRef.current = {
+            ...lastInsetOptsRef.current,
+            amount: nextAmt,
+          };
+          syncInsetPreview();
+          setActiveInset((prev) => (prev ? { ...prev, amount: nextAmt } : null));
+          requestRender();
+          return;
+        }
+        // Live interactive Face Extrude dragging along projected world-space face normal
+        if (extrudeDragRef.current.active && extrudeSessionRef.current.active) {
+          const d = extrudeDragRef.current;
+          const dx = e.clientX - d.startX;
+          const dy = e.clientY - d.startY;
+          if (!d.dragged && Math.hypot(dx, dy) < 4) {
+            return;
+          }
+          d.dragged = true;
+          const projPx = dx * d.dirX + dy * d.dirY;
+          const nextAmt = Math.max(
+            -3.0,
+            Math.min(3.0, Number((d.startAmount + projPx * d.metersPerPx).toFixed(3)))
+          );
+          extrudeSessionRef.current.amount = nextAmt;
+          lastExtrudeDistRef.current = nextAmt;
+          syncExtrudePreview();
+          setActiveExtrude((prev) => (prev ? { ...prev, amount: nextAmt } : null));
+          requestRender();
+          return;
+        }
         // Live interactive 2D shape drawing on the viewport ground plane
         const drawPreview = drawPreviewRef.current;
         if (drawPreview && drawPreview.active) {
@@ -2524,6 +3287,26 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       };
 
       const onPointerUpWindow = (e: PointerEvent) => {
+        if (insetDragRef.current.active && e.button === 0) {
+          insetDragRef.current.active = false;
+          orbit.enabled = true;
+          return;
+        }
+        if (extrudeDragRef.current.active && e.button === 0) {
+          const wasDragged = extrudeDragRef.current.dragged;
+          extrudeDragRef.current.active = false;
+          extrudeDragRef.current.dragged = false;
+          orbit.enabled = true;
+          if (wasDragged) return;
+          // Simple click without drag -> fall through to pick/switch face!
+          boxCandidate = true;
+          boxActive = false;
+          boxStartX = e.clientX;
+          boxStartY = e.clientY;
+          boxCurX = e.clientX;
+          boxCurY = e.clientY;
+          boxShift = e.shiftKey;
+        }
         if (drawPreviewRef.current && drawPreviewRef.current.active && e.button === 0) {
           const preview = drawPreviewRef.current;
           drawPreviewRef.current = null;
@@ -2726,6 +3509,30 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
                 transform.detach();
                 syncSelectionHelpers();
                 syncFaceHighlights();
+                if (insetSessionRef.current.active) {
+                  insetSessionRef.current.mesh = hitMesh;
+                  insetSessionRef.current.rootObj = rootObj;
+                  insetSessionRef.current.triIndices = nextTris;
+                  syncInsetPreview();
+                  setActiveInset({
+                    amount: insetSessionRef.current.amount,
+                    mode: insetSessionRef.current.mode,
+                    depth: insetSessionRef.current.depth,
+                    faceCount: nextTris.length,
+                    objectName: rootObj.name || 'Object',
+                  });
+                }
+                if (extrudeSessionRef.current.active) {
+                  extrudeSessionRef.current.mesh = hitMesh;
+                  extrudeSessionRef.current.rootObj = rootObj;
+                  extrudeSessionRef.current.triIndices = nextTris;
+                  syncExtrudePreview();
+                  setActiveExtrude({
+                    amount: extrudeSessionRef.current.amount,
+                    faceCount: nextTris.length,
+                    objectName: rootObj.name || 'Object',
+                  });
+                }
                 syncSceneSummary();
                 requestRender();
               }
@@ -2735,6 +3542,16 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
             setSelectedFaceLabel(null);
             setSelectedFaceCount(0);
             setSelectedFaceMaterialConfig(null);
+            if (insetSessionRef.current.active) {
+              insetSessionRef.current.triIndices = [];
+              syncInsetPreview();
+              setActiveInset((prev) => (prev ? { ...prev, faceCount: 0 } : null));
+            }
+            if (extrudeSessionRef.current.active) {
+              extrudeSessionRef.current.triIndices = [];
+              syncExtrudePreview();
+              setActiveExtrude((prev) => (prev ? { ...prev, faceCount: 0 } : null));
+            }
             syncFaceHighlights();
             requestRender();
           }
@@ -3258,6 +4075,26 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
               applyConvertibleShapeDataToObject(obj, { ...item.convertibleShape });
             }
           }
+          if (obj instanceof THREE.Mesh) {
+            const segSpec = getPrimitiveSegmentSpec(obj.userData.kind);
+            if (segSpec) {
+              const prevH = typeof obj.userData.segmentsH === 'number' ? obj.userData.segmentsH : segSpec.defaultH;
+              const prevV = typeof obj.userData.segmentsV === 'number' ? obj.userData.segmentsV : segSpec.defaultV;
+              const nextH = typeof item.segmentsH === 'number' ? item.segmentsH : segSpec.defaultH;
+              const nextV = typeof item.segmentsV === 'number' ? item.segmentsV : segSpec.defaultV;
+              if (obj.userData.kind === 'cube') {
+                const prevR = typeof obj.userData.boxRadius === 'number' ? obj.userData.boxRadius : 0;
+                const nextR = typeof item.boxRadius === 'number' ? item.boxRadius : 0;
+                if (Math.abs(prevR - nextR) > 1e-4 || item.boxBaseSize || prevH !== nextH || prevV !== nextV) {
+                  obj.userData.segmentsH = nextH;
+                  obj.userData.segmentsV = nextV;
+                  applyBoxRadiusToObject(obj, nextR, true, item.boxBaseSize);
+                }
+              } else if (prevH !== nextH || prevV !== nextV) {
+                applyObjectSegmentsToObject(obj, nextH, nextV, true);
+              }
+            }
+          }
           const curMods: ModifierItem[] = Array.isArray(obj.userData.modifiers)
             ? obj.userData.modifiers
             : [];
@@ -3270,7 +4107,14 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         syncSceneSummary();
         eng.requestRender();
       },
-      [applyConvertibleShapeDataToObject, applyMaterialConfigToObject, rebuildObjectWithModifiers, syncSceneSummary]
+      [
+        applyBoxRadiusToObject,
+        applyConvertibleShapeDataToObject,
+        applyMaterialConfigToObject,
+        applyObjectSegmentsToObject,
+        rebuildObjectWithModifiers,
+        syncSceneSummary,
+      ]
     );
 
     const captureCurrentSnapshot = useCallback((): HistorySnapshotEntry | null => {
@@ -3299,6 +4143,24 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
             convertibleShape: child.userData.convertibleShape
               ? { ...child.userData.convertibleShape }
               : null,
+            boxRadius:
+              child.userData.kind === 'cube' && typeof child.userData.boxRadius === 'number'
+                ? child.userData.boxRadius
+                : 0,
+            boxBaseSize:
+              child.userData.kind === 'cube' &&
+              child instanceof THREE.Mesh &&
+              child.userData.baseGeometry
+                ? (() => {
+                    const bg = child.userData.baseGeometry as THREE.BufferGeometry;
+                    if (!bg.boundingBox) bg.computeBoundingBox();
+                    const sz = new THREE.Vector3(1.4, 1.4, 1.4);
+                    if (bg.boundingBox) bg.boundingBox.getSize(sz);
+                    return [sz.x, sz.y, sz.z] as [number, number, number];
+                  })()
+                : undefined,
+            segmentsH: typeof child.userData.segmentsH === 'number' ? child.userData.segmentsH : undefined,
+            segmentsV: typeof child.userData.segmentsV === 'number' ? child.userData.segmentsV : undefined,
           };
         }),
       };
@@ -3524,6 +4386,31 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         } else if (k === 'q') {
           setGizmoMode('select');
           setAxisLock(null);
+        } else if (k === 'i' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (engineRef.current?.selectedObj) {
+            e.preventDefault();
+            startInsetModeRef.current?.(lastInsetOptsRef.current);
+          }
+        } else if (e.key === 'Enter' && insetSessionRef.current.active) {
+          e.preventDefault();
+          applyActiveInsetRef.current?.();
+          return;
+        } else if (e.key === 'Enter' && extrudeSessionRef.current.active) {
+          e.preventDefault();
+          applyActiveExtrudeRef.current?.();
+          return;
+        } else if (k === 'e' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (engineRef.current?.selectedObj) {
+            e.preventDefault();
+            if (
+              (selectionLevelRef.current === 'vertex' && selectedVertexIndicesRef.current.length > 0) ||
+              (selectionLevelRef.current === 'edge' && selectedEdgeIndicesRef.current.length > 0)
+            ) {
+              runMeshEditRef.current?.('extrude', { amount: lastExtrudeDistRef.current });
+            } else {
+              startExtrudeModeRef.current?.({ amount: lastExtrudeDistRef.current });
+            }
+          }
         } else if ((k === 'x' || k === 'y' || k === 'z') && !e.ctrlKey && !e.metaKey && gizmoMode !== 'select') {
           const ax = k as 'x' | 'y' | 'z';
           const next = axisLockRef.current === ax ? null : ax;
@@ -3580,6 +4467,14 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
             next === 'face' ? 'Face Mode: click any face to apply material' : 'Object Mode'
           );
         } else if (e.key === 'Escape') {
+          if (insetSessionRef.current.active) {
+            cancelActiveInsetRef.current?.();
+            return;
+          }
+          if (extrudeSessionRef.current.active) {
+            cancelActiveExtrudeRef.current?.();
+            return;
+          }
           if (activeDrawShapeRef.current || drawPreviewRef.current) {
             const prev = drawPreviewRef.current;
             if (prev) {
@@ -3789,6 +4684,15 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         }
       }
 
+      if (
+        obj instanceof THREE.Mesh &&
+        obj.userData.kind === 'cube' &&
+        typeof obj.userData.boxRadius === 'number' &&
+        obj.userData.boxRadius > 0.0005
+      ) {
+        applyBoxRadiusToObject(obj, obj.userData.boxRadius, true);
+      }
+
       obj.updateMatrixWorld(true);
       eng.syncSelectionHelpers();
       syncSceneSummary();
@@ -3855,7 +4759,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
     );
 
     const handleRunMeshEdit = useCallback(
-      (cmd: MeshEditCommand, opts?: { amount?: number; axis?: 'x' | 'y' | 'z'; ratio?: number }) => {
+      (cmd: MeshEditCommand, opts?: MeshEditOptions) => {
         const eng = engineRef.current;
         const obj = eng?.selectedObj;
         if (!eng || !obj) {
@@ -3974,33 +4878,151 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           return;
         }
 
+        // Gather live vertex & edge selections matching the active mesh
+        const selVertPositions: THREE.Vector3[] = [];
+        if (
+          cachedEditVertsRef.current?.mesh === mesh &&
+          selectedVertexIndicesRef.current.length > 0
+        ) {
+          const vp = cachedEditVertsRef.current.positions;
+          for (const vi of selectedVertexIndicesRef.current) {
+            if (vi * 3 + 2 < vp.length) {
+              selVertPositions.push(new THREE.Vector3(vp[vi * 3], vp[vi * 3 + 1], vp[vi * 3 + 2]));
+            }
+          }
+        }
+        const selEdgeItems: { pA: THREE.Vector3; pB: THREE.Vector3 }[] = [];
+        if (
+          cachedEditEdgesRef.current?.mesh === mesh &&
+          selectedEdgeIndicesRef.current.length > 0
+        ) {
+          const edList = cachedEditEdgesRef.current.edges;
+          for (const ei of selectedEdgeIndicesRef.current) {
+            const e = edList[ei];
+            if (e) selEdgeItems.push({ pA: e.pA.clone(), pB: e.pB.clone() });
+          }
+        }
+        const beforeFaceCount = getGeometryTriangleCount(sourceGeo);
+
         let edited: THREE.BufferGeometry;
+        let nextInnerFaceSelection: { triIndices: number[]; label: string } | null = null;
+        let customToast: string | null = null;
         switch (cmd) {
-          case 'extrude':
+          case 'extrude': {
+            lastExtrudeDistRef.current = amount;
             pushUndoSnapshot();
-            edited = extrudeGeometryFaces(sourceGeo, faceTris ?? null, amount);
+            if (selectionLevelRef.current === 'vertex' && selVertPositions.length > 0) {
+              edited = extrudeVerticesGeometry(sourceGeo, selVertPositions, amount);
+              customToast = `Extruded ${selVertPositions.length} vertex(es) (${amount >= 0 ? '+' : ''}${amount.toFixed(2)})`;
+            } else if (selectionLevelRef.current === 'edge' && selEdgeItems.length > 0) {
+              edited = extrudeEdgesGeometry(sourceGeo, selEdgeItems, amount);
+              customToast = `Extruded ${selEdgeItems.length} edge(s) (${amount >= 0 ? '+' : ''}${amount.toFixed(2)})`;
+            } else {
+              const res = extrudeGeometryFacesDetailed(sourceGeo, faceTris ?? null, amount);
+              res.previewGeometry.dispose();
+              edited = res.geometry;
+              if (res.capFaceIndices.length > 0) {
+                nextInnerFaceSelection = {
+                  triIndices: res.capFaceIndices,
+                  label: `${res.capFaceIndices.length} extruded tris`,
+                };
+              }
+              const dirLabel = amount < 0 ? 'inward recess' : 'outward';
+              customToast = `Extrude ${dirLabel} (${amount >= 0 ? '+' : ''}${amount.toFixed(2)}) on ${obj.name}`;
+            }
             break;
-          case 'inset':
+          }
+          case 'inset': {
             pushUndoSnapshot();
-            edited = insetGeometryFaces(sourceGeo, faceTris ?? null, Math.min(0.45, Math.max(0.05, amount)));
+            const insetMode = opts?.insetMode ?? lastInsetOptsRef.current.insetMode ?? 'boundary';
+            const rawInsetAmt = opts?.amount ?? lastInsetOptsRef.current.amount ?? 0.16;
+            const insetAmount = Math.max(-2.5, Math.min(2.5, rawInsetAmt));
+            const insetDepth = Number.isFinite(opts?.depth)
+              ? (opts!.depth as number)
+              : lastInsetOptsRef.current.depth ?? 0;
+            lastInsetOptsRef.current = { amount: insetAmount, depth: insetDepth, insetMode };
+            const res = insetGeometryFacesDetailed(sourceGeo, faceTris ?? null, insetAmount, {
+              mode: insetMode,
+              depth: insetDepth,
+            });
+            res.previewGeometry.dispose();
+            edited = res.geometry;
+            if (res.innerFaceIndices.length > 0) {
+              nextInnerFaceSelection = {
+                triIndices: res.innerFaceIndices,
+                label:
+                  insetAmount < 0
+                    ? 'Inset Center Face'
+                    : insetMode === 'individual'
+                      ? 'Inset Inner Faces'
+                      : 'Inset Inner Face',
+              };
+            }
+            const dirLabel = insetAmount < 0 ? 'Outside' : 'Inside';
+            const modeLabel = insetMode === 'individual' ? 'Individual' : 'Outer Boundary';
+            const depthSuffix = Math.abs(insetDepth) > 0.0005 ? `, depth ${insetDepth.toFixed(2)}` : ', flat';
+            customToast = nextInnerFaceSelection
+              ? `Inset ${dirLabel} (${modeLabel}${depthSuffix}) — face selected! Press E or Extrude (−/+) for depth`
+              : `Inset ${dirLabel} (${modeLabel}${depthSuffix}) on ${obj.name}`;
             break;
-          case 'loop_cut':
+          }
+          case 'loop_cut': {
             pushUndoSnapshot();
             edited = loopCutGeometry(sourceGeo, axis, ratio);
+            const afterFaceCount = getGeometryTriangleCount(edited);
+            customToast = `Cut (${axis.toUpperCase()} @ ${Math.round(ratio * 100)}%): ${beforeFaceCount} → ${afterFaceCount} faces`;
             break;
+          }
           case 'connect':
             pushUndoSnapshot();
             edited = connectEdgesGeometry(sourceGeo);
             break;
           case 'chamfer':
-          case 'bevel':
+          case 'bevel': {
+            const bevWidth = Math.min(0.4, Math.max(0.01, opts?.amount ?? 0.08));
+            const bevSegs = Math.max(1, Math.min(6, Math.round(opts?.segments ?? (cmd === 'chamfer' ? 1 : 2))));
+            const res = bevelEditGeometryDetailed(sourceGeo, bevWidth, {
+              segments: bevSegs,
+              selectedEdges: selEdgeItems.length > 0 ? selEdgeItems : undefined,
+            });
+            if (res.beveledEdges === 0) {
+              res.geometry.dispose();
+              onToastRef.current?.(
+                selEdgeItems.length > 0
+                  ? 'Selected edges are not sharp corners — select sharp edges or switch to Object mode'
+                  : 'No sharp edges found to bevel on this mesh'
+              );
+              return;
+            }
             pushUndoSnapshot();
-            edited = bevelEditGeometry(sourceGeo, Math.min(0.35, Math.max(0.02, amount)));
+            edited = res.geometry;
+            customToast = `Bevel (${res.beveledEdges} edges, w=${bevWidth.toFixed(2)}, ${bevSegs === 1 ? 'chamfer' : `${bevSegs} segs`}) on ${obj.name}`;
             break;
-          case 'merge_weld':
+          }
+          case 'merge_weld': {
+            const weldMode = opts?.weldMode ?? 'distance';
+            const weldThr = Math.max(0.002, opts?.weldThreshold ?? (opts?.amount ?? 0.08));
+            if (weldMode === 'center' && selVertPositions.length < 2) {
+              onToastRef.current?.('Select 2 or more vertices in Vertex mode to Weld At Center');
+              return;
+            }
+            const res = mergeWeldGeometryDetailed(sourceGeo, weldThr, {
+              mode: weldMode,
+              selectedVertexPositions: selVertPositions.length >= 2 ? selVertPositions : undefined,
+            });
+            if (res.merged === 0) {
+              res.geometry.dispose();
+              onToastRef.current?.(
+                `No vertices within ${weldThr.toFixed(3)} threshold (${res.beforeCount} verts)`
+              );
+              return;
+            }
             pushUndoSnapshot();
-            edited = mergeWeldGeometry(sourceGeo, Math.max(0.01, amount * 0.25));
+            edited = res.geometry;
+            const modeLbl = weldMode === 'center' ? 'At Center' : `By Dist ${weldThr.toFixed(2)}`;
+            customToast = `Weld (${modeLbl}): ${res.beforeCount} → ${res.afterCount} verts (−${res.merged})`;
             break;
+          }
           case 'break':
             pushUndoSnapshot();
             edited = breakVerticesGeometry(sourceGeo, 0.12);
@@ -4032,10 +5054,35 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
             break;
           }
           case 'bridge_fill':
-          default:
+          default: {
+            const bSegs = Math.max(1, Math.min(8, Math.round(opts?.segments ?? 1)));
+            const bTwist = Math.round(opts?.twist ?? 0);
+            const res = bridgeFillGeometryDetailed(sourceGeo, {
+              selectedEdges: selEdgeItems.length >= 2 ? selEdgeItems : undefined,
+              selectedFaceTris: faceTris && faceTris.length >= 2 ? faceTris : undefined,
+              segments: bSegs,
+              twist: bTwist,
+            });
+            if (!res.bridged) {
+              res.geometry.dispose();
+              onToastRef.current?.(
+                'Select 2 separate faces, 2 edge loops, or delete 2 faces to Bridge'
+              );
+              return;
+            }
             pushUndoSnapshot();
-            edited = bridgeFillGeometry(sourceGeo);
+            edited = res.geometry;
+            const kindLabel =
+              res.mode === 'faces'
+                ? 'Opposite Faces'
+                : res.mode === 'edges'
+                  ? 'Edge Loops'
+                  : res.mode === 'holes'
+                    ? 'Open Holes'
+                    : 'Hole Cap';
+            customToast = `Bridge (${kindLabel}${res.mode !== 'cap' ? `, ${bSegs} segs${bTwist ? `, twist ${bTwist}` : ''}` : ''}) on ${obj.name}`;
             break;
+          }
         }
 
         const oldBase = mesh.userData.baseGeometry as THREE.BufferGeometry | undefined;
@@ -4048,6 +5095,12 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           mesh.geometry.dispose();
         }
         mesh.geometry = edited.clone();
+        if (edited.userData?.polyEdges) {
+          mesh.geometry.userData.polyEdges = edited.userData.polyEdges;
+        }
+        if (edited.userData?.insetRegions) {
+          mesh.geometry.userData.insetRegions = edited.userData.insetRegions;
+        }
 
         const mods: ModifierItem[] = Array.isArray(obj.userData.modifiers) ? obj.userData.modifiers : [];
         if (mods.length > 0) {
@@ -4068,17 +5121,321 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           }
         }
 
-        clearFaceSelectionInternal();
+        if (nextInnerFaceSelection && mods.length === 0) {
+          // Keep the newly created inner face(s) highlighted in Face mode so Extrude (-/+) works in one click!
+          selectionLevelRef.current = 'face';
+          setSelectionLevel('face');
+          selectedFaceRef.current = {
+            mesh,
+            rootObj: obj,
+            triIndices: nextInnerFaceSelection.triIndices,
+            label: nextInnerFaceSelection.label,
+          };
+          setSelectedFaceLabel(nextInnerFaceSelection.label);
+          setSelectedFaceCount(nextInnerFaceSelection.triIndices.length);
+          setSelectedFaceMaterialConfig(null);
+          eng.syncFaceHighlights();
+        } else {
+          clearFaceSelectionInternal();
+        }
+        selectedVertexIndicesRef.current = [];
+        selectedEdgeIndicesRef.current = [];
+        setSelectedVertexCount(0);
+        setSelectedEdgeCount(0);
         cachedEditVertsRef.current = null;
         cachedEditEdgesRef.current = null;
         eng.syncEditOverlays();
         eng.syncSelectionHelpers();
         syncSceneSummary();
         eng.requestRender();
-        onToastRef.current?.(`Applied ${cmd.replace('_', ' ')} on ${obj.name}`);
+        onToastRef.current?.(customToast ?? `Applied ${cmd.replace('_', ' ')} on ${obj.name}`);
       },
       [pushUndoSnapshot, rebuildObjectWithModifiers, clearFaceSelectionInternal, syncSceneSummary, selectSceneObject]
     );
+
+    const cancelActiveInset = useCallback(() => {
+      insetDragRef.current.active = false;
+      insetSessionRef.current.active = false;
+      insetSessionRef.current.triIndices = [];
+      setActiveInset(null);
+      const eng = engineRef.current;
+      if (eng) {
+        eng.syncInsetPreview();
+        eng.requestRender();
+      }
+      onToastRef.current?.('Inset cancelled');
+    }, []);
+
+    const updateActiveInset = useCallback((patch: { amount?: number; mode?: InsetMode; depth?: number }) => {
+      const sess = insetSessionRef.current;
+      if (!sess.active) return;
+      if (typeof patch.amount === 'number' && Number.isFinite(patch.amount)) {
+        sess.amount = Math.max(-2.5, Math.min(2.5, patch.amount));
+      }
+      if (patch.mode) sess.mode = patch.mode;
+      if (typeof patch.depth === 'number' && Number.isFinite(patch.depth)) {
+        sess.depth = Math.max(-1.0, Math.min(1.0, patch.depth));
+      }
+      lastInsetOptsRef.current = {
+        amount: sess.amount,
+        insetMode: sess.mode,
+        depth: sess.depth,
+      };
+      setActiveInset((prev) =>
+        prev
+          ? {
+              ...prev,
+              amount: sess.amount,
+              mode: sess.mode,
+              depth: sess.depth,
+            }
+          : null
+      );
+      const eng = engineRef.current;
+      if (eng) {
+        eng.syncInsetPreview();
+        eng.requestRender();
+      }
+    }, []);
+
+    const applyActiveInset = useCallback(() => {
+      const sess = insetSessionRef.current;
+      if (!sess.active || !sess.mesh || !sess.rootObj || sess.triIndices.length === 0) {
+        onToastRef.current?.('Select one or more faces first, then apply Inset');
+        return;
+      }
+      const amt = sess.amount;
+      const mode = sess.mode;
+      const depth = sess.depth;
+      const targetRoot = sess.rootObj;
+      const targetMesh = sess.mesh;
+      const targetTris = [...sess.triIndices];
+      insetDragRef.current.active = false;
+      insetSessionRef.current.active = false;
+      setActiveInset(null);
+      const eng = engineRef.current;
+      if (eng) {
+        eng.selectedObj = targetRoot;
+        eng.selectedObjs = [targetRoot];
+        selectedFaceRef.current = {
+          mesh: targetMesh,
+          rootObj: targetRoot,
+          triIndices: targetTris,
+          label: `${targetTris.length} tris selected`,
+        };
+        eng.syncInsetPreview();
+      }
+      if (Math.abs(amt) >= 0.0005 || Math.abs(depth) >= 0.0005) {
+        handleRunMeshEdit('inset', { amount: amt, depth, insetMode: mode });
+      } else {
+        onToastRef.current?.('Inset offset is 0 — no geometry changed');
+      }
+    }, [handleRunMeshEdit]);
+
+    const cancelActiveExtrude = useCallback(() => {
+      extrudeDragRef.current.active = false;
+      extrudeDragRef.current.dragged = false;
+      extrudeSessionRef.current.active = false;
+      extrudeSessionRef.current.triIndices = [];
+      setActiveExtrude(null);
+      const eng = engineRef.current;
+      if (eng) {
+        eng.syncExtrudePreview();
+        eng.requestRender();
+      }
+      onToastRef.current?.('Face Extrude cancelled');
+    }, []);
+
+    const updateActiveExtrude = useCallback((patch: { amount?: number }) => {
+      const sess = extrudeSessionRef.current;
+      if (!sess.active) return;
+      if (typeof patch.amount === 'number' && Number.isFinite(patch.amount)) {
+        sess.amount = Math.max(-3.0, Math.min(3.0, patch.amount));
+      }
+      lastExtrudeDistRef.current = sess.amount;
+      setActiveExtrude((prev) => (prev ? { ...prev, amount: sess.amount } : null));
+      const eng = engineRef.current;
+      if (eng) {
+        eng.syncExtrudePreview();
+        eng.requestRender();
+      }
+    }, []);
+
+    const applyActiveExtrude = useCallback(() => {
+      const sess = extrudeSessionRef.current;
+      if (!sess.active || !sess.mesh || !sess.rootObj || sess.triIndices.length === 0) {
+        onToastRef.current?.('Select one or more faces first, then apply Face Extrude');
+        return;
+      }
+      const amt = sess.amount;
+      const targetRoot = sess.rootObj;
+      const targetMesh = sess.mesh;
+      const targetTris = [...sess.triIndices];
+      extrudeDragRef.current.active = false;
+      extrudeDragRef.current.dragged = false;
+      extrudeSessionRef.current.active = false;
+      setActiveExtrude(null);
+      const eng = engineRef.current;
+      if (eng) {
+        eng.selectedObj = targetRoot;
+        eng.selectedObjs = [targetRoot];
+        selectedFaceRef.current = {
+          mesh: targetMesh,
+          rootObj: targetRoot,
+          triIndices: targetTris,
+          label: `${targetTris.length} tris selected`,
+        };
+        eng.syncExtrudePreview();
+      }
+      if (Math.abs(amt) >= 0.0005) {
+        handleRunMeshEdit('extrude', { amount: amt });
+      } else {
+        onToastRef.current?.('Extrude distance is 0 — no geometry changed');
+      }
+    }, [handleRunMeshEdit]);
+
+    const startExtrudeMode = useCallback((opts?: MeshEditOptions) => {
+      const eng = engineRef.current;
+      const obj = eng?.selectedObj;
+      if (!eng || !obj) {
+        onToastRef.current?.('Select a 3D object first to use Face Extrude');
+        return;
+      }
+      const mesh = getFirstEditableMesh(obj);
+      if (!mesh || !mesh.geometry) {
+        onToastRef.current?.('Selected object has no editable mesh geometry');
+        return;
+      }
+      // Cancel Inset if active so only one interactive face tool runs at a time
+      if (insetSessionRef.current.active) {
+        insetDragRef.current.active = false;
+        insetSessionRef.current.active = false;
+        insetSessionRef.current.triIndices = [];
+        setActiveInset(null);
+        eng.syncInsetPreview();
+      }
+      const nextAmount = Number.isFinite(opts?.amount)
+        ? (opts!.amount as number)
+        : lastExtrudeDistRef.current ?? 0.35;
+
+      // Switch straight to Face mode so user can click 1+ faces immediately
+      selectionLevelRef.current = 'face';
+      setSelectionLevel('face');
+
+      const existingFace = selectedFaceRef.current?.mesh === mesh ? selectedFaceRef.current.triIndices : [];
+      extrudeSessionRef.current = {
+        active: true,
+        amount: nextAmount,
+        mesh,
+        rootObj: obj,
+        triIndices: existingFace,
+      };
+      setActiveExtrude({
+        amount: nextAmount,
+        faceCount: existingFace.length,
+        objectName: obj.name || 'Object',
+      });
+      eng.syncExtrudePreview();
+      eng.syncFaceHighlights();
+      eng.requestRender();
+      onToastRef.current?.(
+        existingFace.length > 0
+          ? 'Face Extrude active — drag on viewport or adjust value on right (Enter = Apply, Esc = Cancel)'
+          : 'Face Extrude active — click a face to select, then drag to extrude (Shift+Click for multi-face)'
+      );
+    }, []);
+
+    const startInsetMode = useCallback((opts?: MeshEditOptions) => {
+      const eng = engineRef.current;
+      const obj = eng?.selectedObj;
+      if (!eng || !obj) {
+        onToastRef.current?.('Select a 3D object first to use Inset');
+        return;
+      }
+      const mesh = getFirstEditableMesh(obj);
+      if (!mesh || !mesh.geometry) {
+        onToastRef.current?.('Selected object has no editable mesh geometry');
+        return;
+      }
+      // Cancel Face Extrude if active so only one interactive face tool runs at a time
+      if (extrudeSessionRef.current.active) {
+        extrudeDragRef.current.active = false;
+        extrudeDragRef.current.dragged = false;
+        extrudeSessionRef.current.active = false;
+        extrudeSessionRef.current.triIndices = [];
+        setActiveExtrude(null);
+        eng.syncExtrudePreview();
+      }
+      const nextMode: InsetMode = opts?.insetMode ?? lastInsetOptsRef.current.insetMode ?? 'boundary';
+      const nextAmount = Number.isFinite(opts?.amount)
+        ? (opts!.amount as number)
+        : lastInsetOptsRef.current.amount ?? 0.16;
+      const nextDepth = Number.isFinite(opts?.depth)
+        ? (opts!.depth as number)
+        : lastInsetOptsRef.current.depth ?? 0;
+
+      // Switch straight to Face mode so user can click 1+ faces immediately
+      selectionLevelRef.current = 'face';
+      setSelectionLevel('face');
+
+      const existingFace = selectedFaceRef.current?.mesh === mesh ? selectedFaceRef.current.triIndices : [];
+      insetSessionRef.current = {
+        active: true,
+        amount: nextAmount,
+        mode: nextMode,
+        depth: nextDepth,
+        mesh,
+        rootObj: obj,
+        triIndices: existingFace,
+      };
+      setActiveInset({
+        amount: nextAmount,
+        mode: nextMode,
+        depth: nextDepth,
+        faceCount: existingFace.length,
+        objectName: obj.name || 'Object',
+      });
+      eng.syncInsetPreview();
+      eng.syncFaceHighlights();
+      eng.requestRender();
+      onToastRef.current?.(
+        existingFace.length > 0
+          ? 'Inset active — drag on viewport or adjust value on right (Enter = Apply, Esc = Cancel)'
+          : 'Inset active — click one or more faces (Shift+Click for multi-face)'
+      );
+    }, []);
+
+    useEffect(() => {
+      runMeshEditRef.current = (cmd, opts) => {
+        if (cmd === 'inset') {
+          startInsetMode(opts);
+        } else if (
+          cmd === 'extrude' &&
+          !(
+            (selectionLevelRef.current === 'vertex' && selectedVertexIndicesRef.current.length > 0) ||
+            (selectionLevelRef.current === 'edge' && selectedEdgeIndicesRef.current.length > 0)
+          )
+        ) {
+          startExtrudeMode(opts);
+        } else {
+          handleRunMeshEdit(cmd, opts);
+        }
+      };
+      applyActiveInsetRef.current = applyActiveInset;
+      cancelActiveInsetRef.current = cancelActiveInset;
+      startInsetModeRef.current = startInsetMode;
+      applyActiveExtrudeRef.current = applyActiveExtrude;
+      cancelActiveExtrudeRef.current = cancelActiveExtrude;
+      startExtrudeModeRef.current = startExtrudeMode;
+    }, [
+      handleRunMeshEdit,
+      applyActiveInset,
+      cancelActiveInset,
+      startInsetMode,
+      applyActiveExtrude,
+      cancelActiveExtrude,
+      startExtrudeMode,
+    ]);
 
     const handleSetPivot = useCallback(
       (target: PivotTarget) => {
@@ -4850,7 +6207,20 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
             setOutlinerOpen((prev) => !prev);
           }
         },
-        runMeshEdit: (cmd, opts) => handleRunMeshEdit(cmd, opts),
+        runMeshEdit: (cmd, opts) => {
+          if (cmd === 'inset') startInsetMode(opts);
+          else if (
+            cmd === 'extrude' &&
+            !(
+              (selectionLevelRef.current === 'vertex' && selectedVertexIndicesRef.current.length > 0) ||
+              (selectionLevelRef.current === 'edge' && selectedEdgeIndicesRef.current.length > 0)
+            )
+          ) {
+            startExtrudeMode(opts);
+          } else {
+            handleRunMeshEdit(cmd, opts);
+          }
+        },
         setPivot: (target) => handleSetPivot(target),
         undo: () => handleUndo(),
         redo: () => handleRedo(),
@@ -5058,6 +6428,317 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
             </div>
           )}
 
+          {/* Floating Right-Side On-Screen Inset Property HUD (anchored to selected object!) */}
+          <div
+            ref={insetHudRef}
+            style={{ display: 'none', left: 0, top: 0 }}
+            className={`absolute z-30 w-[228px] rounded-md border shadow-2xl p-2 flex-col gap-1.5 backdrop-blur-md ${
+              isDark
+                ? 'bg-[#181c24]/95 border-cyan-500/70 text-zinc-100'
+                : 'bg-white/95 border-[#0078d7] text-slate-900'
+            }`}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {activeInset && (() => {
+              const unitMap: Record<SceneUnitId, { label: string; factor: number; step: number; dec: number }> = {
+                mm: { label: 'mm', factor: 1000, step: 10, dec: 0 },
+                cm: { label: 'cm', factor: 100, step: 1, dec: 1 },
+                m: { label: 'm', factor: 1, step: 0.02, dec: 3 },
+                in: { label: 'in', factor: 39.37, step: 0.25, dec: 2 },
+                ft: { label: 'ft', factor: 3.281, step: 0.05, dec: 2 },
+              };
+              const u = unitMap[sceneUnit] || unitMap.m;
+              const dispVal = Number((activeInset.amount * u.factor).toFixed(u.dec));
+              const dirLabel =
+                Math.abs(activeInset.amount) < 0.0005
+                  ? 'Zero'
+                  : activeInset.amount < 0
+                    ? 'Outside'
+                    : 'Inside';
+              return (
+                <>
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          activeInset.amount < 0 ? 'bg-amber-400' : 'bg-cyan-400'
+                        }`}
+                      />
+                      Inset ({dirLabel})
+                    </span>
+                    <span className="opacity-65 tabular-nums">
+                      {activeInset.faceCount > 0 ? `${activeInset.faceCount} tris` : 'Pick face'}
+                    </span>
+                  </div>
+
+                  {/* Value Input Box + Up / Down Arrow Buttons */}
+                  <div className="flex items-stretch gap-1">
+                    <div
+                      className={`flex-1 flex items-center rounded border px-1.5 ${
+                        isDark
+                          ? 'bg-[#0f1319] border-[#3a4252] focus-within:border-cyan-400'
+                          : 'bg-white border-slate-300 focus-within:border-[#0078d7]'
+                      }`}
+                    >
+                      <input
+                        type="number"
+                        step={u.step}
+                        value={dispVal}
+                        onChange={(e) => {
+                          const parsed = parseFloat(e.target.value);
+                          if (Number.isFinite(parsed)) {
+                            updateActiveInset({ amount: parsed / u.factor });
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            applyActiveInset();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            cancelActiveInset();
+                          }
+                        }}
+                        className="w-full min-w-0 bg-transparent text-[12px] font-semibold tabular-nums outline-none py-1 text-right"
+                      />
+                      <span className="ml-1 text-[10px] opacity-60 shrink-0">{u.label}</span>
+                    </div>
+                    <div className="flex flex-col gap-[2px] shrink-0">
+                      <button
+                        type="button"
+                        title="Increase Inset Offset (Inside)"
+                        onClick={() =>
+                          updateActiveInset({
+                            amount: (Math.round((activeInset.amount + u.step / u.factor) * 1000) / 1000),
+                          })
+                        }
+                        className={`w-6 h-[15px] flex items-center justify-center rounded border cursor-pointer ${
+                          isDark
+                            ? 'bg-[#252b36] border-[#3a4252] hover:bg-cyan-500/25 hover:border-cyan-400'
+                            : 'bg-slate-100 border-slate-300 hover:bg-sky-100 hover:border-[#0078d7]'
+                        }`}
+                      >
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Decrease Inset Offset (Outside)"
+                        onClick={() =>
+                          updateActiveInset({
+                            amount: (Math.round((activeInset.amount - u.step / u.factor) * 1000) / 1000),
+                          })
+                        }
+                        className={`w-6 h-[15px] flex items-center justify-center rounded border cursor-pointer ${
+                          isDark
+                            ? 'bg-[#252b36] border-[#3a4252] hover:bg-amber-500/25 hover:border-amber-400'
+                            : 'bg-slate-100 border-slate-300 hover:bg-amber-100 hover:border-amber-500'
+                        }`}
+                      >
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Mode Toggle + Apply / Cancel */}
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => updateActiveInset({ mode: 'boundary' })}
+                      className={`flex-1 py-0.5 rounded border text-[9.5px] font-medium cursor-pointer ${
+                        activeInset.mode === 'boundary'
+                          ? 'bg-[#0078d7]/20 border-[#0078d7] text-sky-400'
+                          : isDark
+                            ? 'border-[#3a4252] opacity-75 hover:opacity-100'
+                            : 'border-slate-300 opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      Outer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateActiveInset({ mode: 'individual' })}
+                      className={`flex-1 py-0.5 rounded border text-[9.5px] font-medium cursor-pointer ${
+                        activeInset.mode === 'individual'
+                          ? 'bg-[#0078d7]/20 border-[#0078d7] text-sky-400'
+                          : isDark
+                            ? 'border-[#3a4252] opacity-75 hover:opacity-100'
+                            : 'border-slate-300 opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      Indiv
+                    </button>
+                    <button
+                      type="button"
+                      disabled={activeInset.faceCount === 0}
+                      onClick={applyActiveInset}
+                      title="Apply Inset (Enter)"
+                      className="px-2 py-0.5 rounded bg-[#0078d7] hover:bg-[#0063b1] text-white text-[10px] font-semibold flex items-center gap-0.5 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>OK</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={cancelActiveInset}
+                      title="Cancel Inset (Esc)"
+                      className={`p-0.5 rounded border cursor-pointer ${
+                        isDark
+                          ? 'border-[#3a4252] hover:bg-red-500/20 hover:border-red-400'
+                          : 'border-slate-300 hover:bg-red-100 hover:border-red-400'
+                      }`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+
+          {/* Floating Right-Side On-Screen Face Extrude Property HUD (anchored to selected object!) */}
+          <div
+            ref={extrudeHudRef}
+            style={{ display: 'none', left: 0, top: 0 }}
+            className={`absolute z-30 w-[228px] rounded-md border shadow-2xl p-2 flex-col gap-1.5 backdrop-blur-md ${
+              isDark
+                ? 'bg-[#181c24]/95 border-emerald-500/70 text-zinc-100'
+                : 'bg-white/95 border-emerald-600 text-slate-900'
+            }`}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {activeExtrude && (() => {
+              const unitMap: Record<SceneUnitId, { label: string; factor: number; step: number; dec: number }> = {
+                mm: { label: 'mm', factor: 1000, step: 10, dec: 0 },
+                cm: { label: 'cm', factor: 100, step: 1, dec: 1 },
+                m: { label: 'm', factor: 1, step: 0.05, dec: 3 },
+                in: { label: 'in', factor: 39.37, step: 0.25, dec: 2 },
+                ft: { label: 'ft', factor: 3.281, step: 0.05, dec: 2 },
+              };
+              const u = unitMap[sceneUnit] || unitMap.m;
+              const dispVal = Number((activeExtrude.amount * u.factor).toFixed(u.dec));
+              const dirLabel =
+                Math.abs(activeExtrude.amount) < 0.0005
+                  ? 'Zero'
+                  : activeExtrude.amount < 0
+                    ? 'Inward'
+                    : 'Outward';
+              return (
+                <>
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          activeExtrude.amount < 0 ? 'bg-rose-400' : 'bg-emerald-400'
+                        }`}
+                      />
+                      Extrude ({dirLabel})
+                    </span>
+                    <span className="opacity-65 tabular-nums">
+                      {activeExtrude.faceCount > 0 ? `${activeExtrude.faceCount} tris` : 'Pick face'}
+                    </span>
+                  </div>
+
+                  {/* Value Input Box + Up / Down Arrow Buttons */}
+                  <div className="flex items-stretch gap-1">
+                    <div
+                      className={`flex-1 flex items-center rounded border px-1.5 ${
+                        isDark
+                          ? 'bg-[#0f1319] border-[#3a4252] focus-within:border-emerald-400'
+                          : 'bg-white border-slate-300 focus-within:border-emerald-600'
+                      }`}
+                    >
+                      <input
+                        type="number"
+                        step={u.step}
+                        value={dispVal}
+                        onChange={(e) => {
+                          const parsed = parseFloat(e.target.value);
+                          if (Number.isFinite(parsed)) {
+                            updateActiveExtrude({ amount: parsed / u.factor });
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            applyActiveExtrude();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            cancelActiveExtrude();
+                          }
+                        }}
+                        className="w-full min-w-0 bg-transparent text-[12px] font-semibold tabular-nums outline-none py-1 text-right"
+                      />
+                      <span className="ml-1 text-[10px] opacity-60 shrink-0">{u.label}</span>
+                    </div>
+                    <div className="flex flex-col gap-[2px] shrink-0">
+                      <button
+                        type="button"
+                        title="Increase Extrude (Outward)"
+                        onClick={() =>
+                          updateActiveExtrude({
+                            amount: Math.round((activeExtrude.amount + u.step / u.factor) * 1000) / 1000,
+                          })
+                        }
+                        className={`w-6 h-[15px] flex items-center justify-center rounded border cursor-pointer ${
+                          isDark
+                            ? 'bg-[#252b36] border-[#3a4252] hover:bg-emerald-500/25 hover:border-emerald-400'
+                            : 'bg-slate-100 border-slate-300 hover:bg-emerald-100 hover:border-emerald-600'
+                        }`}
+                      >
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Decrease Extrude (Inward Recess)"
+                        onClick={() =>
+                          updateActiveExtrude({
+                            amount: Math.round((activeExtrude.amount - u.step / u.factor) * 1000) / 1000,
+                          })
+                        }
+                        className={`w-6 h-[15px] flex items-center justify-center rounded border cursor-pointer ${
+                          isDark
+                            ? 'bg-[#252b36] border-[#3a4252] hover:bg-rose-500/25 hover:border-rose-400'
+                            : 'bg-slate-100 border-slate-300 hover:bg-rose-100 hover:border-rose-500'
+                        }`}
+                      >
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Helper + Apply / Cancel */}
+                  <div className="flex items-center gap-1">
+                    <span className="flex-1 text-[9px] opacity-65 truncate">
+                      {activeExtrude.faceCount > 0 ? 'Drag face to pull/push' : 'Click face first'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={activeExtrude.faceCount === 0}
+                      onClick={applyActiveExtrude}
+                      title="Apply Face Extrude (Enter)"
+                      className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-semibold flex items-center gap-0.5 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>OK</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={cancelActiveExtrude}
+                      title="Cancel Face Extrude (Esc)"
+                      className={`p-0.5 rounded border cursor-pointer ${
+                        isDark
+                          ? 'border-[#3a4252] hover:bg-red-500/20 hover:border-red-400'
+                          : 'border-slate-300 hover:bg-red-100 hover:border-red-400'
+                      }`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+
           {/* Zero-GC Window (blue solid) / Crossing (green dashed) Selection Box Overlay */}
           <div
             ref={marqueeRef}
@@ -5178,6 +6859,8 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           }}
           onUpdateTransformNumeric={handleUpdateTransformNumeric}
           onUpdateDimensionNumeric={handleUpdateDimensionNumeric}
+          onUpdateBoxRadius={handleUpdateBoxRadius}
+          onUpdateObjectSegments={handleUpdateObjectSegments}
           onResetTransform={() => {
             const eng = engineRef.current;
             if (!eng?.selectedObj) return;
@@ -5231,6 +6914,14 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           }}
           onOpenMaterialEditor={onOpenMaterialEditor}
           onOpenModifiersPopover={onOpenModifiersPopover}
+          activeInset={activeInset}
+          onChangeInset={updateActiveInset}
+          onApplyInset={applyActiveInset}
+          onCancelInset={cancelActiveInset}
+          activeExtrude={activeExtrude}
+          onChangeExtrude={updateActiveExtrude}
+          onApplyExtrude={applyActiveExtrude}
+          onCancelExtrude={cancelActiveExtrude}
         />
       </div>
     );

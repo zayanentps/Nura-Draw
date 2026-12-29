@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Eye,
   EyeOff,
   Link2,
@@ -10,10 +13,12 @@ import {
   Trash2,
   Unlock,
   Unlink2,
+  X,
 } from 'lucide-react';
 import {
   ConvertMode3D,
   ConvertibleShapeData,
+  InsetMode,
   Material3DConfig,
   MaterialPresetId,
   OutlinerTabId,
@@ -26,6 +31,7 @@ import {
   MATERIAL_PRESETS,
   MATERIAL_PRESET_ORDER,
 } from '../utils/threeMaterials';
+import { getPrimitiveSegmentSpec } from '../utils/threeModifiers';
 import {
   CadBackTo2DIcon,
   CadCloneIcon,
@@ -62,6 +68,8 @@ interface Studio3DPropertyDockerProps {
   onDeleteObject: (id: string) => void;
   onUpdateTransformNumeric: (kind: 'pos' | 'rot' | 'scale', axisIdx: 0 | 1 | 2, val: number) => void;
   onUpdateDimensionNumeric: (axisIdx: 0 | 1 | 2 | 'xz' | 'xyz', targetDim: number, uniform?: boolean) => void;
+  onUpdateBoxRadius?: (id: string, radiusMeters: number) => void;
+  onUpdateObjectSegments?: (id: string, segmentsH: number, segmentsV: number) => void;
   onResetTransform: () => void;
   onDropToFloor: () => void;
   onApplyMaterialPreset: (presetId: MaterialPresetId) => void;
@@ -69,6 +77,24 @@ interface Studio3DPropertyDockerProps {
   onOpenOutliner: (tab?: OutlinerTabId) => void;
   onOpenMaterialEditor?: () => void;
   onOpenModifiersPopover?: () => void;
+  activeInset?: {
+    amount: number;
+    mode: InsetMode;
+    depth: number;
+    faceCount: number;
+    objectName: string;
+  } | null;
+  onChangeInset?: (patch: { amount?: number; mode?: InsetMode; depth?: number }) => void;
+  onApplyInset?: () => void;
+  onCancelInset?: () => void;
+  activeExtrude?: {
+    amount: number;
+    faceCount: number;
+    objectName: string;
+  } | null;
+  onChangeExtrude?: (patch: { amount?: number }) => void;
+  onApplyExtrude?: () => void;
+  onCancelExtrude?: () => void;
 }
 
 interface PropSliderProps {
@@ -309,6 +335,8 @@ export const Studio3DPropertyDocker: React.FC<Studio3DPropertyDockerProps> = ({
   onDeleteObject,
   onUpdateTransformNumeric,
   onUpdateDimensionNumeric,
+  onUpdateBoxRadius,
+  onUpdateObjectSegments,
   onResetTransform,
   onDropToFloor,
   onApplyMaterialPreset,
@@ -316,6 +344,14 @@ export const Studio3DPropertyDocker: React.FC<Studio3DPropertyDockerProps> = ({
   onOpenOutliner,
   onOpenMaterialEditor,
   onOpenModifiersPopover,
+  activeInset,
+  onChangeInset,
+  onApplyInset,
+  onCancelInset,
+  activeExtrude,
+  onChangeExtrude,
+  onApplyExtrude,
+  onCancelExtrude,
 }) => {
   const [nameDraft, setNameDraft] = useState(selectedObject?.name || '');
   const [lockDimensions, setLockDimensions] = useState(false);
@@ -522,6 +558,258 @@ export const Studio3DPropertyDocker: React.FC<Studio3DPropertyDockerProps> = ({
                 <span>Tris: {selectedObject.triangleCount}</span>
               </div>
             </div>
+
+            {/* 1b. LIVE ACTIVE INSET PROPERTIES (synced with floating right-side HUD) */}
+            {activeInset && (() => {
+              const insetStep =
+                sceneUnit === 'mm'
+                  ? 10
+                  : sceneUnit === 'cm'
+                    ? 1
+                    : sceneUnit === 'in'
+                      ? 0.25
+                      : sceneUnit === 'ft'
+                        ? 0.05
+                        : 0.02;
+              const insetDec =
+                sceneUnit === 'mm' ? 0 : sceneUnit === 'cm' ? 1 : sceneUnit === 'm' ? 3 : 2;
+              const dispVal = Number((activeInset.amount * unitInfo.factor).toFixed(insetDec));
+              const dirLabel =
+                Math.abs(activeInset.amount) < 0.0005
+                  ? 'Zero'
+                  : activeInset.amount < 0
+                    ? 'Outside'
+                    : 'Inside';
+              return (
+                <div
+                  className={`rounded border p-2 space-y-1.5 ${
+                    isDark
+                      ? 'bg-cyan-500/10 border-cyan-500/50 text-zinc-100'
+                      : 'bg-sky-50 border-[#0078d7]/60 text-slate-900'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="font-bold uppercase tracking-wider text-cyan-500">
+                      Active Inset · {dirLabel}
+                    </span>
+                    <span className="opacity-70 tabular-nums">
+                      {activeInset.faceCount > 0 ? `${activeInset.faceCount} tris` : 'Select face'}
+                    </span>
+                  </div>
+                  <div className="flex items-stretch gap-1">
+                    <div
+                      className={`flex-1 flex items-center rounded border px-1.5 ${inputBg}`}
+                    >
+                      <input
+                        type="number"
+                        step={insetStep}
+                        value={dispVal}
+                        onChange={(e) => {
+                          const parsed = parseFloat(e.target.value);
+                          if (Number.isFinite(parsed)) {
+                            onChangeInset?.({ amount: parsed / unitInfo.factor });
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            onApplyInset?.();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            onCancelInset?.();
+                          }
+                        }}
+                        className="w-full min-w-0 bg-transparent text-[11px] font-semibold tabular-nums outline-none py-1 text-right"
+                      />
+                      <span className="ml-1 text-[9.5px] opacity-60 shrink-0">{unitInfo.label}</span>
+                    </div>
+                    <div className="flex flex-col gap-[2px] shrink-0">
+                      <button
+                        type="button"
+                        title="Step Up (Inside)"
+                        onClick={() =>
+                          onChangeInset?.({
+                            amount: Math.round((activeInset.amount + insetStep / unitInfo.factor) * 1000) / 1000,
+                          })
+                        }
+                        className={`w-6 h-[14px] flex items-center justify-center rounded border cursor-pointer ${btnIdle}`}
+                      >
+                        <ChevronUp className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Step Down (Outside)"
+                        onClick={() =>
+                          onChangeInset?.({
+                            amount: Math.round((activeInset.amount - insetStep / unitInfo.factor) * 1000) / 1000,
+                          })
+                        }
+                        className={`w-6 h-[14px] flex items-center justify-center rounded border cursor-pointer ${btnIdle}`}
+                      >
+                        <ChevronDown className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onChangeInset?.({ mode: 'boundary' })}
+                      className={`flex-1 py-0.5 rounded border text-[9.5px] cursor-pointer ${
+                        activeInset.mode === 'boundary'
+                          ? 'bg-[#0078d7]/20 border-[#0078d7] font-semibold'
+                          : btnIdle
+                      }`}
+                    >
+                      Outer Boundary
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeInset?.({ mode: 'individual' })}
+                      className={`flex-1 py-0.5 rounded border text-[9.5px] cursor-pointer ${
+                        activeInset.mode === 'individual'
+                          ? 'bg-[#0078d7]/20 border-[#0078d7] font-semibold'
+                          : btnIdle
+                      }`}
+                    >
+                      Individual
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={activeInset.faceCount === 0}
+                      onClick={() => onApplyInset?.()}
+                      className="flex-1 py-1 rounded bg-[#0078d7] hover:bg-[#0063b1] text-white text-[10.5px] font-semibold flex items-center justify-center gap-1 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>Apply Inset</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onCancelInset?.()}
+                      className={`px-2 py-1 rounded border text-[10.5px] flex items-center gap-1 cursor-pointer ${btnIdle}`}
+                    >
+                      <X className="w-3 h-3" />
+                      <span>Cancel</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 1c. LIVE ACTIVE FACE EXTRUDE PROPERTIES (synced with floating right-side HUD) */}
+            {activeExtrude && (() => {
+              const extStep =
+                sceneUnit === 'mm'
+                  ? 10
+                  : sceneUnit === 'cm'
+                    ? 1
+                    : sceneUnit === 'in'
+                      ? 0.25
+                      : sceneUnit === 'ft'
+                        ? 0.05
+                        : 0.05;
+              const extDec =
+                sceneUnit === 'mm' ? 0 : sceneUnit === 'cm' ? 1 : sceneUnit === 'm' ? 3 : 2;
+              const dispVal = Number((activeExtrude.amount * unitInfo.factor).toFixed(extDec));
+              const dirLabel =
+                Math.abs(activeExtrude.amount) < 0.0005
+                  ? 'Zero'
+                  : activeExtrude.amount < 0
+                    ? 'Inward'
+                    : 'Outward';
+              return (
+                <div
+                  className={`rounded border p-2 space-y-1.5 ${
+                    isDark
+                      ? 'bg-emerald-500/10 border-emerald-500/50 text-zinc-100'
+                      : 'bg-emerald-50 border-emerald-600/60 text-slate-900'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="font-bold uppercase tracking-wider text-emerald-500">
+                      Face Extrude · {dirLabel}
+                    </span>
+                    <span className="opacity-70 tabular-nums">
+                      {activeExtrude.faceCount > 0 ? `${activeExtrude.faceCount} tris` : 'Select face'}
+                    </span>
+                  </div>
+                  <div className="flex items-stretch gap-1">
+                    <div
+                      className={`flex-1 flex items-center rounded border px-1.5 ${inputBg}`}
+                    >
+                      <input
+                        type="number"
+                        step={extStep}
+                        value={dispVal}
+                        onChange={(e) => {
+                          const parsed = parseFloat(e.target.value);
+                          if (Number.isFinite(parsed)) {
+                            onChangeExtrude?.({ amount: parsed / unitInfo.factor });
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            onApplyExtrude?.();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            onCancelExtrude?.();
+                          }
+                        }}
+                        className="w-full min-w-0 bg-transparent text-[11px] font-semibold tabular-nums outline-none py-1 text-right"
+                      />
+                      <span className="ml-1 text-[9.5px] opacity-60 shrink-0">{unitInfo.label}</span>
+                    </div>
+                    <div className="flex flex-col gap-[2px] shrink-0">
+                      <button
+                        type="button"
+                        title="Step Up (Outward)"
+                        onClick={() =>
+                          onChangeExtrude?.({
+                            amount: Math.round((activeExtrude.amount + extStep / unitInfo.factor) * 1000) / 1000,
+                          })
+                        }
+                        className={`w-6 h-[14px] flex items-center justify-center rounded border cursor-pointer ${btnIdle}`}
+                      >
+                        <ChevronUp className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Step Down (Inward Recess)"
+                        onClick={() =>
+                          onChangeExtrude?.({
+                            amount: Math.round((activeExtrude.amount - extStep / unitInfo.factor) * 1000) / 1000,
+                          })
+                        }
+                        className={`w-6 h-[14px] flex items-center justify-center rounded border cursor-pointer ${btnIdle}`}
+                      >
+                        <ChevronDown className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={activeExtrude.faceCount === 0}
+                      onClick={() => onApplyExtrude?.()}
+                      className="flex-1 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-semibold flex items-center justify-center gap-1 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>Apply Extrude</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onCancelExtrude?.()}
+                      className={`px-2 py-1 rounded border text-[10.5px] flex items-center gap-1 cursor-pointer ${btnIdle}`}
+                    >
+                      <X className="w-3 h-3" />
+                      <span>Cancel</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* 2. CONVERTIBLE SHAPE CONTROLS (Editable Before & After 3D Conversion) */}
             {cs && (
@@ -1225,6 +1513,139 @@ export const Studio3DPropertyDocker: React.FC<Studio3DPropertyDockerProps> = ({
                         );
                       })}
                     </div>
+                    {kind === 'cube' && onUpdateBoxRadius && (
+                      <div className="pt-1 border-t border-current/10">
+                        <PropSlider
+                          label="Corner Radius"
+                          value={(selectedObject.boxRadius ?? 0) * unitInfo.factor}
+                          min={0}
+                          max={Math.max(
+                            unitInfo.factor >= 100 ? 1 : 0.01,
+                            Number((Math.min(dimX, dimY, dimZ) * 0.49 * unitInfo.factor).toFixed(dec))
+                          )}
+                          step={unitInfo.factor >= 100 ? 1 : unitInfo.step >= 0.5 ? 0.1 : 0.01}
+                          unit={unitInfo.label}
+                          isDark={isDark}
+                          onChange={(v) =>
+                            onUpdateBoxRadius(
+                              selectedObject.id,
+                              Math.max(0, v / unitInfo.factor)
+                            )
+                          }
+                        />
+                      </div>
+                    )}
+                    {(() => {
+                      const segSpec = !selectedObject.isGroup ? getPrimitiveSegmentSpec(kind) : null;
+                      if (!segSpec || !onUpdateObjectSegments) return null;
+                      const curH = selectedObject.segmentsH ?? segSpec.defaultH;
+                      const curV = selectedObject.segmentsV ?? segSpec.defaultV;
+                      const clampH = (v: number) => Math.max(segSpec.minH, Math.min(segSpec.maxH, Math.round(v)));
+                      const clampV = (v: number) => Math.max(segSpec.minV, Math.min(segSpec.maxV, Math.round(v)));
+                      return (
+                        <div className="pt-1.5 border-t border-current/10 space-y-1.5">
+                          <div className="flex items-center justify-between text-[9.5px]">
+                            <span className="font-semibold opacity-75">Segments</span>
+                            <span className="tabular-nums opacity-60">
+                              V:{selectedObject.vertexCount} · T:{selectedObject.triangleCount}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {/* Horizontal Segments */}
+                            <div className="space-y-0.5">
+                              <span className="text-[9px] opacity-65 block truncate" title={segSpec.labelH}>
+                                {segSpec.labelH}
+                              </span>
+                              <div className="flex items-stretch gap-0.5">
+                                <input
+                                  type="number"
+                                  min={segSpec.minH}
+                                  max={segSpec.maxH}
+                                  step={1}
+                                  value={curH}
+                                  onChange={(e) => {
+                                    const p = parseInt(e.target.value, 10);
+                                    if (Number.isFinite(p)) {
+                                      onUpdateObjectSegments(selectedObject.id, clampH(p), curV);
+                                    }
+                                  }}
+                                  className={`flex-1 min-w-0 rounded border px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-right outline-none ${inputBg}`}
+                                />
+                                <div className="flex flex-col gap-[1px] shrink-0">
+                                  <button
+                                    type="button"
+                                    title="Increase Horizontal Segments"
+                                    disabled={curH >= segSpec.maxH}
+                                    onClick={() => onUpdateObjectSegments(selectedObject.id, clampH(curH + 1), curV)}
+                                    className={`w-4.5 h-[11px] flex items-center justify-center rounded border cursor-pointer disabled:opacity-35 ${btnIdle}`}
+                                  >
+                                    <ChevronUp className="w-2.5 h-2.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Decrease Horizontal Segments"
+                                    disabled={curH <= segSpec.minH}
+                                    onClick={() => onUpdateObjectSegments(selectedObject.id, clampH(curH - 1), curV)}
+                                    className={`w-4.5 h-[11px] flex items-center justify-center rounded border cursor-pointer disabled:opacity-35 ${btnIdle}`}
+                                  >
+                                    <ChevronDown className="w-2.5 h-2.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Vertical Segments */}
+                            <div className="space-y-0.5">
+                              <span className="text-[9px] opacity-65 block truncate" title={segSpec.labelV}>
+                                {segSpec.labelV}
+                              </span>
+                              {segSpec.supportsV ? (
+                                <div className="flex items-stretch gap-0.5">
+                                  <input
+                                    type="number"
+                                    min={segSpec.minV}
+                                    max={segSpec.maxV}
+                                    step={1}
+                                    value={curV}
+                                    onChange={(e) => {
+                                      const p = parseInt(e.target.value, 10);
+                                      if (Number.isFinite(p)) {
+                                        onUpdateObjectSegments(selectedObject.id, curH, clampV(p));
+                                      }
+                                    }}
+                                    className={`flex-1 min-w-0 rounded border px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-right outline-none ${inputBg}`}
+                                  />
+                                  <div className="flex flex-col gap-[1px] shrink-0">
+                                    <button
+                                      type="button"
+                                      title="Increase Vertical Segments"
+                                      disabled={curV >= segSpec.maxV}
+                                      onClick={() => onUpdateObjectSegments(selectedObject.id, curH, clampV(curV + 1))}
+                                      className={`w-4.5 h-[11px] flex items-center justify-center rounded border cursor-pointer disabled:opacity-35 ${btnIdle}`}
+                                    >
+                                      <ChevronUp className="w-2.5 h-2.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="Decrease Vertical Segments"
+                                      disabled={curV <= segSpec.minV}
+                                      onClick={() => onUpdateObjectSegments(selectedObject.id, curH, clampV(curV - 1))}
+                                      className={`w-4.5 h-[11px] flex items-center justify-center rounded border cursor-pointer disabled:opacity-35 ${btnIdle}`}
+                                    >
+                                      <ChevronDown className="w-2.5 h-2.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="text-[9.5px] opacity-45 py-1 text-center rounded border border-current/10">
+                                  N/A
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })()}

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ModifierItem, ModifierType, Primitive3DKind } from '../types/three3d';
 import { computeBooleanCSG } from './threeMeshEdit';
@@ -76,41 +77,110 @@ export function createDefaultModifier(type: ModifierType): ModifierItem {
   }
 }
 
-export function createBaseGeometryForPrimitive(
-  kind: Exclude<Primitive3DKind, 'arch_column' | 'studio_lamp' | 'gear_assembly'>
+export interface PrimitiveSegmentSpec {
+  defaultH: number;
+  defaultV: number;
+  minH: number;
+  maxH: number;
+  minV: number;
+  maxV: number;
+  labelH: string;
+  labelV: string;
+  supportsV: boolean;
+}
+
+export const PRIMITIVE_SEGMENT_SPECS: Partial<Record<Primitive3DKind, PrimitiveSegmentSpec>> = {
+  cube: { defaultH: 1, defaultV: 1, minH: 1, maxH: 48, minV: 1, maxV: 48, labelH: 'Horizontal', labelV: 'Vertical', supportsV: true },
+  sphere: { defaultH: 36, defaultV: 24, minH: 6, maxH: 96, minV: 4, maxV: 64, labelH: 'Horizontal', labelV: 'Vertical', supportsV: true },
+  cylinder: { defaultH: 32, defaultV: 10, minH: 6, maxH: 96, minV: 1, maxV: 48, labelH: 'Horizontal', labelV: 'Vertical', supportsV: true },
+  cone: { defaultH: 32, defaultV: 10, minH: 6, maxH: 96, minV: 1, maxV: 48, labelH: 'Horizontal', labelV: 'Vertical', supportsV: true },
+  torus: { defaultH: 64, defaultV: 24, minH: 8, maxH: 128, minV: 6, maxV: 64, labelH: 'Horizontal', labelV: 'Vertical', supportsV: true },
+  torus_knot: { defaultH: 128, defaultV: 24, minH: 16, maxH: 256, minV: 6, maxV: 64, labelH: 'Horizontal', labelV: 'Vertical', supportsV: true },
+  capsule: { defaultH: 24, defaultV: 12, minH: 6, maxH: 64, minV: 2, maxV: 32, labelH: 'Horizontal', labelV: 'Vertical', supportsV: true },
+  plane: { defaultH: 18, defaultV: 18, minH: 1, maxH: 64, minV: 1, maxV: 64, labelH: 'Horizontal', labelV: 'Vertical', supportsV: true },
+  prism: { defaultH: 6, defaultV: 8, minH: 3, maxH: 64, minV: 1, maxV: 48, labelH: 'Horizontal', labelV: 'Vertical', supportsV: true },
+  icosahedron: { defaultH: 1, defaultV: 1, minH: 0, maxH: 5, minV: 0, maxV: 5, labelH: 'Horizontal (Subdiv)', labelV: 'Vertical', supportsV: false },
+  star_extrude: { defaultH: 12, defaultV: 2, minH: 4, maxH: 32, minV: 1, maxV: 24, labelH: 'Horizontal (Bevel)', labelV: 'Vertical (Steps)', supportsV: true },
+  lathe_vase: { defaultH: 40, defaultV: 1, minH: 6, maxH: 96, minV: 1, maxV: 1, labelH: 'Horizontal (Radial)', labelV: 'Vertical', supportsV: false },
+};
+
+export function getPrimitiveSegmentSpec(kind: string | undefined): PrimitiveSegmentSpec | null {
+  if (!kind) return null;
+  return PRIMITIVE_SEGMENT_SPECS[kind as Primitive3DKind] || null;
+}
+
+export function createBoxGeometryWithRadius(
+  width: number,
+  height: number,
+  depth: number,
+  radius: number,
+  segmentsH = 1,
+  segmentsV = 1
 ): THREE.BufferGeometry {
+  const safeW = Math.max(0.001, width);
+  const safeH = Math.max(0.001, height);
+  const safeD = Math.max(0.001, depth);
+  const segH = Math.max(1, Math.min(48, Math.round(segmentsH)));
+  const segV = Math.max(1, Math.min(48, Math.round(segmentsV)));
+  const maxR = Math.min(safeW, safeH, safeD) * 0.49;
+  const clampedR = Math.max(0, Math.min(radius, maxR));
+  if (clampedR <= 0.0005) {
+    return new THREE.BoxGeometry(safeW, safeH, safeD, segH, segV, segH);
+  }
+  const roundSegs = Math.max(1, Math.min(16, Math.round((segH + segV) / 2)));
+  return new RoundedBoxGeometry(safeW, safeH, safeD, roundSegs, clampedR);
+}
+
+export function createBaseGeometryForPrimitive(
+  kind: Exclude<Primitive3DKind, 'arch_column' | 'studio_lamp' | 'gear_assembly'>,
+  opts?: {
+    segmentsH?: number;
+    segmentsV?: number;
+    boxRadius?: number;
+    boxSize?: [number, number, number];
+  }
+): THREE.BufferGeometry {
+  const spec = PRIMITIVE_SEGMENT_SPECS[kind];
+  const clamp = (v: number | undefined, min: number, max: number, fallback: number) =>
+    Math.max(min, Math.min(max, Math.round(Number.isFinite(v) ? (v as number) : fallback)));
+  const segH = spec ? clamp(opts?.segmentsH, spec.minH, spec.maxH, spec.defaultH) : 16;
+  const segV = spec ? clamp(opts?.segmentsV, spec.minV, spec.maxV, spec.defaultV) : 8;
+
   let geo: THREE.BufferGeometry;
   switch (kind) {
-    case 'cube':
-      geo = new THREE.BoxGeometry(1.4, 1.4, 1.4, 8, 8, 8);
+    case 'cube': {
+      const [bw, bh, bd] = opts?.boxSize ?? [1.4, 1.4, 1.4];
+      const br = opts?.boxRadius ?? 0;
+      geo = createBoxGeometryWithRadius(bw, bh, bd, br, segH, segV);
       break;
+    }
     case 'sphere':
-      geo = new THREE.SphereGeometry(0.85, 36, 24);
+      geo = new THREE.SphereGeometry(0.85, segH, segV);
       break;
     case 'cylinder':
-      geo = new THREE.CylinderGeometry(0.7, 0.7, 1.6, 32, 10);
+      geo = new THREE.CylinderGeometry(0.7, 0.7, 1.6, segH, segV);
       break;
     case 'cone':
-      geo = new THREE.ConeGeometry(0.85, 1.65, 32, 10);
+      geo = new THREE.ConeGeometry(0.85, 1.65, segH, segV);
       break;
     case 'torus':
-      geo = new THREE.TorusGeometry(0.78, 0.28, 24, 64);
+      geo = new THREE.TorusGeometry(0.78, 0.28, segV, segH);
       break;
     case 'torus_knot':
-      geo = new THREE.TorusKnotGeometry(0.65, 0.2, 128, 24, 2, 3);
+      geo = new THREE.TorusKnotGeometry(0.65, 0.2, segH, segV, 2, 3);
       break;
     case 'capsule':
-      geo = new THREE.CapsuleGeometry(0.52, 0.85, 12, 24);
+      geo = new THREE.CapsuleGeometry(0.52, 0.85, segV, segH);
       break;
     case 'plane':
-      geo = new THREE.PlaneGeometry(2.2, 2.2, 18, 18);
+      geo = new THREE.PlaneGeometry(2.2, 2.2, segH, segV);
       geo.rotateX(-Math.PI / 2);
       break;
     case 'icosahedron':
-      geo = new THREE.IcosahedronGeometry(0.9, 1);
+      geo = new THREE.IcosahedronGeometry(0.9, segH);
       break;
     case 'prism':
-      geo = new THREE.CylinderGeometry(0.82, 0.82, 1.5, 6, 8);
+      geo = new THREE.CylinderGeometry(0.82, 0.82, 1.5, segH, segV);
       break;
     case 'star_extrude': {
       const shape = new THREE.Shape();
@@ -128,11 +198,11 @@ export function createBaseGeometryForPrimitive(
       shape.closePath();
       geo = new THREE.ExtrudeGeometry(shape, {
         depth: 0.45,
-        steps: 2,
+        steps: segV,
         bevelEnabled: true,
         bevelThickness: 0.08,
         bevelSize: 0.06,
-        bevelSegments: 3,
+        bevelSegments: Math.max(1, Math.min(8, Math.round(segH / 4))),
       });
       geo.center();
       break;
@@ -152,7 +222,7 @@ export function createBaseGeometryForPrimitive(
         new THREE.Vector2(0.64, 0.55),
         new THREE.Vector2(0.0, 0.15),
       ];
-      geo = new THREE.LatheGeometry(pts, 40);
+      geo = new THREE.LatheGeometry(pts, segH);
       geo.center();
       break;
     }
