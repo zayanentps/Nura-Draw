@@ -1,5 +1,6 @@
 import * as fabric from 'fabric';
 import { ensureObjectId, getObjectLabel } from './canvasHelpers';
+import { convertTextObjectToCurves } from './textToCurves';
 
 export type CurveNodeType = 'cusp' | 'smooth' | 'symmetrical';
 
@@ -224,6 +225,16 @@ export function convertObjectToCurves(obj: fabric.FabricObject): fabric.Path | n
     (p as any).isCurve = true;
     p.set({ strokeUniform: true });
     return p;
+  }
+
+  const isTextLike =
+    obj.type === 'i-text' ||
+    obj.type === 'text' ||
+    obj.type === 'textbox' ||
+    Boolean((obj as any).isTextOnPath || (obj as any).customType === 'text_on_path');
+  if (isTextLike) {
+    const textCurve = convertTextObjectToCurves(obj);
+    if (textCurve) return textCurve;
   }
 
   const w = obj.width || 100;

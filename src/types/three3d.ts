@@ -27,6 +27,39 @@ export type ViewportShadingMode =
   | 'wireframe'
   | 'xray';
 
+export type ViewportLayoutId =
+  | 'single'
+  | 'split_v'
+  | 'split_h'
+  | 'split_3_left'
+  | 'quad';
+
+export type ViewportVisualStyle =
+  | 'solid'
+  | 'wireframe'
+  | 'sketch'
+  | 'conceptual'
+  | 'realistic';
+
+export type ViewportPaneView =
+  | 'persp'
+  | 'top'
+  | 'bottom'
+  | 'front'
+  | 'back'
+  | 'left'
+  | 'right';
+
+export interface ViewportPaneConfig {
+  id: number;
+  view: ViewportPaneView;
+  style: ViewportVisualStyle;
+  position: [number, number, number];
+  target: [number, number, number];
+  zoom: number;
+  orthoHalfH: number;
+}
+
 export type SnapMode = 'off' | 'grid' | 'vertex' | 'face';
 
 export type AxisLock = 'x' | 'y' | 'z' | null;

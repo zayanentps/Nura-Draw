@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as fabric from 'fabric';
 import { X } from 'lucide-react';
 import { ThemeMode } from '../types';
 import {
+  CurveTextPreset,
   FitTextToPathOptions,
+  buildPresetCurveTextGroup,
   buildTextOnPathGroup,
   isTextOnPathObject,
   reflowTextOnPathGroup,
@@ -15,6 +17,8 @@ interface FitTextToPathModalProps {
   canvas: fabric.Canvas | null;
   targetPathObj: fabric.FabricObject | null;
   targetGroupObj: fabric.Group | null;
+  sourceTextObj?: fabric.FabricObject | null;
+  onPickPathFromCanvas?: (srcText: fabric.FabricObject | null) => void;
   defaultText?: string;
   defaultFontFamily?: string;
   defaultFontSize?: number;
@@ -33,12 +37,21 @@ const FONT_FAMILIES = [
   'Courier New',
 ];
 
+const CURVE_PRESETS: Array<{ id: CurveTextPreset; label: string }> = [
+  { id: 'arch', label: 'Arch' },
+  { id: 'smile', label: 'Smile' },
+  { id: 'wave', label: 'Wave' },
+  { id: 'circle', label: 'Circle' },
+];
+
 export const FitTextToPathModal: React.FC<FitTextToPathModalProps> = ({
   isOpen,
   onClose,
   canvas,
   targetPathObj,
   targetGroupObj,
+  sourceTextObj = null,
+  onPickPathFromCanvas,
   defaultText = 'The Union Territory of INDIA',
   defaultFontFamily = 'Arial',
   defaultFontSize = 28,
@@ -60,21 +73,33 @@ export const FitTextToPathModal: React.FC<FitTextToPathModalProps> = ({
   const [placement, setPlacement] = useState<'outside' | 'on_path' | 'inside'>('outside');
   const [orientation, setOrientation] = useState<'follow' | 'vertical'>('follow');
   const [flipSide, setFlipSide] = useState(false);
+  const [curvePreset, setCurvePreset] = useState<CurveTextPreset>('arch');
+  const [curveBend, setCurveBend] = useState<number>(55);
 
   const [liveGroup, setLiveGroup] = useState<fabric.Group | null>(null);
+  const centerRef = useRef<{ x: number; y: number }>({ x: 300, y: 240 });
+  const hidSourceRef = useRef<boolean>(false);
+
+  const isPresetMode =
+    !targetPathObj &&
+    (Boolean(sourceTextObj) ||
+      Boolean(targetGroupObj && !(targetGroupObj as any).textOnPathData?.pathObjectId));
 
   useEffect(() => {
     if (!isOpen) {
       setLiveGroup(null);
+      hidSourceRef.current = false;
       return;
     }
 
     if (targetGroupObj && isTextOnPathObject(targetGroupObj)) {
       const data = ((targetGroupObj as any).textOnPathData || {}) as Partial<FitTextToPathOptions>;
+      const c = targetGroupObj.getCenterPoint();
+      centerRef.current = { x: data.centerX ?? c.x, y: data.centerY ?? c.y };
       setText(data.text || defaultText);
       setFontFamily(data.fontFamily || defaultFontFamily);
       setFontSize(Number(data.fontSize) || defaultFontSize);
-      setFontWeight(data.fontWeight === 'bold' ? 'bold' : 'normal');
+      setFontWeight(data.fontWeight === 'bold' || data.fontWeight === '700' ? 'bold' : 'normal');
       setFontStyle(data.fontStyle === 'italic' ? 'italic' : 'normal');
       setFill(data.fill && data.fill !== 'transparent' ? data.fill : '#111827');
       setCharSpacing(Number(data.charSpacing) || 0);
@@ -83,23 +108,101 @@ export const FitTextToPathModal: React.FC<FitTextToPathModalProps> = ({
       setPlacement(data.placement || 'outside');
       setOrientation(data.orientation || 'follow');
       setFlipSide(Boolean(data.flipSide));
+      setCurvePreset(data.curvePreset || 'arch');
+      setCurveBend(data.curveBend !== undefined ? Number(data.curveBend) : 55);
       setLiveGroup(targetGroupObj);
-    } else {
-      setText(defaultText);
-      setFontFamily(defaultFontFamily);
-      setFontSize(defaultFontSize);
-      setFontWeight('normal');
-      setFontStyle('normal');
-      setFill(defaultFill === 'transparent' ? '#111827' : defaultFill);
-      setCharSpacing(0);
-      setDistance(6);
+      return;
+    }
+
+    if (sourceTextObj) {
+      const c = sourceTextObj.getCenterPoint();
+      centerRef.current = { x: c.x, y: c.y };
+      const rawFill =
+        typeof sourceTextObj.fill === 'string' && sourceTextObj.fill !== 'transparent'
+          ? sourceTextObj.fill
+          : defaultFill === 'transparent'
+          ? '#111827'
+          : defaultFill;
+      const initText = String((sourceTextObj as any).text || defaultText);
+      const initFont = String((sourceTextObj as any).fontFamily || defaultFontFamily);
+      const initSize = Number((sourceTextObj as any).fontSize) || defaultFontSize;
+      const initWeight =
+        (sourceTextObj as any).fontWeight === 'bold' || (sourceTextObj as any).fontWeight === '700'
+          ? 'bold'
+          : 'normal';
+      const initStyle = (sourceTextObj as any).fontStyle === 'italic' ? 'italic' : 'normal';
+      const initSpacing = Number((sourceTextObj as any).charSpacing) || 0;
+
+      setText(initText);
+      setFontFamily(initFont);
+      setFontSize(initSize);
+      setFontWeight(initWeight);
+      setFontStyle(initStyle);
+      setFill(rawFill);
+      setCharSpacing(initSpacing);
+      setDistance(0);
       setOffsetRatio(0.5);
-      setPlacement('outside');
+      setPlacement('on_path');
       setOrientation('follow');
       setFlipSide(false);
+      setCurvePreset('arch');
+      setCurveBend(55);
       setLiveGroup(null);
+
+      // Immediately show live curved preview replacing original text visually until Cancel/OK
+      if (canvas) {
+        const preview = buildPresetCurveTextGroup(
+          {
+            text: initText || 'Text',
+            fontFamily: initFont,
+            fontSize: initSize,
+            fontWeight: initWeight,
+            fontStyle: initStyle,
+            fill: rawFill,
+            stroke: typeof sourceTextObj.stroke === 'string' ? sourceTextObj.stroke : 'transparent',
+            strokeWidth: Number(sourceTextObj.strokeWidth) || 0,
+            charSpacing: initSpacing,
+            distance: 0,
+            offsetRatio: 0.5,
+            placement: 'on_path',
+            orientation: 'follow',
+            flipSide: false,
+            curvePreset: 'arch',
+            curveBend: 55,
+            centerX: c.x,
+            centerY: c.y,
+          },
+          c.x,
+          c.y
+        );
+        if (preview) {
+          sourceTextObj.set('visible', false);
+          hidSourceRef.current = true;
+          canvas.add(preview);
+          canvas.setActiveObject(preview);
+          canvas.requestRenderAll();
+          setLiveGroup(preview);
+        }
+      }
+      return;
     }
-  }, [isOpen, targetGroupObj, defaultText, defaultFontFamily, defaultFontSize, defaultFill]);
+
+    setText(defaultText);
+    setFontFamily(defaultFontFamily);
+    setFontSize(defaultFontSize);
+    setFontWeight('normal');
+    setFontStyle('normal');
+    setFill(defaultFill === 'transparent' ? '#111827' : defaultFill);
+    setCharSpacing(0);
+    setDistance(6);
+    setOffsetRatio(0.5);
+    setPlacement('outside');
+    setOrientation('follow');
+    setFlipSide(false);
+    setCurvePreset('arch');
+    setCurveBend(55);
+    setLiveGroup(null);
+  }, [isOpen, targetGroupObj, sourceTextObj, targetPathObj, canvas, defaultText, defaultFontFamily, defaultFontSize, defaultFill]);
 
   if (!isOpen || !canvas) return null;
 
@@ -120,6 +223,27 @@ export const FitTextToPathModal: React.FC<FitTextToPathModalProps> = ({
     flipSide,
     pathObjectId:
       (targetPathObj as any)?.id || (liveGroup as any)?.textOnPathData?.pathObjectId,
+    ...(isPresetMode
+      ? {
+          curvePreset,
+          curveBend,
+          centerX: centerRef.current.x,
+          centerY: centerRef.current.y,
+        }
+      : {}),
+  };
+
+  const cleanupCancel = () => {
+    if (sourceTextObj && hidSourceRef.current) {
+      if (liveGroup && canvas.getObjects().includes(liveGroup)) {
+        canvas.remove(liveGroup);
+      }
+      sourceTextObj.set('visible', true);
+      canvas.setActiveObject(sourceTextObj);
+      canvas.requestRenderAll();
+      hidSourceRef.current = false;
+    }
+    onClose();
   };
 
   const handleApply = () => {
@@ -133,6 +257,18 @@ export const FitTextToPathModal: React.FC<FitTextToPathModalProps> = ({
         canvas.setActiveObject(resultGroup);
         canvas.requestRenderAll();
       }
+    } else if (isPresetMode) {
+      resultGroup = buildPresetCurveTextGroup(currentOpts, centerRef.current.x, centerRef.current.y);
+      if (resultGroup) {
+        canvas.add(resultGroup);
+        canvas.setActiveObject(resultGroup);
+        canvas.requestRenderAll();
+      }
+    }
+
+    if (sourceTextObj && hidSourceRef.current && resultGroup) {
+      canvas.remove(sourceTextObj);
+      hidSourceRef.current = false;
     }
 
     if (resultGroup) {
@@ -155,6 +291,14 @@ export const FitTextToPathModal: React.FC<FitTextToPathModalProps> = ({
         canvas.requestRenderAll();
         setLiveGroup(created);
       }
+    } else if (isPresetMode) {
+      const created = buildPresetCurveTextGroup(merged, centerRef.current.x, centerRef.current.y);
+      if (created) {
+        canvas.add(created);
+        canvas.setActiveObject(created);
+        canvas.requestRenderAll();
+        setLiveGroup(created);
+      }
     }
   };
 
@@ -164,23 +308,28 @@ export const FitTextToPathModal: React.FC<FitTextToPathModalProps> = ({
   const inputCls = isDark
     ? 'bg-[#3e4147] border-[#686c75] text-zinc-100'
     : 'bg-white border-[#adadad] text-[#111]';
+  const btnCls = isDark
+    ? 'bg-[#3e4147] hover:bg-[#575b63] border-[#686c75] text-zinc-100'
+    : 'bg-white hover:bg-[#e5f1fb] border-[#adadad] hover:border-[#0078d7] text-[#111]';
 
   return (
     <div
       className="fixed inset-0 z-[65] flex items-center justify-center bg-black/30 select-none font-sans"
       onMouseDown={(e) => e.stopPropagation()}
     >
-      <div className={`w-[380px] border shadow-2xl text-[12px] ${panelCls}`}>
+      <div className={`w-[390px] border shadow-2xl text-[12px] ${panelCls}`}>
         {/* Title Bar */}
         <div
           className={`h-[30px] px-3 flex items-center justify-between border-b ${
             isDark ? 'bg-[#44474d] border-[#646870]' : 'bg-white border-[#dcdcdc]'
           }`}
         >
-          <span className="font-medium">Fit Text to Path</span>
+          <span className="font-medium">
+            {isPresetMode ? 'Curve to Text' : 'Fit Text to Path'}
+          </span>
           <button
             type="button"
-            onClick={onClose}
+            onClick={cleanupCancel}
             className="w-7 h-7 -mr-1.5 flex items-center justify-center hover:bg-[#e81123] hover:text-white transition-colors"
           >
             <X className="w-4 h-4" />
@@ -189,8 +338,87 @@ export const FitTextToPathModal: React.FC<FitTextToPathModalProps> = ({
 
         {/* Body */}
         <div className="p-3.5 space-y-3">
+          {isPresetMode && (
+            <div className="space-y-2 pb-2 border-b border-black/10 dark:border-white/10">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-medium">Curve Style:</label>
+                {onPickPathFromCanvas && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (sourceTextObj && hidSourceRef.current) {
+                        if (liveGroup && canvas.getObjects().includes(liveGroup)) {
+                          canvas.remove(liveGroup);
+                        }
+                        sourceTextObj.set('visible', true);
+                        canvas.setActiveObject(sourceTextObj);
+                        canvas.requestRenderAll();
+                        hidSourceRef.current = false;
+                      }
+                      onClose();
+                      onPickPathFromCanvas(sourceTextObj);
+                    }}
+                    className={`px-2 py-0.5 text-[10.5px] border rounded-xs cursor-pointer ${btnCls}`}
+                  >
+                    Pick Canvas Path...
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {CURVE_PRESETS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      const nextBend =
+                        p.id === 'smile'
+                          ? -Math.abs(curveBend || 55)
+                          : p.id === 'arch'
+                          ? Math.abs(curveBend || 55)
+                          : curveBend;
+                      setCurvePreset(p.id);
+                      setCurveBend(nextBend);
+                      handleLivePreview({
+                        curvePreset: p.id,
+                        curveBend: nextBend,
+                        placement: p.id === 'circle' ? 'outside' : 'on_path',
+                      });
+                    }}
+                    className={`py-1 text-[11px] border rounded-xs cursor-pointer transition ${
+                      curvePreset === p.id
+                        ? 'bg-[#0078d7] text-white border-[#0078d7] font-medium'
+                        : btnCls
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              {curvePreset !== 'circle' && (
+                <div>
+                  <div className="flex justify-between text-[11px] mb-0.5">
+                    <span>Curve Bend</span>
+                    <span className="font-mono">{curveBend}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-100}
+                    max={100}
+                    value={curveBend}
+                    onChange={(e) => {
+                      const b = Number(e.target.value);
+                      setCurveBend(b);
+                      handleLivePreview({ curveBend: b });
+                    }}
+                    className="w-full accent-[#0078d7] cursor-pointer"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           <div>
-            <label className="block text-[11px] font-medium mb-1">Text on Path:</label>
+            <label className="block text-[11px] font-medium mb-1">Text on Curve:</label>
             <input
               type="text"
               value={text}
@@ -303,7 +531,7 @@ export const FitTextToPathModal: React.FC<FitTextToPathModalProps> = ({
           <div className="space-y-2 pt-1 border-t border-black/10 dark:border-white/10">
             <div>
               <div className="flex justify-between text-[11px] mb-0.5">
-                <span>Distance from Path</span>
+                <span>Distance from Curve</span>
                 <span className="font-mono">{distance} px</span>
               </div>
               <input
@@ -322,7 +550,7 @@ export const FitTextToPathModal: React.FC<FitTextToPathModalProps> = ({
 
             <div>
               <div className="flex justify-between text-[11px] mb-0.5">
-                <span>Position Along Path</span>
+                <span>Position Along Curve</span>
                 <span className="font-mono">{Math.round(offsetRatio * 100)}%</span>
               </div>
               <input
@@ -371,7 +599,7 @@ export const FitTextToPathModal: React.FC<FitTextToPathModalProps> = ({
                 }}
                 className="accent-[#0078d7]"
               />
-              <span>Place on Bottom / Other Side</span>
+              <span>Flip Side / Bottom</span>
             </label>
 
             <select
@@ -394,14 +622,22 @@ export const FitTextToPathModal: React.FC<FitTextToPathModalProps> = ({
           <button
             type="button"
             onClick={handleApply}
-            className="w-[74px] h-[24px] bg-[#e1e1e1] hover:bg-[#e5f1fb] border border-[#0078d7] text-[#111] text-[12px]"
+            className={`w-[74px] h-[24px] border text-[12px] cursor-pointer font-medium ${
+              isDark
+                ? 'bg-[#0078d7] hover:bg-[#0063b1] border-[#0078d7] text-white'
+                : 'bg-[#e1e1e1] hover:bg-[#e5f1fb] border-[#0078d7] text-[#111]'
+            }`}
           >
             OK
           </button>
           <button
             type="button"
-            onClick={onClose}
-            className="w-[74px] h-[24px] bg-[#e1e1e1] hover:bg-[#e5f1fb] border border-[#adadad] hover:border-[#0078d7] text-[#111] text-[12px]"
+            onClick={cleanupCancel}
+            className={`w-[74px] h-[24px] border text-[12px] cursor-pointer ${
+              isDark
+                ? 'bg-[#3e4147] hover:bg-[#575b63] border-[#686c75] text-zinc-100'
+                : 'bg-[#e1e1e1] hover:bg-[#e5f1fb] border-[#adadad] hover:border-[#0078d7] text-[#111]'
+            }`}
           >
             Cancel
           </button>

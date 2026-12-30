@@ -28,6 +28,7 @@ import {
   Inbox,
   Link2,
   Box,
+  Search,
 } from 'lucide-react';
 import * as fabric from 'fabric';
 import { PageConfig, PropertyState, ThemeMode } from '../../types';
@@ -39,6 +40,7 @@ import { AlignDocker } from './AlignDocker';
 import { HintsDocker } from './HintsDocker';
 import { AiGenerateDocker } from './AiGenerateDocker';
 import { Tray3DDocker } from './Tray3DDocker';
+import { FindReplaceDocker } from './FindReplaceDocker';
 import { ExtendedWindowDockers, ExtendedDockerId } from './ExtendedWindowDockers';
 import type { ShapeOperation } from '../../utils/shapingEngine';
 import type { EffectDialogState } from '../EffectToolsModal';
@@ -53,6 +55,7 @@ export type DockerId =
   | 'hints'
   | 'ai_generate'
   | 'three_d_tray'
+  | 'find_replace'
   | ExtendedDockerId;
 
 export const DEFAULT_OPEN_DOCKERS: DockerId[] = ['hints', 'properties', 'objects', 'ai_generate'];
@@ -84,6 +87,7 @@ export const DOCKER_LABELS: Record<DockerId, string> = {
   assets: 'Assets',
   tray: 'Tray',
   three_d_tray: '3D Tray',
+  find_replace: 'Find and Replace',
   links: 'Links and Rollovers',
 };
 
@@ -107,6 +111,7 @@ const DOCKER_CATALOG_GROUPS: DockerCatalogGroup[] = [
       { id: 'objects' },
       { id: 'ai_generate' },
       { id: 'pages' },
+      { id: 'find_replace', shortcut: 'Ctrl+F' },
       { id: 'comments' },
     ],
   },
@@ -168,8 +173,18 @@ interface DockersSidebarProps {
   activePageIndex?: number;
   onSelectPage?: (idx: number) => void;
   onAddPage?: () => void;
+  multipageView?: boolean;
+  onToggleMultipageView?: () => void;
+  onOpenInsertPageModal?: () => void;
+  onOpenDuplicatePageModal?: () => void;
+  onOpenRenamePageModal?: () => void;
+  onOpenDeletePageModal?: () => void;
+  onRenamePageDirect?: (idx: number, newName: string) => void;
+  onOpenPageSetup?: () => void;
+  pageThumbnails?: Record<number, string>;
   onSelectTool?: (tool: any) => void;
   onConvertToCurves?: () => void;
+  onTextAction?: (action: string, payload?: any) => void;
   onShapeOperation?: (op: ShapeOperation) => void;
   onGroup?: () => void;
   onUngroup?: () => void;
@@ -202,6 +217,25 @@ interface DockersSidebarProps {
   onDelete3DTrayItem?: (id: string) => void;
   onClear3DTray?: () => void;
   onOpen3DModeling?: () => void;
+  findReplaceState?: {
+    tab: 'text' | 'color';
+    onChangeTab: (tab: 'text' | 'color') => void;
+    findQuery: string;
+    onChangeFindQuery: (val: string) => void;
+    replaceQuery: string;
+    onChangeReplaceQuery: (val: string) => void;
+    caseSensitive: boolean;
+    onChangeCaseSensitive: (val: boolean) => void;
+    findColorHex: string;
+    onChangeFindColorHex: (val: string) => void;
+    replaceColorHex: string;
+    onChangeReplaceColorHex: (val: string) => void;
+    colorScope: 'fill' | 'stroke' | 'both';
+    onChangeColorScope: (val: 'fill' | 'stroke' | 'both') => void;
+    onFindNext: () => void;
+    onReplaceCurrent: () => void;
+    onReplaceAll: () => void;
+  };
 }
 
 function renderDockerIcon(id: DockerId): React.ReactNode {
@@ -287,6 +321,8 @@ function renderDockerIcon(id: DockerId): React.ReactNode {
       return <Inbox className="w-3.5 h-3.5" />;
     case 'three_d_tray':
       return <Box className="w-3.5 h-3.5 text-[#0078d7]" />;
+    case 'find_replace':
+      return <Search className="w-3.5 h-3.5 text-[#0078d7]" />;
     case 'links':
       return <Link2 className="w-3.5 h-3.5" />;
     default:
@@ -311,8 +347,18 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
   activePageIndex,
   onSelectPage,
   onAddPage,
+  multipageView,
+  onToggleMultipageView,
+  onOpenInsertPageModal,
+  onOpenDuplicatePageModal,
+  onOpenRenamePageModal,
+  onOpenDeletePageModal,
+  onRenamePageDirect,
+  onOpenPageSetup,
+  pageThumbnails,
   onSelectTool,
   onConvertToCurves,
+  onTextAction,
   onShapeOperation,
   onGroup,
   onUngroup,
@@ -345,6 +391,7 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
   onDelete3DTrayItem,
   onClear3DTray,
   onOpen3DModeling,
+  findReplaceState,
 }) => {
   const isDark = theme === 'dark';
   const [showAddMenu, setShowAddMenu] = useState(false);
@@ -408,7 +455,8 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
     activeDockerId === 'align' ||
     activeDockerId === 'hints' ||
     activeDockerId === 'ai_generate' ||
-    activeDockerId === 'three_d_tray';
+    activeDockerId === 'three_d_tray' ||
+    activeDockerId === 'find_replace';
 
   return (
     <div
@@ -557,6 +605,32 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
               />
             )}
 
+            {activeDockerId === 'find_replace' && findReplaceState && (
+              <FindReplaceDocker
+                theme={theme}
+                canvas={canvas}
+                selectedObject={selectedObject}
+                tab={findReplaceState.tab}
+                onChangeTab={findReplaceState.onChangeTab}
+                findQuery={findReplaceState.findQuery}
+                onChangeFindQuery={findReplaceState.onChangeFindQuery}
+                replaceQuery={findReplaceState.replaceQuery}
+                onChangeReplaceQuery={findReplaceState.onChangeReplaceQuery}
+                caseSensitive={findReplaceState.caseSensitive}
+                onChangeCaseSensitive={findReplaceState.onChangeCaseSensitive}
+                findColorHex={findReplaceState.findColorHex}
+                onChangeFindColorHex={findReplaceState.onChangeFindColorHex}
+                replaceColorHex={findReplaceState.replaceColorHex}
+                onChangeReplaceColorHex={findReplaceState.onChangeReplaceColorHex}
+                colorScope={findReplaceState.colorScope}
+                onChangeColorScope={findReplaceState.onChangeColorScope}
+                onFindNext={findReplaceState.onFindNext}
+                onReplaceCurrent={findReplaceState.onReplaceCurrent}
+                onReplaceAll={findReplaceState.onReplaceAll}
+                onToast={onToast}
+              />
+            )}
+
             {activeDockerId && !isCoreDocker && (
               <ExtendedWindowDockers
                 dockerId={activeDockerId as ExtendedDockerId}
@@ -569,8 +643,18 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
                 activePageIndex={activePageIndex}
                 onSelectPage={onSelectPage}
                 onAddPage={onAddPage}
+                multipageView={multipageView}
+                onToggleMultipageView={onToggleMultipageView}
+                onOpenInsertPageModal={onOpenInsertPageModal}
+                onOpenDuplicatePageModal={onOpenDuplicatePageModal}
+                onOpenRenamePageModal={onOpenRenamePageModal}
+                onOpenDeletePageModal={onOpenDeletePageModal}
+                onRenamePageDirect={onRenamePageDirect}
+                onOpenPageSetup={onOpenPageSetup}
+                pageThumbnails={pageThumbnails}
                 onSelectTool={onSelectTool}
                 onConvertToCurves={onConvertToCurves}
+                onTextAction={onTextAction}
                 onShapeOperation={onShapeOperation}
                 theme={theme}
                 onRefresh={onRefresh}

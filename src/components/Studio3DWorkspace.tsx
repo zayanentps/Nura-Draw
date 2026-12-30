@@ -21,7 +21,24 @@ import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
-import { Box, Check, ChevronDown, ChevronUp, X } from 'lucide-react';
+import {
+  Box,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  ClipboardPaste,
+  Copy,
+  Hand,
+  Maximize2,
+  Minimize2,
+  Plus,
+  Redo2,
+  Trash2,
+  Undo2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import { ThemeMode } from '../types';
 import {
   AxisLock,
@@ -52,7 +69,11 @@ import {
   Studio3DRibbonState,
   Studio3DSection,
   TransformGizmoMode,
+  ViewportLayoutId,
+  ViewportPaneConfig,
+  ViewportPaneView,
   ViewportShadingMode,
+  ViewportVisualStyle,
 } from '../types/three3d';
 import { Studio3DOutlinerPanel } from './Studio3DOutlinerPanel';
 import { Studio3DPropertyDocker } from './Studio3DPropertyDocker';
@@ -64,6 +85,136 @@ import {
 } from '../utils/threeConvertibleShapes';
 
 type ActiveViewLabel = Camera3DPreset | 'custom';
+
+interface PaneRectNorm {
+  id: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const VIEWPORT_LAYOUT_OPTIONS: Array<{
+  id: ViewportLayoutId;
+  label: string;
+  count: number;
+}> = [
+  { id: 'single', label: 'Single Viewport', count: 1 },
+  { id: 'split_v', label: '2 Viewports (Vertical)', count: 2 },
+  { id: 'split_h', label: '2 Viewports (Horizontal)', count: 2 },
+  { id: 'split_3_left', label: '3 Viewports (1 Left + 2 Right)', count: 3 },
+  { id: 'quad', label: '4 Viewports (Quad)', count: 4 },
+];
+
+const VIEWPORT_VIEW_OPTIONS: Array<{
+  id: ViewportPaneView;
+  label: string;
+  shortLabel: string;
+}> = [
+  { id: 'persp', label: 'Perspective', shortLabel: 'Perspective' },
+  { id: 'top', label: 'Top', shortLabel: 'Top' },
+  { id: 'bottom', label: 'Bottom', shortLabel: 'Bottom' },
+  { id: 'front', label: 'Front', shortLabel: 'Front' },
+  { id: 'back', label: 'Back', shortLabel: 'Back' },
+  { id: 'left', label: 'Left', shortLabel: 'Left' },
+  { id: 'right', label: 'Right', shortLabel: 'Right' },
+];
+
+const VIEWPORT_STYLE_OPTIONS: Array<{
+  id: ViewportVisualStyle;
+  label: string;
+  hint: string;
+}> = [
+  { id: 'solid', label: 'Solid', hint: 'Smooth shaded solid view' },
+  { id: 'wireframe', label: 'Wireframe', hint: 'Mesh edge wireframe' },
+  { id: 'sketch', label: 'Sketch', hint: 'Clean clay & ink line art' },
+  { id: 'conceptual', label: 'Conceptual', hint: 'Stylized CAD shaded + edges' },
+  { id: 'realistic', label: 'Realistic', hint: 'Full PBR materials & lighting' },
+];
+
+function getPaneRects(layout: ViewportLayoutId, activePaneId: number): PaneRectNorm[] {
+  switch (layout) {
+    case 'split_v':
+      return [
+        { id: 0, x: 0, y: 0, w: 0.5, h: 1 },
+        { id: 1, x: 0.5, y: 0, w: 0.5, h: 1 },
+      ];
+    case 'split_h':
+      return [
+        { id: 0, x: 0, y: 0, w: 1, h: 0.5 },
+        { id: 1, x: 0, y: 0.5, w: 1, h: 0.5 },
+      ];
+    case 'split_3_left':
+      return [
+        { id: 0, x: 0, y: 0, w: 0.5, h: 1 },
+        { id: 1, x: 0.5, y: 0, w: 0.5, h: 0.5 },
+        { id: 2, x: 0.5, y: 0.5, w: 0.5, h: 0.5 },
+      ];
+    case 'quad':
+      return [
+        { id: 0, x: 0, y: 0, w: 0.5, h: 0.5 },
+        { id: 1, x: 0.5, y: 0, w: 0.5, h: 0.5 },
+        { id: 2, x: 0, y: 0.5, w: 0.5, h: 0.5 },
+        { id: 3, x: 0.5, y: 0.5, w: 0.5, h: 0.5 },
+      ];
+    case 'single':
+    default:
+      return [{ id: activePaneId, x: 0, y: 0, w: 1, h: 1 }];
+  }
+}
+
+function getDefaultPoseForView(
+  view: ViewportPaneView,
+  targetY = 0.7,
+  dist = 5.8
+): { position: [number, number, number]; target: [number, number, number]; orthoHalfH: number } {
+  switch (view) {
+    case 'front':
+      return { position: [0, targetY, dist], target: [0, targetY, 0], orthoHalfH: 2.3 };
+    case 'back':
+      return { position: [0, targetY, -dist], target: [0, targetY, 0], orthoHalfH: 2.3 };
+    case 'left':
+      return { position: [-dist, targetY, 0], target: [0, targetY, 0], orthoHalfH: 2.3 };
+    case 'right':
+      return { position: [dist, targetY, 0], target: [0, targetY, 0], orthoHalfH: 2.3 };
+    case 'top':
+      return { position: [0, targetY + dist * 1.15, 0.02], target: [0, 0, 0], orthoHalfH: 2.6 };
+    case 'bottom':
+      return { position: [0, targetY - dist * 1.15, -0.02], target: [0, 0, 0], orthoHalfH: 2.6 };
+    case 'persp':
+    default:
+      return { position: [3.8, 2.8, 4.4], target: [0, targetY, 0], orthoHalfH: 2.3 };
+  }
+}
+
+function createInitialViewportPanes(): ViewportPaneConfig[] {
+  const views: Array<{ view: ViewportPaneView; style: ViewportVisualStyle }> = [
+    { view: 'persp', style: 'realistic' },
+    { view: 'top', style: 'wireframe' },
+    { view: 'front', style: 'conceptual' },
+    { view: 'left', style: 'sketch' },
+  ];
+  return views.map((v, id) => {
+    const pose = getDefaultPoseForView(v.view);
+    return {
+      id,
+      view: v.view,
+      style: v.style,
+      position: pose.position,
+      target: pose.target,
+      zoom: 1,
+      orthoHalfH: pose.orthoHalfH,
+    };
+  });
+}
+
+function getPaneViewLabel(view: ViewportPaneView): string {
+  return VIEWPORT_VIEW_OPTIONS.find((o) => o.id === view)?.shortLabel || 'Perspective';
+}
+
+function getPaneStyleLabel(style: ViewportVisualStyle): string {
+  return VIEWPORT_STYLE_OPTIONS.find((o) => o.id === style)?.label || 'Realistic';
+}
 import {
   MODIFIER_CATALOG,
   PRIMITIVE_CATALOG,
@@ -486,6 +637,29 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
     }, []);
     const [projection, setProjection] = useState<ProjectionMode>('perspective');
     const [shadingMode, setShadingMode] = useState<ViewportShadingMode>('material');
+    // Multi-viewport layout (max 4 independent panes), camera angle & visual style HUD
+    const [viewportLayout, setViewportLayout] = useState<ViewportLayoutId>('single');
+    const viewportLayoutRef = useRef<ViewportLayoutId>('single');
+    viewportLayoutRef.current = viewportLayout;
+    const [prevMultiLayout, setPrevMultiLayout] = useState<ViewportLayoutId>('quad');
+    const [activePaneId, setActivePaneId] = useState<number>(0);
+    const activePaneIdRef = useRef<number>(0);
+    activePaneIdRef.current = activePaneId;
+    const [viewportPanes, setViewportPanes] = useState<ViewportPaneConfig[]>(() =>
+      createInitialViewportPanes()
+    );
+    const viewportPanesRef = useRef<ViewportPaneConfig[]>(viewportPanes);
+    const [openViewportMenu, setOpenViewportMenu] = useState<{
+      paneId: number;
+      menu: 'layout' | 'view' | 'style';
+    } | null>(null);
+    const switchActivePaneRef = useRef<((paneId: number) => void) | null>(null);
+    const [panMode, setPanMode] = useState<boolean>(false);
+    const panModeRef = useRef<boolean>(false);
+    panModeRef.current = panMode;
+    const [hasClipboard, setHasClipboard] = useState<boolean>(false);
+    const copiedObjectsRef = useRef<THREE.Object3D[]>([]);
+    const pasteOffsetStepRef = useRef<number>(0);
     const [showGrid, setShowGrid] = useState<boolean>(true);
     const [showAxes, setShowAxes] = useState<boolean>(true);
     const [sceneUnit, setSceneUnit] = useState<SceneUnitId>(() => {
@@ -1768,6 +1942,190 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       onToastRef.current?.(`Extruded 2D object "${extracted.name}" to 3D`);
     }, [active2DObject, selectSceneObject, wireOverlay]);
 
+    const saveActivePanePose = useCallback(() => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      const pane = viewportPanesRef.current[activePaneIdRef.current];
+      if (!pane) return;
+      const cam = eng.camera;
+      pane.position = [cam.position.x, cam.position.y, cam.position.z];
+      pane.target = [eng.orbit.target.x, eng.orbit.target.y, eng.orbit.target.z];
+      if (cam === eng.orthoCamera) {
+        pane.zoom = eng.orthoCamera.zoom;
+        pane.orthoHalfH = Math.max(0.25, (eng.orthoCamera.top - eng.orthoCamera.bottom) / 2);
+      }
+    }, []);
+
+    const applyPaneToActiveCamera = useCallback((pane: ViewportPaneConfig) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      const rects = getPaneRects(viewportLayoutRef.current, pane.id);
+      const r = rects.find((x) => x.id === pane.id) || rects[0];
+      const container = mountRef.current;
+      const cw = Math.max(1, container?.clientWidth || 1);
+      const ch = Math.max(1, container?.clientHeight || 1);
+      const paneAspect = Math.max(0.1, (r.w * cw) / Math.max(1, r.h * ch));
+      const { perspCamera, orthoCamera, orbit, transform } = eng;
+      const pos = new THREE.Vector3(...pane.position);
+      const tgt = new THREE.Vector3(...pane.target);
+
+      if (pane.view === 'persp') {
+        perspCamera.aspect = paneAspect;
+        perspCamera.position.copy(pos);
+        perspCamera.up.set(0, 1, 0);
+        perspCamera.lookAt(tgt);
+        perspCamera.updateProjectionMatrix();
+        eng.camera = perspCamera;
+        orbit.object = perspCamera;
+        transform.camera = perspCamera;
+        setProjection('perspective');
+      } else {
+        const halfH = Math.max(0.25, pane.orthoHalfH || 2.3);
+        orthoCamera.left = -halfH * paneAspect;
+        orthoCamera.right = halfH * paneAspect;
+        orthoCamera.top = halfH;
+        orthoCamera.bottom = -halfH;
+        orthoCamera.zoom = Math.max(0.05, pane.zoom || 1);
+        orthoCamera.position.copy(pos);
+        orthoCamera.up.set(0, 1, 0);
+        orthoCamera.lookAt(tgt);
+        orthoCamera.updateProjectionMatrix();
+        eng.camera = orthoCamera;
+        orbit.object = orthoCamera;
+        transform.camera = orthoCamera;
+        setProjection('orthographic');
+      }
+      orbit.target.copy(tgt);
+      orbit.update();
+      setActiveViewSynced(pane.view);
+    }, [setActiveViewSynced]);
+
+    const handleSwitchActivePane = useCallback(
+      (nextPaneId: number) => {
+        if (nextPaneId === activePaneIdRef.current) return;
+        const pane = viewportPanesRef.current[nextPaneId];
+        if (!pane) return;
+        saveActivePanePose();
+        activePaneIdRef.current = nextPaneId;
+        setActivePaneId(nextPaneId);
+        applyPaneToActiveCamera(pane);
+        engineRef.current?.requestRender();
+      },
+      [saveActivePanePose, applyPaneToActiveCamera]
+    );
+    switchActivePaneRef.current = handleSwitchActivePane;
+
+    const handleSetViewportLayout = useCallback(
+      (nextLayout: ViewportLayoutId) => {
+        saveActivePanePose();
+        const prevLayout = viewportLayoutRef.current;
+        if (prevLayout !== 'single' && nextLayout === 'single') {
+          setPrevMultiLayout(prevLayout);
+        }
+        viewportLayoutRef.current = nextLayout;
+        setViewportLayout(nextLayout);
+        const rects = getPaneRects(nextLayout, activePaneIdRef.current);
+        let targetPaneId = activePaneIdRef.current;
+        if (!rects.some((r) => r.id === targetPaneId)) {
+          targetPaneId = rects[0].id;
+          activePaneIdRef.current = targetPaneId;
+          setActivePaneId(targetPaneId);
+        }
+        const pane = viewportPanesRef.current[targetPaneId];
+        if (pane) applyPaneToActiveCamera(pane);
+        setOpenViewportMenu(null);
+        engineRef.current?.requestRender();
+      },
+      [saveActivePanePose, applyPaneToActiveCamera]
+    );
+
+    const handleToggleMaximizePane = useCallback(
+      (paneId: number) => {
+        saveActivePanePose();
+        if (viewportLayoutRef.current !== 'single') {
+          setPrevMultiLayout(viewportLayoutRef.current);
+          activePaneIdRef.current = paneId;
+          setActivePaneId(paneId);
+          viewportLayoutRef.current = 'single';
+          setViewportLayout('single');
+          const pane = viewportPanesRef.current[paneId];
+          if (pane) applyPaneToActiveCamera(pane);
+        } else {
+          const restore = prevMultiLayout === 'single' ? 'quad' : prevMultiLayout;
+          viewportLayoutRef.current = restore;
+          setViewportLayout(restore);
+          const pane = viewportPanesRef.current[activePaneIdRef.current];
+          if (pane) applyPaneToActiveCamera(pane);
+        }
+        setOpenViewportMenu(null);
+        engineRef.current?.requestRender();
+      },
+      [saveActivePanePose, applyPaneToActiveCamera, prevMultiLayout]
+    );
+
+    const handleSetPaneView = useCallback(
+      (paneId: number, view: ViewportPaneView) => {
+        saveActivePanePose();
+        const pose = getDefaultPoseForView(view);
+        const nextList = viewportPanesRef.current.map((p) =>
+          p.id === paneId
+            ? {
+                ...p,
+                view,
+                position: pose.position,
+                target: pose.target,
+                zoom: 1,
+                orthoHalfH: pose.orthoHalfH,
+              }
+            : p
+        );
+        viewportPanesRef.current = nextList;
+        setViewportPanes(nextList);
+        activePaneIdRef.current = paneId;
+        setActivePaneId(paneId);
+        const updated = nextList[paneId];
+        if (updated) applyPaneToActiveCamera(updated);
+        setOpenViewportMenu(null);
+        engineRef.current?.requestRender();
+      },
+      [saveActivePanePose, applyPaneToActiveCamera]
+    );
+
+    const handleSetPaneStyle = useCallback(
+      (paneId: number, style: ViewportVisualStyle) => {
+        saveActivePanePose();
+        const nextList = viewportPanesRef.current.map((p) =>
+          p.id === paneId ? { ...p, style } : p
+        );
+        viewportPanesRef.current = nextList;
+        setViewportPanes(nextList);
+        if (paneId !== activePaneIdRef.current) {
+          activePaneIdRef.current = paneId;
+          setActivePaneId(paneId);
+          const targetPane = nextList[paneId];
+          if (targetPane) applyPaneToActiveCamera(targetPane);
+        }
+        setOpenViewportMenu(null);
+        engineRef.current?.requestRender();
+      },
+      [saveActivePanePose, applyPaneToActiveCamera]
+    );
+
+    // Close open viewport HUD dropdown on Escape or outside click
+    useEffect(() => {
+      if (!openViewportMenu) return;
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setOpenViewportMenu(null);
+      };
+      const onPtr = () => setOpenViewportMenu(null);
+      window.addEventListener('keydown', onKey);
+      window.addEventListener('pointerdown', onPtr);
+      return () => {
+        window.removeEventListener('keydown', onKey);
+        window.removeEventListener('pointerdown', onPtr);
+      };
+    }, [openViewportMenu]);
+
     const setCameraPreset = useCallback(
       (preset: Camera3DPreset | 'focus') => {
         const eng = engineRef.current;
@@ -1796,26 +2154,39 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         const iso = dist * 0.68;
         const isoY = dist * 0.56;
         const normalized: ActiveViewLabel = preset === 'iso' ? 'se_iso' : preset;
+        const paneViewMatch: ViewportPaneView | null =
+          normalized === 'persp' ||
+          normalized === 'front' ||
+          normalized === 'back' ||
+          normalized === 'left' ||
+          normalized === 'right' ||
+          normalized === 'top' ||
+          normalized === 'bottom'
+            ? normalized
+            : null;
+
+        if (paneViewMatch) {
+          const pose = getDefaultPoseForView(paneViewMatch, target.y, dist);
+          const nextList = viewportPanesRef.current.map((p) =>
+            p.id === activePaneIdRef.current
+              ? {
+                  ...p,
+                  view: paneViewMatch,
+                  position: pose.position,
+                  target: pose.target,
+                  zoom: 1,
+                  orthoHalfH: pose.orthoHalfH,
+                }
+              : p
+          );
+          viewportPanesRef.current = nextList;
+          setViewportPanes(nextList);
+          eng.animateCameraTo(new THREE.Vector3(...pose.position), new THREE.Vector3(...pose.target));
+          setActiveViewSynced(normalized);
+          return;
+        }
 
         switch (normalized) {
-          case 'front':
-            eng.animateCameraTo(new THREE.Vector3(0, target.y, dist), target);
-            break;
-          case 'back':
-            eng.animateCameraTo(new THREE.Vector3(0, target.y, -dist), target);
-            break;
-          case 'left':
-            eng.animateCameraTo(new THREE.Vector3(-dist, target.y, 0), target);
-            break;
-          case 'right':
-            eng.animateCameraTo(new THREE.Vector3(dist, target.y, 0), target);
-            break;
-          case 'top':
-            eng.animateCameraTo(new THREE.Vector3(0, target.y + dist * 1.15, 0.02), new THREE.Vector3(0, 0, 0));
-            break;
-          case 'bottom':
-            eng.animateCameraTo(new THREE.Vector3(0, target.y - dist * 1.15, -0.02), new THREE.Vector3(0, 0, 0));
-            break;
           case 'se_iso':
             eng.animateCameraTo(new THREE.Vector3(iso, target.y + isoY, iso), target);
             break;
@@ -1828,7 +2199,6 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           case 'nw_iso':
             eng.animateCameraTo(new THREE.Vector3(-iso, target.y + isoY, -iso), target);
             break;
-          case 'persp':
           default:
             eng.animateCameraTo(new THREE.Vector3(3.8, 2.8, 4.4), target);
             break;
@@ -2118,6 +2488,19 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       insetPreviewFill.visible = false;
       faceHighlightGroup.add(insetPreviewFill, insetPreviewLine);
 
+      const getActivePaneRectCss = () => {
+        const canvasRect = renderer.domElement.getBoundingClientRect();
+        const rects = getPaneRects(viewportLayoutRef.current, activePaneIdRef.current);
+        const r = rects.find((x) => x.id === activePaneIdRef.current) || rects[0];
+        return {
+          canvasRect,
+          left: canvasRect.left + r.x * canvasRect.width,
+          top: canvasRect.top + r.y * canvasRect.height,
+          width: Math.max(1, r.w * canvasRect.width),
+          height: Math.max(1, r.h * canvasRect.height),
+        };
+      };
+
       const updateInsetHudPos = () => {
         const hud = insetHudRef.current;
         const sess = insetSessionRef.current;
@@ -2128,7 +2511,9 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         }
         const eng = engineRef.current;
         if (!eng) return;
-        const rect = renderer.domElement.getBoundingClientRect();
+        const pr = getActivePaneRectCss();
+        const ox = pr.left - pr.canvasRect.left;
+        const oy = pr.top - pr.canvasRect.top;
         const box = new THREE.Box3().setFromObject(sess.rootObj);
         if (box.isEmpty()) {
           hud.style.display = 'none';
@@ -2152,8 +2537,8 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           c.project(eng.camera);
           if (c.z >= -1 && c.z <= 1) {
             anyVisible = true;
-            const sx = (c.x * 0.5 + 0.5) * rect.width;
-            const sy = (-c.y * 0.5 + 0.5) * rect.height;
+            const sx = ox + (c.x * 0.5 + 0.5) * pr.width;
+            const sy = oy + (-c.y * 0.5 + 0.5) * pr.height;
             if (sx > maxX) maxX = sx;
             if (sy < minY) minY = sy;
             if (sy > maxY) maxY = sy;
@@ -2166,8 +2551,8 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         const midY = (minY + maxY) * 0.5;
         const hudWidth = 228;
         const hudHeight = 116;
-        const left = Math.max(12, Math.min(rect.width - hudWidth - 12, maxX + 18));
-        const top = Math.max(12, Math.min(rect.height - hudHeight - 12, midY - hudHeight * 0.5));
+        const left = Math.max(ox + 12, Math.min(ox + pr.width - hudWidth - 12, maxX + 18));
+        const top = Math.max(oy + 34, Math.min(oy + pr.height - hudHeight - 12, midY - hudHeight * 0.5));
         hud.style.display = 'flex';
         hud.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
       };
@@ -2271,7 +2656,9 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         }
         const eng = engineRef.current;
         if (!eng) return;
-        const rect = renderer.domElement.getBoundingClientRect();
+        const pr = getActivePaneRectCss();
+        const ox = pr.left - pr.canvasRect.left;
+        const oy = pr.top - pr.canvasRect.top;
         const box = new THREE.Box3().setFromObject(sess.rootObj);
         if (box.isEmpty()) {
           hud.style.display = 'none';
@@ -2295,8 +2682,8 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           c.project(eng.camera);
           if (c.z >= -1 && c.z <= 1) {
             anyVisible = true;
-            const sx = (c.x * 0.5 + 0.5) * rect.width;
-            const sy = (-c.y * 0.5 + 0.5) * rect.height;
+            const sx = ox + (c.x * 0.5 + 0.5) * pr.width;
+            const sy = oy + (-c.y * 0.5 + 0.5) * pr.height;
             if (sx > maxX) maxX = sx;
             if (sy < minY) minY = sy;
             if (sy > maxY) maxY = sy;
@@ -2309,8 +2696,8 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         const midY = (minY + maxY) * 0.5;
         const hudWidth = 228;
         const hudHeight = 112;
-        const left = Math.max(12, Math.min(rect.width - hudWidth - 12, maxX + 18));
-        const top = Math.max(12, Math.min(rect.height - hudHeight - 12, midY - hudHeight * 0.5));
+        const left = Math.max(ox + 12, Math.min(ox + pr.width - hudWidth - 12, maxX + 18));
+        const top = Math.max(oy + 34, Math.min(oy + pr.height - hudHeight - 12, midY - hudHeight * 0.5));
         hud.style.display = 'flex';
         hud.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
       };
@@ -2337,7 +2724,9 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           updateExtrudeHudPos();
           return;
         }
-        const res = extrudeGeometryFacesDetailed(srcGeo, sess.triIndices, sess.amount);
+        const res = extrudeGeometryFacesDetailed(srcGeo, sess.triIndices, sess.amount, {
+          previewOnly: true,
+        });
         res.geometry.dispose();
         const isIn = sess.amount < 0;
         const colorHex = isIn ? 0xf43f5e : 0x10b981;
@@ -2620,6 +3009,194 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         frameId = window.setTimeout(poll, 5);
       };
 
+      // Pre-allocated secondary cameras & visual-style override materials for multi-viewport scissor pass
+      const secondaryPerspCam = new THREE.PerspectiveCamera(42, 1, 0.08, 120);
+      const secondaryOrthoCam = new THREE.OrthographicCamera(-2.3, 2.3, 2.3, -2.3, -80, 120);
+      const styleEdgeGroup = new THREE.Group();
+      scene.add(styleEdgeGroup);
+      const edgeGeoCache = new WeakMap<
+        THREE.BufferGeometry,
+        { edges: THREE.BufferGeometry; polyLen: number; polyGeo: THREE.BufferGeometry | null }
+      >();
+      const solidMatCache = new Map<string, THREE.MeshLambertMaterial>();
+      const conceptualMatCache = new Map<string, THREE.MeshStandardMaterial>();
+      const wireMatDark = new THREE.MeshBasicMaterial({ color: 0x7dd3fc, wireframe: true });
+      const wireMatLight = new THREE.MeshBasicMaterial({ color: 0x1e3a5f, wireframe: true });
+      const sketchMatLight = new THREE.MeshLambertMaterial({
+        color: 0xf8fafc,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
+      });
+      const sketchMatDark = new THREE.MeshLambertMaterial({
+        color: 0x202736,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
+      });
+      const sketchEdgeMatDark = new THREE.LineBasicMaterial({
+        color: 0x0f172a,
+        transparent: true,
+        opacity: 0.88,
+      });
+      const sketchEdgeMatLight = new THREE.LineBasicMaterial({
+        color: 0xe2e8f0,
+        transparent: true,
+        opacity: 0.85,
+      });
+      const conceptualEdgeMatDark = new THREE.LineBasicMaterial({
+        color: 0x0f172a,
+        transparent: true,
+        opacity: 0.36,
+      });
+      const conceptualEdgeMatLight = new THREE.LineBasicMaterial({
+        color: 0x94a3b8,
+        transparent: true,
+        opacity: 0.42,
+      });
+      const savedMeshMats: Array<[THREE.Mesh, THREE.Material | THREE.Material[]]> = [];
+
+      const getMeshTintHex = (mesh: THREE.Mesh): string => {
+        const raw = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+        const col = (raw as { color?: THREE.Color } | undefined)?.color;
+        if (col && typeof col.getHexString === 'function') {
+          return col.getHexString();
+        }
+        return 'cbd5e1';
+      };
+
+      const getCachedEdgesForGeo = (geo: THREE.BufferGeometry) => {
+        const polyEdges = geo.userData?.polyEdges as Float32Array | undefined;
+        const polyLen = polyEdges ? polyEdges.length : 0;
+        let entry = edgeGeoCache.get(geo);
+        if (!entry) {
+          entry = {
+            edges: new THREE.EdgesGeometry(geo, 22),
+            polyLen,
+            polyGeo: null,
+          };
+          if (polyEdges && polyLen >= 6) {
+            const pGeo = new THREE.BufferGeometry();
+            pGeo.setAttribute('position', new THREE.BufferAttribute(polyEdges.slice(), 3));
+            entry.polyGeo = pGeo;
+          }
+          edgeGeoCache.set(geo, entry);
+        } else if (entry.polyLen !== polyLen) {
+          entry.polyGeo?.dispose();
+          entry.polyLen = polyLen;
+          if (polyEdges && polyLen >= 6) {
+            const pGeo = new THREE.BufferGeometry();
+            pGeo.setAttribute('position', new THREE.BufferAttribute(polyEdges.slice(), 3));
+            entry.polyGeo = pGeo;
+          } else {
+            entry.polyGeo = null;
+          }
+        }
+        return entry;
+      };
+
+      const applyPaneVisualStyle = (style: ViewportVisualStyle): (() => void) => {
+        if (style === 'realistic') {
+          return () => {};
+        }
+        const dark = isDarkRef.current;
+        const prevBg = scene.background;
+        const prevFog = scene.fog;
+        const prevShadowVis = shadowFloor.visible;
+        const prevContactVis = contactPlane.visible;
+        savedMeshMats.length = 0;
+
+        if (style === 'sketch') {
+          scene.background = new THREE.Color(dark ? 0x161c26 : 0xf8fafc);
+          scene.fog = null;
+          shadowFloor.visible = false;
+          contactPlane.visible = false;
+        } else if (style === 'wireframe') {
+          shadowFloor.visible = false;
+          contactPlane.visible = false;
+        } else if (style === 'conceptual') {
+          shadowFloor.visible = true;
+          contactPlane.visible = true;
+        }
+
+        const edgeMat =
+          style === 'sketch'
+            ? dark
+              ? sketchEdgeMatLight
+              : sketchEdgeMatDark
+            : dark
+              ? conceptualEdgeMatLight
+              : conceptualEdgeMatDark;
+
+        userRoot.traverse((child) => {
+          if (!(child instanceof THREE.Mesh) || !child.visible || !child.geometry) return;
+          savedMeshMats.push([child, child.material]);
+
+          if (style === 'wireframe') {
+            child.material = dark ? wireMatDark : wireMatLight;
+          } else if (style === 'sketch') {
+            child.material = dark ? sketchMatDark : sketchMatLight;
+          } else if (style === 'solid') {
+            const hex = getMeshTintHex(child);
+            let mat = solidMatCache.get(hex);
+            if (!mat) {
+              mat = new THREE.MeshLambertMaterial({ color: `#${hex}` });
+              solidMatCache.set(hex, mat);
+            }
+            child.material = mat;
+          } else if (style === 'conceptual') {
+            const hex = getMeshTintHex(child);
+            let mat = conceptualMatCache.get(hex);
+            if (!mat) {
+              mat = new THREE.MeshStandardMaterial({
+                color: `#${hex}`,
+                roughness: 0.62,
+                metalness: 0.08,
+                polygonOffset: true,
+                polygonOffsetFactor: 1,
+                polygonOffsetUnits: 1,
+              });
+              conceptualMatCache.set(hex, mat);
+            }
+            child.material = mat;
+          }
+
+          if (style === 'sketch' || style === 'conceptual') {
+            child.updateMatrixWorld(true);
+            const cached = getCachedEdgesForGeo(child.geometry);
+            const lines = new THREE.LineSegments(cached.edges, edgeMat);
+            lines.matrixAutoUpdate = false;
+            lines.matrix.copy(child.matrixWorld);
+            lines.matrixWorldNeedsUpdate = true;
+            lines.raycast = () => {};
+            styleEdgeGroup.add(lines);
+            if (cached.polyGeo) {
+              const pLines = new THREE.LineSegments(cached.polyGeo, edgeMat);
+              pLines.matrixAutoUpdate = false;
+              pLines.matrix.copy(child.matrixWorld);
+              pLines.matrixWorldNeedsUpdate = true;
+              pLines.raycast = () => {};
+              styleEdgeGroup.add(pLines);
+            }
+          }
+        });
+
+        return () => {
+          for (let i = 0; i < savedMeshMats.length; i++) {
+            const [m, orig] = savedMeshMats[i];
+            m.material = orig;
+          }
+          savedMeshMats.length = 0;
+          while (styleEdgeGroup.children.length > 0) {
+            styleEdgeGroup.remove(styleEdgeGroup.children[0]);
+          }
+          scene.background = prevBg;
+          scene.fog = prevFog;
+          shadowFloor.visible = prevShadowVis;
+          contactPlane.visible = prevContactVis;
+        };
+      };
+
       const requestRender = () => {
         if (renderBusy) {
           renderDirty = true;
@@ -2653,19 +3230,102 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           }
 
           orbit.update();
+
+          const layout = viewportLayoutRef.current;
+          const activeId = activePaneIdRef.current;
+          const rects = getPaneRects(layout, activeId);
+          const activePaneCfg =
+            viewportPanesRef.current[activeId] || viewportPanesRef.current[0];
+
           const useDof =
+            layout === 'single' &&
+            activePaneCfg.style === 'realistic' &&
             !isSoftwareGl &&
             cameraSettingsRef.current.dofEnabled &&
             activeCam === perspCamera &&
             composer &&
             bokehPass;
+
+          const cw = Math.max(1, container.clientWidth || renderer.domElement.clientWidth || 1);
+          const ch = Math.max(1, container.clientHeight || renderer.domElement.clientHeight || 1);
+
           if (useDof && composer && bokehPass) {
+            renderer.setScissorTest(false);
+            renderer.setViewport(0, 0, cw, ch);
             bokehPass.enabled = true;
             composer.render();
           } else {
             if (bokehPass) bokehPass.enabled = false;
-            renderer.render(scene, activeCam);
+            const prevHelperVis = transformHelper.visible;
+            renderer.setScissorTest(true);
+
+            for (const r of rects) {
+              const vx = Math.floor(r.x * cw);
+              const vw = Math.max(1, Math.ceil((r.x + r.w) * cw) - vx);
+              const topPx = Math.floor(r.y * ch);
+              const vh = Math.max(1, Math.ceil((r.y + r.h) * ch) - topPx);
+              const vy = ch - topPx - vh;
+              const paneAspect = vw / vh;
+              const paneCfg = viewportPanesRef.current[r.id] || activePaneCfg;
+
+              renderer.setViewport(vx, vy, vw, vh);
+              renderer.setScissor(vx, vy, vw, vh);
+
+              if (r.id === activeId) {
+                if (activeCam === perspCamera) {
+                  if (Math.abs(perspCamera.aspect - paneAspect) > 1e-4) {
+                    perspCamera.aspect = paneAspect;
+                    perspCamera.updateProjectionMatrix();
+                  }
+                } else {
+                  const halfH = Math.max(0.25, (orthoCamera.top - orthoCamera.bottom) / 2);
+                  const expectedW = halfH * paneAspect;
+                  if (Math.abs(orthoCamera.right - expectedW) > 1e-4) {
+                    orthoCamera.left = -expectedW;
+                    orthoCamera.right = expectedW;
+                    orthoCamera.updateProjectionMatrix();
+                  }
+                }
+                transformHelper.visible = prevHelperVis;
+                const restore = applyPaneVisualStyle(paneCfg.style);
+                renderer.render(scene, activeCam);
+                restore();
+              } else {
+                const isPerspPane = paneCfg.view === 'persp';
+                let secCam: THREE.Camera;
+                if (isPerspPane) {
+                  secondaryPerspCam.fov = perspCamera.fov;
+                  secondaryPerspCam.aspect = paneAspect;
+                  secondaryPerspCam.position.set(...paneCfg.position);
+                  secondaryPerspCam.up.set(0, 1, 0);
+                  secondaryPerspCam.lookAt(...paneCfg.target);
+                  secondaryPerspCam.updateProjectionMatrix();
+                  secCam = secondaryPerspCam;
+                } else {
+                  const halfH = Math.max(0.25, paneCfg.orthoHalfH || 2.3);
+                  secondaryOrthoCam.left = -halfH * paneAspect;
+                  secondaryOrthoCam.right = halfH * paneAspect;
+                  secondaryOrthoCam.top = halfH;
+                  secondaryOrthoCam.bottom = -halfH;
+                  secondaryOrthoCam.zoom = Math.max(0.05, paneCfg.zoom || 1);
+                  secondaryOrthoCam.position.set(...paneCfg.position);
+                  secondaryOrthoCam.up.set(0, 1, 0);
+                  secondaryOrthoCam.lookAt(...paneCfg.target);
+                  secondaryOrthoCam.updateProjectionMatrix();
+                  secCam = secondaryOrthoCam;
+                }
+                transformHelper.visible = false;
+                const restore = applyPaneVisualStyle(paneCfg.style);
+                renderer.render(scene, secCam);
+                restore();
+              }
+            }
+
+            transformHelper.visible = prevHelperVis;
+            renderer.setScissorTest(false);
+            renderer.setViewport(0, 0, cw, ch);
           }
+
           const done = () => {
             renderBusy = false;
             if (renderDirty) requestRender();
@@ -2790,6 +3450,17 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
 
       // Orbit & Transform events
       const handleOrbitChange = () => {
+        const curPane = viewportPanesRef.current[activePaneIdRef.current];
+        const eng = engineRef.current;
+        if (curPane && eng) {
+          const cam = eng.camera;
+          curPane.position = [cam.position.x, cam.position.y, cam.position.z];
+          curPane.target = [orbit.target.x, orbit.target.y, orbit.target.z];
+          if (cam === orthoCamera) {
+            curPane.zoom = orthoCamera.zoom;
+            curPane.orthoHalfH = Math.max(0.25, (orthoCamera.top - orthoCamera.bottom) / 2);
+          }
+        }
         updateInsetHudPos();
         updateExtrudeHudPos();
         requestRender();
@@ -2885,6 +3556,16 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       };
 
       const onPointerDownCapture = (e: PointerEvent) => {
+        if (viewportLayoutRef.current !== 'single') {
+          const cRect = renderer.domElement.getBoundingClientRect();
+          const nx = (e.clientX - cRect.left) / Math.max(1, cRect.width);
+          const ny = (e.clientY - cRect.top) / Math.max(1, cRect.height);
+          const rects = getPaneRects(viewportLayoutRef.current, activePaneIdRef.current);
+          const hit = rects.find((r) => nx >= r.x && nx < r.x + r.w && ny >= r.y && ny < r.y + r.h);
+          if (hit && hit.id !== activePaneIdRef.current) {
+            switchActivePaneRef.current?.(hit.id);
+          }
+        }
         if (e.button === 1) {
           // Scroll-wheel button: Middle-drag = Rotate, Shift+Middle-drag = Pan
           e.preventDefault();
@@ -2896,9 +3577,9 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         }
         if (e.button === 2 && e.shiftKey) {
           // Shift+Right-click places the 3D Cursor at raycasted surface or ground plane
-          const rect = renderer.domElement.getBoundingClientRect();
-          pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-          pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          const pr = getActivePaneRectCss();
+          pointerNdc.x = ((e.clientX - pr.left) / pr.width) * 2 - 1;
+          pointerNdc.y = -((e.clientY - pr.top) / pr.height) * 2 + 1;
           const eng = engineRef.current;
           if (eng) {
             raycaster.setFromCamera(pointerNdc, eng.camera);
@@ -2938,6 +3619,12 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           onToastRef.current?.('Draw mode cancelled');
           return;
         }
+        if (e.button === 0 && panModeRef.current) {
+          orbit.mouseButtons.LEFT = THREE.MOUSE.PAN;
+          altOrbitActive = true;
+          boxCandidate = false;
+          return;
+        }
         if (e.button === 0 && e.altKey) {
           orbit.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
           altOrbitActive = true;
@@ -2952,16 +3639,16 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       const raycastGroundPt = (clientX: number, clientY: number): THREE.Vector3 | null => {
         const eng = engineRef.current;
         if (!eng) return null;
-        const rect = renderer.domElement.getBoundingClientRect();
-        pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-        pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        const pr = getActivePaneRectCss();
+        pointerNdc.x = ((clientX - pr.left) / pr.width) * 2 - 1;
+        pointerNdc.y = -((clientY - pr.top) / pr.height) * 2 + 1;
         raycaster.setFromCamera(pointerNdc, eng.camera);
         const hitPt = new THREE.Vector3();
         return raycaster.ray.intersectPlane(groundDrawPlane, hitPt) ? hitPt : null;
       };
 
       const onPointerDown = (e: PointerEvent) => {
-        if (e.button !== 0 || e.altKey) return;
+        if (e.button !== 0 || e.altKey || panModeRef.current) return;
         const drawKind = activeDrawShapeRef.current;
         if (drawKind) {
           const hitPt = raycastGroundPt(e.clientX, e.clientY);
@@ -2991,7 +3678,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
             let hasCenter = false;
             let startDist = 0;
             if (eng) {
-              const rect = renderer.domElement.getBoundingClientRect();
+              const pr = getActivePaneRectCss();
               const g = buildFaceHighlightGeometry(sess.mesh, sess.triIndices);
               if (g) {
                 g.computeBoundingBox();
@@ -2999,8 +3686,8 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
                   const ctr = new THREE.Vector3();
                   g.boundingBox.getCenter(ctr);
                   ctr.project(eng.camera);
-                  fcX = rect.left + (ctr.x * 0.5 + 0.5) * rect.width;
-                  fcY = rect.top + (-ctr.y * 0.5 + 0.5) * rect.height;
+                  fcX = pr.left + (ctr.x * 0.5 + 0.5) * pr.width;
+                  fcY = pr.top + (-ctr.y * 0.5 + 0.5) * pr.height;
                   hasCenter = true;
                   startDist = Math.hypot(e.clientX - fcX, e.clientY - fcY);
                 }
@@ -3033,7 +3720,9 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
             if (eng) {
               const srcGeo: THREE.BufferGeometry =
                 (sess.mesh.userData.baseGeometry as THREE.BufferGeometry | undefined) || sess.mesh.geometry;
-              const info = extrudeGeometryFacesDetailed(srcGeo, sess.triIndices, 0);
+              const info = extrudeGeometryFacesDetailed(srcGeo, sess.triIndices, 0, {
+                previewOnly: true,
+              });
               info.geometry.dispose();
               info.previewGeometry.dispose();
               sess.mesh.updateWorldMatrix(true, false);
@@ -3042,13 +3731,13 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
                 .clone()
                 .add(info.avgNormal)
                 .applyMatrix4(sess.mesh.matrixWorld);
-              const rect = renderer.domElement.getBoundingClientRect();
+              const pr = getActivePaneRectCss();
               p0.project(eng.camera);
               p1.project(eng.camera);
-              const s0x = (p0.x * 0.5 + 0.5) * rect.width;
-              const s0y = (-p0.y * 0.5 + 0.5) * rect.height;
-              const s1x = (p1.x * 0.5 + 0.5) * rect.width;
-              const s1y = (-p1.y * 0.5 + 0.5) * rect.height;
+              const s0x = (p0.x * 0.5 + 0.5) * pr.width;
+              const s0y = (-p0.y * 0.5 + 0.5) * pr.height;
+              const s1x = (p1.x * 0.5 + 0.5) * pr.width;
+              const s1y = (-p1.y * 0.5 + 0.5) * pr.height;
               const vx = s1x - s0x;
               const vy = s1y - s0y;
               const vlen = Math.hypot(vx, vy);
@@ -3234,15 +3923,15 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           if (now - lastHoverRaycast > 32) {
             lastHoverRaycast = now;
             const eng = engineRef.current;
-            const rect = renderer.domElement.getBoundingClientRect();
+            const pr = getActivePaneRectCss();
             const inside =
-              e.clientX >= rect.left &&
-              e.clientX <= rect.right &&
-              e.clientY >= rect.top &&
-              e.clientY <= rect.bottom;
+              e.clientX >= pr.left &&
+              e.clientX <= pr.left + pr.width &&
+              e.clientY >= pr.top &&
+              e.clientY <= pr.top + pr.height;
             if (eng && inside) {
-              pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-              pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+              pointerNdc.x = ((e.clientX - pr.left) / pr.width) * 2 - 1;
+              pointerNdc.y = -((e.clientY - pr.top) / pr.height) * 2 + 1;
               raycaster.setFromCamera(pointerNdc, eng.camera);
               const hits = raycaster.intersectObjects(userRoot.children, true);
               const hit = hits.find((h) => h.object instanceof THREE.Mesh && typeof h.faceIndex === 'number');
@@ -3347,7 +4036,7 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         const eng = engineRef.current;
         if (!eng || isDraggingGizmo) return;
 
-        const rect = renderer.domElement.getBoundingClientRect();
+        const rect = getActivePaneRectCss();
         const activeCam = eng.camera;
 
         if (wasBox) {
@@ -3716,7 +4405,9 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         const w = container.clientWidth;
         const h = container.clientHeight;
         if (w <= 0 || h <= 0) return;
-        const nextAspect = w / h;
+        const rects = getPaneRects(viewportLayoutRef.current, activePaneIdRef.current);
+        const r = rects.find((x) => x.id === activePaneIdRef.current) || rects[0];
+        const nextAspect = Math.max(0.1, (r.w * w) / Math.max(1, r.h * h));
         perspCamera.aspect = nextAspect;
         perspCamera.updateProjectionMatrix();
 
@@ -3767,6 +4458,18 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         contactTex?.dispose();
         envTex.dispose();
         disposeCachedProceduralTextures();
+        solidMatCache.forEach((m) => m.dispose());
+        solidMatCache.clear();
+        conceptualMatCache.forEach((m) => m.dispose());
+        conceptualMatCache.clear();
+        wireMatDark.dispose();
+        wireMatLight.dispose();
+        sketchMatLight.dispose();
+        sketchMatDark.dispose();
+        sketchEdgeMatDark.dispose();
+        sketchEdgeMatLight.dispose();
+        conceptualEdgeMatDark.dispose();
+        conceptualEdgeMatLight.dispose();
         axes.geometry.dispose();
         (axes.material as THREE.Material).dispose();
         renderer.dispose();
@@ -3999,7 +4702,9 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       const container = mountRef.current;
       const w = container?.clientWidth || 1;
       const h = container?.clientHeight || 1;
-      const aspect = Math.max(0.1, w / Math.max(1, h));
+      const rects = getPaneRects(viewportLayoutRef.current, activePaneIdRef.current);
+      const r = rects.find((x) => x.id === activePaneIdRef.current) || rects[0];
+      const aspect = Math.max(0.1, (r.w * w) / Math.max(1, r.h * h));
       const { perspCamera, orthoCamera, orbit, transform } = eng;
       const target = orbit.target.clone();
       const fovRad = THREE.MathUtils.degToRad(perspCamera.fov * 0.5);
@@ -4344,6 +5049,155 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       },
       [gizmoMode, pushUndoSnapshot, syncSceneSummary]
     );
+
+    // Helper: deep-clone a Three.js Studio object (preserving geometry, baseGeometry, materials, face slots, modifiers)
+    const deepCloneStudioObject = useCallback((src: THREE.Object3D): THREE.Object3D => {
+      const clone = src.clone(true);
+      clone.userData = {
+        ...src.userData,
+        modifiers: Array.isArray(src.userData.modifiers)
+          ? src.userData.modifiers.map((m: ModifierItem) => ({ ...m }))
+          : [],
+        materialConfig: src.userData.materialConfig
+          ? { ...src.userData.materialConfig }
+          : { ...DEFAULT_MATERIAL_CONFIG },
+        convertibleShape: src.userData.convertibleShape
+          ? { ...src.userData.convertibleShape }
+          : null,
+      };
+      clone.traverse((child) => {
+        if (child.userData?.__isSketchOutline) {
+          child.raycast = () => {};
+        }
+        if (child instanceof THREE.Mesh) {
+          if (child.geometry) child.geometry = child.geometry.clone();
+          if (child.material) {
+            child.material = Array.isArray(child.material)
+              ? child.material.map((m) => m.clone())
+              : child.material.clone();
+          }
+          if (child.userData.baseGeometry) {
+            child.userData.baseGeometry = (child.userData.baseGeometry as THREE.BufferGeometry).clone();
+          }
+          if (Array.isArray(child.userData.faceMaterialSlots)) {
+            child.userData.faceMaterialSlots = child.userData.faceMaterialSlots.map(
+              (c: Material3DConfig) => ({ ...c })
+            );
+          }
+          if (child.userData.triangleSlots instanceof Uint16Array) {
+            child.userData.triangleSlots = new Uint16Array(child.userData.triangleSlots);
+          }
+        }
+      });
+      if (src instanceof THREE.Mesh && src.userData.baseGeometry) {
+        clone.userData.baseGeometry = (src.userData.baseGeometry as THREE.BufferGeometry).clone();
+      }
+      return clone;
+    }, []);
+
+    const handleZoomViewport = useCallback(
+      (direction: 'in' | 'out') => {
+        const eng = engineRef.current;
+        if (!eng) return;
+        const cam = eng.camera;
+        const target = eng.orbit.target;
+        if (cam === eng.orthoCamera) {
+          const factor = direction === 'in' ? 1.25 : 0.8;
+          eng.orthoCamera.zoom = THREE.MathUtils.clamp(eng.orthoCamera.zoom * factor, 0.08, 20);
+          eng.orthoCamera.updateProjectionMatrix();
+        } else {
+          const offset = cam.position.clone().sub(target);
+          const dist = Math.max(0.01, offset.length());
+          const factor = direction === 'in' ? 0.8 : 1.25;
+          const nextDist = THREE.MathUtils.clamp(
+            dist * factor,
+            eng.orbit.minDistance,
+            eng.orbit.maxDistance
+          );
+          offset.setLength(nextDist);
+          cam.position.copy(target).add(offset);
+        }
+        eng.orbit.update();
+        saveActivePanePose();
+        eng.requestRender();
+      },
+      [saveActivePanePose]
+    );
+
+    const handleCopySelected = useCallback(() => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      const sources = eng.selectedObjs.length
+        ? [...eng.selectedObjs]
+        : eng.selectedObj
+          ? [eng.selectedObj]
+          : [];
+      if (sources.length === 0) {
+        onToastRef.current?.('Select an object to copy');
+        return;
+      }
+      for (const old of copiedObjectsRef.current) {
+        disposeObjectResources(old);
+      }
+      copiedObjectsRef.current = sources.map((src) => deepCloneStudioObject(src));
+      pasteOffsetStepRef.current = 0;
+      setHasClipboard(true);
+      onToastRef.current?.(
+        sources.length > 1 ? `Copied ${sources.length} objects` : `Copied ${sources[0].name}`
+      );
+    }, [deepCloneStudioObject]);
+
+    const handlePasteCopied = useCallback(() => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      if (copiedObjectsRef.current.length === 0) {
+        onToastRef.current?.('Clipboard is empty — copy an object first');
+        return;
+      }
+      pushUndoSnapshot();
+      pasteOffsetStepRef.current += 1;
+      const shift = 0.8 * pasteOffsetStepRef.current;
+      const pasted: THREE.Object3D[] = [];
+      for (const src of copiedObjectsRef.current) {
+        eng.objectCounter += 1;
+        const clone = deepCloneStudioObject(src);
+        clone.name = `${src.name} Copy`;
+        clone.userData = {
+          ...clone.userData,
+          studioId: `obj3d_paste_${Date.now().toString(36)}_${eng.objectCounter}`,
+        };
+        clone.position.x += shift;
+        clone.position.z += shift * 0.5;
+        eng.userRoot.add(clone);
+        pasted.push(clone);
+      }
+      eng.selectedObjs = pasted;
+      eng.selectedObj = pasted[pasted.length - 1] || null;
+      if (eng.selectedObj && gizmoMode !== 'select' && selectionLevelRef.current === 'object') {
+        eng.transform.attach(eng.selectedObj);
+      } else {
+        eng.transform.detach();
+      }
+      eng.syncSelectionHelpers();
+      syncSceneSummary();
+      eng.requestRender();
+      onToastRef.current?.(
+        pasted.length > 1 ? `Pasted ${pasted.length} objects` : `Pasted ${pasted[0].name}`
+      );
+    }, [deepCloneStudioObject, gizmoMode, pushUndoSnapshot, syncSceneSummary]);
+
+    // Exit Pan Mode on Escape
+    useEffect(() => {
+      if (!panMode) return;
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          setPanMode(false);
+          onToastRef.current?.('Exited Pan Mode');
+        }
+      };
+      window.addEventListener('keydown', onKey);
+      return () => window.removeEventListener('keydown', onKey);
+    }, [panMode]);
 
     // Keyboard shortcuts inside 3D Modeling tab (Q/G/R/S gizmos, X/Y/Z axis lock, 1/2/3 edit modes, Ctrl+Z/Y, Ctrl+D, Alt+D, Del, F Fit, H Home, Numpad views)
     useEffect(() => {
@@ -4927,7 +5781,12 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
                   label: `${res.capFaceIndices.length} extruded tris`,
                 };
               }
-              const dirLabel = amount < 0 ? 'inward recess' : 'outward';
+              const dirLabel =
+                amount < 0
+                  ? res.capFaceIndices.length === 0
+                    ? 'solid through-cut'
+                    : 'solid cut'
+                  : 'outward';
               customToast = `Extrude ${dirLabel} (${amount >= 0 ? '+' : ''}${amount.toFixed(2)}) on ${obj.name}`;
             }
             break;
@@ -5824,8 +6683,10 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
           eng.renderer.setClearAlpha(0);
         }
 
+        eng.renderer.setScissorTest(false);
         eng.renderer.setPixelRatio(1);
         eng.renderer.setSize(width, height, false);
+        eng.renderer.setViewport(0, 0, width, height);
         const prevAspect = eng.perspCamera.aspect;
         eng.perspCamera.aspect = width / Math.max(1, height);
         eng.perspCamera.updateProjectionMatrix();
@@ -5881,6 +6742,10 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
       eng.faceHighlightGroup.visible = false;
       eng.editOverlayGroup.visible = false;
       eng.cursor3DGroup.visible = false;
+      eng.renderer.setScissorTest(false);
+      const sw = Math.max(1, eng.renderer.domElement.clientWidth || 1);
+      const sh = Math.max(1, eng.renderer.domElement.clientHeight || 1);
+      eng.renderer.setViewport(0, 0, sw, sh);
       eng.renderer.render(eng.scene, eng.camera);
       const dataUrl = eng.renderer.domElement.toDataURL('image/png');
       eng.transform.getHelper().visible = prevHelperVisible;
@@ -6377,10 +7242,472 @@ export const Studio3DWorkspace = forwardRef<Studio3DWorkspaceHandle, Studio3DWor
         {/* Main 3D Viewport Area (flex-1 so right-side Inspector sits cleanly beside canvas) */}
         <div
           className={`relative flex-1 min-w-0 h-full overflow-hidden ${
-            activeDrawShape ? 'cursor-crosshair' : ''
+            activeDrawShape ? 'cursor-crosshair' : panMode ? 'cursor-grab active:cursor-grabbing' : ''
           }`}
         >
           <div ref={mountRef} className="w-full h-full" />
+
+          {/* Fixed Left-Side Vertical Icon-Only Floating Toolbar (Undo, Redo, Zoom In/Out, Pan, Copy, Paste, Delete) */}
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`absolute left-2.5 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-0.5 p-1 rounded-md border shadow-lg ${
+              isDark
+                ? 'bg-[#1a1f28]/95 border-[#3f4756] text-zinc-200'
+                : 'bg-white/95 border-slate-300 text-slate-800'
+            }`}
+          >
+            <button
+              type="button"
+              title="Undo (Ctrl+Z)"
+              disabled={!canUndo}
+              onClick={handleUndo}
+              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                !canUndo
+                  ? 'opacity-35 cursor-not-allowed'
+                  : isDark
+                    ? 'hover:bg-white/10 text-zinc-100 cursor-pointer'
+                    : 'hover:bg-slate-200/80 text-slate-800 cursor-pointer'
+              }`}
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Redo (Ctrl+Y)"
+              disabled={!canRedo}
+              onClick={handleRedo}
+              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                !canRedo
+                  ? 'opacity-35 cursor-not-allowed'
+                  : isDark
+                    ? 'hover:bg-white/10 text-zinc-100 cursor-pointer'
+                    : 'hover:bg-slate-200/80 text-slate-800 cursor-pointer'
+              }`}
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+
+            <div className={`w-5 h-px my-0.5 ${isDark ? 'bg-[#363e4d]' : 'bg-slate-200'}`} />
+
+            <button
+              type="button"
+              title="Zoom In"
+              onClick={() => handleZoomViewport('in')}
+              className={`w-7 h-7 rounded flex items-center justify-center cursor-pointer transition-colors ${
+                isDark ? 'hover:bg-white/10 text-zinc-100' : 'hover:bg-slate-200/80 text-slate-800'
+              }`}
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Zoom Out"
+              onClick={() => handleZoomViewport('out')}
+              className={`w-7 h-7 rounded flex items-center justify-center cursor-pointer transition-colors ${
+                isDark ? 'hover:bg-white/10 text-zinc-100' : 'hover:bg-slate-200/80 text-slate-800'
+              }`}
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title={panMode ? 'Pan Mode Active (Esc or click to exit)' : 'Pan Viewport'}
+              onClick={() =>
+                setPanMode((prev) => {
+                  const next = !prev;
+                  onToastRef.current?.(
+                    next ? 'Pan Mode active — drag viewport to pan' : 'Pan Mode off'
+                  );
+                  return next;
+                })
+              }
+              className={`w-7 h-7 rounded flex items-center justify-center cursor-pointer transition-colors ${
+                panMode
+                  ? isDark
+                    ? 'bg-sky-500/30 text-sky-300 ring-1 ring-sky-400/60'
+                    : 'bg-[#0078d7]/15 text-[#005a9e] ring-1 ring-[#0078d7]/60'
+                  : isDark
+                    ? 'hover:bg-white/10 text-zinc-100'
+                    : 'hover:bg-slate-200/80 text-slate-800'
+              }`}
+            >
+              <Hand className="w-3.5 h-3.5" />
+            </button>
+
+            <div className={`w-5 h-px my-0.5 ${isDark ? 'bg-[#363e4d]' : 'bg-slate-200'}`} />
+
+            <button
+              type="button"
+              title="Copy Selected"
+              disabled={!selectedObjectId}
+              onClick={handleCopySelected}
+              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                !selectedObjectId
+                  ? 'opacity-35 cursor-not-allowed'
+                  : isDark
+                    ? 'hover:bg-white/10 text-zinc-100 cursor-pointer'
+                    : 'hover:bg-slate-200/80 text-slate-800 cursor-pointer'
+              }`}
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Paste"
+              disabled={!hasClipboard}
+              onClick={handlePasteCopied}
+              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                !hasClipboard
+                  ? 'opacity-35 cursor-not-allowed'
+                  : isDark
+                    ? 'hover:bg-white/10 text-zinc-100 cursor-pointer'
+                    : 'hover:bg-slate-200/80 text-slate-800 cursor-pointer'
+              }`}
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Delete Selected (Del)"
+              disabled={!selectedObjectId}
+              onClick={() => {
+                const eng = engineRef.current;
+                if (!eng) return;
+                const targets = eng.selectedObjs.length
+                  ? [...eng.selectedObjs]
+                  : eng.selectedObj
+                    ? [eng.selectedObj]
+                    : [];
+                if (targets.length === 0) {
+                  onToastRef.current?.('Select an object to delete');
+                  return;
+                }
+                handleDeleteObjects(targets);
+              }}
+              className={`w-7 h-7 rounded flex items-center justify-center transition-colors ${
+                !selectedObjectId
+                  ? 'opacity-35 cursor-not-allowed'
+                  : isDark
+                    ? 'hover:bg-rose-500/25 hover:text-rose-300 text-zinc-100 cursor-pointer'
+                    : 'hover:bg-rose-100 hover:text-rose-600 text-slate-800 cursor-pointer'
+              }`}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Multi-Viewport Borders & Top-Left Floating + [Perspective] [Conceptual] Control Bars */}
+          <div className="pointer-events-none absolute inset-0 z-25">
+            {getPaneRects(viewportLayout, activePaneId).map((r) => {
+              const pane = viewportPanes[r.id] || viewportPanes[0];
+              const isActivePane = r.id === activePaneId;
+              const isMenuHere = openViewportMenu?.paneId === r.id;
+              const viewLabel = getPaneViewLabel(pane.view);
+              const styleLabel = getPaneStyleLabel(pane.style);
+              const isMulti = viewportLayout !== 'single';
+              return (
+                <React.Fragment key={r.id}>
+                  {/* Pane border / divider when split into 2-4 viewports */}
+                  {isMulti && (
+                    <div
+                      style={{
+                        left: `${r.x * 100}%`,
+                        top: `${r.y * 100}%`,
+                        width: `${r.w * 100}%`,
+                        height: `${r.h * 100}%`,
+                      }}
+                      className={`pointer-events-none absolute box-border border ${
+                        isActivePane
+                          ? isDark
+                            ? 'border-sky-400/90 shadow-[inset_0_0_0_1px_rgba(56,189,248,0.45)]'
+                            : 'border-[#0078d7] shadow-[inset_0_0_0_1px_rgba(0,120,215,0.35)]'
+                          : isDark
+                            ? 'border-[#3a4252]'
+                            : 'border-slate-400/80'
+                      }`}
+                    />
+                  )}
+
+                  {/* Top-Left Floating Bar: +  [Perspective]  [Conceptual] */}
+                  <div
+                    style={{
+                      left: `calc(${r.x * 100}% + 8px)`,
+                      top: `calc(${r.y * 100}% + 8px)`,
+                    }}
+                    className={`pointer-events-auto absolute ${isMenuHere ? 'z-40' : ''}`}
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    <div
+                      className={`inline-flex items-center gap-0.5 text-[11px] leading-none font-medium ${
+                        pane.style === 'sketch'
+                          ? isDark
+                            ? 'text-zinc-200'
+                            : 'text-black/80'
+                          : isDark
+                            ? isActivePane
+                              ? 'text-zinc-100'
+                              : 'text-zinc-400'
+                            : isActivePane
+                              ? 'text-black/80'
+                              : 'text-black/60'
+                      }`}
+                    >
+                      {/* + Viewport Layout Button (max 4 viewports) */}
+                      <button
+                        type="button"
+                        title="Viewport Layout (up to 4 viewports)"
+                        onClick={() =>
+                          setOpenViewportMenu((prev) =>
+                            prev?.paneId === r.id && prev.menu === 'layout'
+                              ? null
+                              : { paneId: r.id, menu: 'layout' }
+                          )
+                        }
+                        className={`px-1 py-1 flex items-center justify-center cursor-pointer transition-colors ${
+                          isMenuHere && openViewportMenu?.menu === 'layout'
+                            ? isDark
+                              ? 'text-sky-300'
+                              : 'text-[#0078d7]'
+                            : isDark
+                              ? 'hover:text-sky-300'
+                              : 'hover:text-[#0078d7]'
+                        }`}
+                      >
+                        <Plus className="w-3 h-3 stroke-[2.2]" />
+                      </button>
+
+                      {/* [Perspective] View Angle Button */}
+                      <button
+                        type="button"
+                        title="Select View Angle (Perspective, Top, Bottom, Front, Back, Left, Right)"
+                        onClick={() =>
+                          setOpenViewportMenu((prev) =>
+                            prev?.paneId === r.id && prev.menu === 'view'
+                              ? null
+                              : { paneId: r.id, menu: 'view' }
+                          )
+                        }
+                        className={`px-1 py-1 cursor-pointer transition-colors whitespace-nowrap ${
+                          isMenuHere && openViewportMenu?.menu === 'view'
+                            ? isDark
+                              ? 'text-sky-300'
+                              : 'text-[#0078d7]'
+                            : isDark
+                              ? 'hover:text-sky-300'
+                              : 'hover:text-[#0078d7]'
+                        }`}
+                      >
+                        [{viewLabel}]
+                      </button>
+
+                      {/* [Conceptual] Visual Style / Object Visibility Button */}
+                      <button
+                        type="button"
+                        title="Select Object Visibility Style (Solid, Wireframe, Sketch, Conceptual, Realistic)"
+                        onClick={() =>
+                          setOpenViewportMenu((prev) =>
+                            prev?.paneId === r.id && prev.menu === 'style'
+                              ? null
+                              : { paneId: r.id, menu: 'style' }
+                          )
+                        }
+                        className={`px-1 py-1 cursor-pointer transition-colors whitespace-nowrap ${
+                          isMenuHere && openViewportMenu?.menu === 'style'
+                            ? isDark
+                              ? 'text-sky-300'
+                              : 'text-[#0078d7]'
+                            : isDark
+                              ? 'hover:text-sky-300'
+                              : 'hover:text-[#0078d7]'
+                        }`}
+                      >
+                        [{styleLabel}]
+                      </button>
+                    </div>
+
+                    {/* + Dropdown: Viewport Layout (1-4 Viewports) */}
+                    {isMenuHere && openViewportMenu?.menu === 'layout' && (
+                      <div
+                        className={`mt-1 min-w-[208px] rounded-[3px] border shadow-xl py-1 text-[11px] ${
+                          isDark
+                            ? 'bg-[#1c212b] border-[#465063] text-zinc-100'
+                            : 'bg-white border-slate-400 text-slate-900'
+                        }`}
+                      >
+                        <div
+                          className={`px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-wider ${
+                            isDark ? 'text-zinc-400' : 'text-slate-500'
+                          }`}
+                        >
+                          Viewport Layout (Max 4)
+                        </div>
+                        {VIEWPORT_LAYOUT_OPTIONS.map((opt) => {
+                          const selected = viewportLayout === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => handleSetViewportLayout(opt.id)}
+                              className={`w-full px-2.5 py-1.5 flex items-center gap-2 text-left cursor-pointer ${
+                                selected
+                                  ? isDark
+                                    ? 'bg-sky-500/25 text-sky-200'
+                                    : 'bg-[#0078d7]/12 text-[#005a9e] font-medium'
+                                  : isDark
+                                    ? 'hover:bg-white/10'
+                                    : 'hover:bg-slate-100'
+                              }`}
+                            >
+                              <svg
+                                viewBox="0 0 18 14"
+                                className="w-4 h-3.5 shrink-0"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.2"
+                              >
+                                <rect x="1" y="1" width="16" height="12" rx="1" />
+                                {opt.id === 'split_v' && <line x1="9" y1="1" x2="9" y2="13" />}
+                                {opt.id === 'split_h' && <line x1="1" y1="7" x2="17" y2="7" />}
+                                {opt.id === 'split_3_left' && (
+                                  <>
+                                    <line x1="9" y1="1" x2="9" y2="13" />
+                                    <line x1="9" y1="7" x2="17" y2="7" />
+                                  </>
+                                )}
+                                {opt.id === 'quad' && (
+                                  <>
+                                    <line x1="9" y1="1" x2="9" y2="13" />
+                                    <line x1="1" y1="7" x2="17" y2="7" />
+                                  </>
+                                )}
+                              </svg>
+                              <span className="flex-1 truncate">{opt.label}</span>
+                              {selected && <Check className="w-3 h-3 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                        <div
+                          className={`my-1 border-t ${
+                            isDark ? 'border-[#333b4a]' : 'border-slate-200'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleToggleMaximizePane(r.id)}
+                          className={`w-full px-2.5 py-1.5 flex items-center gap-2 text-left cursor-pointer ${
+                            isDark ? 'hover:bg-white/10' : 'hover:bg-slate-100'
+                          }`}
+                        >
+                          {isMulti ? (
+                            <>
+                              <Maximize2 className="w-3 h-3 shrink-0 opacity-80" />
+                              <span className="flex-1">Maximize This Viewport</span>
+                            </>
+                          ) : (
+                            <>
+                              <Minimize2 className="w-3 h-3 shrink-0 opacity-80" />
+                              <span className="flex-1">Restore Multi-Viewport</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
+
+                    {/* [Perspective] Dropdown: View Angles */}
+                    {isMenuHere && openViewportMenu?.menu === 'view' && (
+                      <div
+                        className={`mt-1 ml-[26px] min-w-[148px] rounded-[3px] border shadow-xl py-1 text-[11px] ${
+                          isDark
+                            ? 'bg-[#1c212b] border-[#465063] text-zinc-100'
+                            : 'bg-white border-slate-400 text-slate-900'
+                        }`}
+                      >
+                        <div
+                          className={`px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-wider ${
+                            isDark ? 'text-zinc-400' : 'text-slate-500'
+                          }`}
+                        >
+                          Camera View
+                        </div>
+                        {VIEWPORT_VIEW_OPTIONS.map((opt) => {
+                          const selected = pane.view === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => handleSetPaneView(r.id, opt.id)}
+                              className={`w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-left cursor-pointer ${
+                                selected
+                                  ? isDark
+                                    ? 'bg-sky-500/25 text-sky-200'
+                                    : 'bg-[#0078d7]/12 text-[#005a9e] font-medium'
+                                  : isDark
+                                    ? 'hover:bg-white/10'
+                                    : 'hover:bg-slate-100'
+                              }`}
+                            >
+                              <span>{opt.label}</span>
+                              {selected && <Check className="w-3 h-3 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* [Conceptual] Dropdown: Object Visibility / Visual Styles */}
+                    {isMenuHere && openViewportMenu?.menu === 'style' && (
+                      <div
+                        className={`mt-1 ml-[92px] min-w-[186px] rounded-[3px] border shadow-xl py-1 text-[11px] ${
+                          isDark
+                            ? 'bg-[#1c212b] border-[#465063] text-zinc-100'
+                            : 'bg-white border-slate-400 text-slate-900'
+                        }`}
+                      >
+                        <div
+                          className={`px-2.5 py-1 text-[9.5px] font-semibold uppercase tracking-wider ${
+                            isDark ? 'text-zinc-400' : 'text-slate-500'
+                          }`}
+                        >
+                          Visual Style
+                        </div>
+                        {VIEWPORT_STYLE_OPTIONS.map((opt) => {
+                          const selected = pane.style === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => handleSetPaneStyle(r.id, opt.id)}
+                              className={`w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-left cursor-pointer ${
+                                selected
+                                  ? isDark
+                                    ? 'bg-sky-500/25 text-sky-200'
+                                    : 'bg-[#0078d7]/12 text-[#005a9e] font-medium'
+                                  : isDark
+                                    ? 'hover:bg-white/10'
+                                    : 'hover:bg-slate-100'
+                              }`}
+                            >
+                              <span className="flex flex-col">
+                                <span className="leading-tight">{opt.label}</span>
+                                <span
+                                  className={`text-[9.5px] leading-tight mt-0.5 ${
+                                    isDark ? 'text-zinc-400' : 'text-slate-500'
+                                  }`}
+                                >
+                                  {opt.hint}
+                                </span>
+                              </span>
+                              {selected && <Check className="w-3 h-3 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </React.Fragment>
+              );
+            })}
+          </div>
 
           {/* Active 2D Shape Draw Mode Indicator (Top Bar) */}
           {activeDrawShape && (

@@ -166,12 +166,14 @@ export interface ExtrudeDetailedResult {
 export function extrudeGeometryFacesDetailed(
   geo: THREE.BufferGeometry,
   faceIndices: number[] | null,
-  distance = 0.45
+  distance = 0.45,
+  opts?: { previewOnly?: boolean }
 ): ExtrudeDetailedResult {
   const work = ensureNonIndexedWithUV(geo);
   const pos = work.getAttribute('position');
   const uv = work.getAttribute('uv');
   const triCount = Math.floor(pos.count / 3);
+  const previewOnly = Boolean(opts?.previewOnly);
 
   let targetSet: Set<number>;
   if (faceIndices && faceIndices.length > 0) {
@@ -270,6 +272,181 @@ export function extrudeGeometryFacesDetailed(
     addDir(c, a);
   }
 
+  const isInward = distance < 0;
+
+  // True SOLID CSG Cut for negative Face Extrude (when committing, not dragging preview):
+  // - Full-face push/pull shrinks/cuts the solid cleanly with zero leftover side skin.
+  // - Inset/interior face push cuts a watertight solid recess pocket (or punches a full through-hole).
+  if (isInward && !previewOnly && targetSet.size > 0 && triCount <= MAX_CSG_TRIANGLES) {
+    const capEps = 0.002;
+    const sideEps = 0.002;
+
+    // Detect which boundary edges touch perpendicular outer side faces of the solid
+    const nonSelectedEdgeNormals = new Map<string, THREE.Vector3[]>();
+    const undirKey = (ka: string, kb: string) => (ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`);
+    const triNorm = new THREE.Vector3();
+    for (let t = 0; t < triCount; t++) {
+      if (targetSet.has(t)) continue;
+      a.fromBufferAttribute(pos, t * 3);
+      b.fromBufferAttribute(pos, t * 3 + 1);
+      c.fromBufferAttribute(pos, t * 3 + 2);
+      e1.subVectors(b, a);
+      e2.subVectors(c, a);
+      triNorm.crossVectors(e1, e2);
+      if (triNorm.lengthSq() < 1e-12) continue;
+      triNorm.normalize();
+      const ka = quantKey(a.x, a.y, a.z);
+      const kb = quantKey(b.x, b.y, b.z);
+      const kc = quantKey(c.x, c.y, c.z);
+      for (const [x, y] of [
+        [ka, kb],
+        [kb, kc],
+        [kc, ka],
+      ]) {
+        const uk = undirKey(x, y);
+        let list = nonSelectedEdgeNormals.get(uk);
+        if (!list) {
+          list = [];
+          nonSelectedEdgeNormals.set(uk, list);
+        }
+        list.push(triNorm.clone());
+      }
+    }
+
+    // Only expand boundary edges touching perpendicular outer walls (never nibble into coplanar inset borders!)
+    const vertExpandMap = new Map<string, THREE.Vector3>();
+    const accumulateExpand = (key: string, dir: THREE.Vector3) => {
+      const existing = vertExpandMap.get(key);
+      if (!existing) {
+        vertExpandMap.set(key, dir.clone());
+      } else {
+        // Avoid doubling parallel segments along the same straight edge
+        if (existing.dot(dir) < 0.95) {
+          existing.add(dir);
+        }
+      }
+    };
+
+    for (const edge of directedEdges.values()) {
+      if (edge.count !== 1) continue;
+      const k0 = quantKey(edge.p0.x, edge.p0.y, edge.p0.z);
+      const k1 = quantKey(edge.p1.x, edge.p1.y, edge.p1.z);
+      const adjNorms = nonSelectedEdgeNormals.get(undirKey(k0, k1));
+      const touchesPerpWall =
+        adjNorms?.some((an) => Math.abs(an.dot(avgNormal)) < 0.35) ?? false;
+      if (touchesPerpWall) {
+        const edgeDir = new THREE.Vector3().subVectors(edge.p1, edge.p0);
+        const outPerp = new THREE.Vector3().crossVectors(edgeDir, avgNormal);
+        if (outPerp.lengthSq() > 1e-10) {
+          outPerp.normalize();
+          accumulateExpand(k0, outPerp);
+          accumulateExpand(k1, outPerp);
+        }
+      }
+    }
+
+    const expandPt = (p: THREE.Vector3): THREE.Vector3 => {
+      const k = quantKey(p.x, p.y, p.z);
+      const shift = vertExpandMap.get(k);
+      if (!shift) return p.clone();
+      return p.clone().addScaledVector(shift, sideEps);
+    };
+
+    const cutPos: number[] = [];
+    const cutUv: number[] = [];
+    const _cw1 = new THREE.Vector3();
+    const _cw2 = new THREE.Vector3();
+    const _cwc = new THREE.Vector3();
+    const pushCutTri = (p0: THREE.Vector3, p1: THREE.Vector3, p2: THREE.Vector3) => {
+      _cw1.subVectors(p1, p0);
+      _cw2.subVectors(p2, p0);
+      _cwc.crossVectors(_cw1, _cw2);
+      if (_cwc.lengthSq() < 1e-12) return;
+      cutPos.push(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z, p2.x, p2.y, p2.z);
+      cutUv.push(0, 0, 1, 0, 0.5, 1);
+    };
+
+    // 1. Outer cap (+avgNormal, lifted slightly by +capEps)
+    // 2. Inner cap (-avgNormal, pushed to exact distance)
+    for (const t of targetSet) {
+      const i0 = t * 3;
+      const p0 = expandPt(new THREE.Vector3().fromBufferAttribute(pos, i0));
+      const p1 = expandPt(new THREE.Vector3().fromBufferAttribute(pos, i0 + 1));
+      const p2 = expandPt(new THREE.Vector3().fromBufferAttribute(pos, i0 + 2));
+      const o0 = p0.clone().addScaledVector(avgNormal, capEps);
+      const o1 = p1.clone().addScaledVector(avgNormal, capEps);
+      const o2 = p2.clone().addScaledVector(avgNormal, capEps);
+      const iA = p0.clone().addScaledVector(avgNormal, distance);
+      const iB = p1.clone().addScaledVector(avgNormal, distance);
+      const iC = p2.clone().addScaledVector(avgNormal, distance);
+      pushCutTri(o0, o1, o2);
+      pushCutTri(iA, iC, iB);
+    }
+
+    // 3. Cutter side walls (pointing STRICTLY OUTWARD from the cutter prism)
+    for (const edge of directedEdges.values()) {
+      if (edge.count !== 1) continue;
+      const ep0 = expandPt(edge.p0);
+      const ep1 = expandPt(edge.p1);
+      const o0 = ep0.clone().addScaledVector(avgNormal, capEps);
+      const o1 = ep1.clone().addScaledVector(avgNormal, capEps);
+      const i0 = ep0.clone().addScaledVector(avgNormal, distance);
+      const i1 = ep1.clone().addScaledVector(avgNormal, distance);
+      pushCutTri(o0, i1, o1);
+      pushCutTri(o0, i0, i1);
+    }
+
+    if (cutPos.length >= 12) {
+      const cutterGeo = new THREE.BufferGeometry();
+      cutterGeo.setAttribute('position', new THREE.Float32BufferAttribute(cutPos, 3));
+      cutterGeo.setAttribute('uv', new THREE.Float32BufferAttribute(cutUv, 2));
+      cutterGeo.computeVertexNormals();
+      const ident = new THREE.Matrix4();
+      const csgResult = computeBooleanCSG(work, cutterGeo, ident, 'difference');
+      cutterGeo.dispose();
+
+      const resPos = csgResult.getAttribute('position');
+      if (resPos && resPos.count >= 9) {
+        // Locate newly cut floor cap triangles at target depth so user can keep extruding/insetting seamlessly
+        const floorPlanePt = faceCenter.clone().addScaledVector(avgNormal, distance);
+        const foundCap: number[] = [];
+        const rTriCount = Math.floor(resPos.count / 3);
+        const ra = new THREE.Vector3();
+        const rb = new THREE.Vector3();
+        const rc = new THREE.Vector3();
+        const re1 = new THREE.Vector3();
+        const re2 = new THREE.Vector3();
+        const rn = new THREE.Vector3();
+        for (let t = 0; t < rTriCount; t++) {
+          ra.fromBufferAttribute(resPos, t * 3);
+          rb.fromBufferAttribute(resPos, t * 3 + 1);
+          rc.fromBufferAttribute(resPos, t * 3 + 2);
+          re1.subVectors(rb, ra);
+          re2.subVectors(rc, ra);
+          rn.crossVectors(re1, re2);
+          if (rn.lengthSq() < 1e-12) continue;
+          rn.normalize();
+          if (rn.dot(avgNormal) > 0.96) {
+            const distToFloor = Math.abs(ra.clone().sub(floorPlanePt).dot(avgNormal));
+            if (distToFloor < 0.015) {
+              foundCap.push(t);
+            }
+          }
+        }
+        work.dispose();
+        return {
+          geometry: csgResult,
+          previewGeometry: new THREE.BufferGeometry(),
+          outlineSegments: [],
+          capFaceIndices: foundCap,
+          avgNormal,
+          faceCenter,
+        };
+      }
+      csgResult.dispose();
+    }
+  }
+
   const outPos: number[] = [];
   const outUv: number[] = [];
   const prevPos: number[] = [];
@@ -320,9 +497,8 @@ export function extrudeGeometryFacesDetailed(
     }
   }
 
-  // Side walls on boundary edges: flip winding for negative (inward recess) extrusion
-  // so interior recess walls remain visible from the outside camera.
-  const isInward = distance < 0;
+  // Right-handed side walls: automatically orient OUTWARD for distance > 0
+  // and INWARD (facing into the pocket, never back-face culled) for distance < 0.
   const vRepeat = Math.max(0.25, Math.abs(distance));
   const seenStrutKeys = new Set<string>();
   for (const edge of directedEdges.values()) {
@@ -330,13 +506,8 @@ export function extrudeGeometryFacesDetailed(
     const e0 = edge.p0.clone().addScaledVector(avgNormal, distance);
     const e1 = edge.p1.clone().addScaledVector(avgNormal, distance);
     const edgeLen = Math.max(0.1, edge.p0.distanceTo(edge.p1));
-    if (isInward) {
-      pushTri(edge.p0, e1, edge.p1, [0, 0], [edgeLen, vRepeat], [edgeLen, 0], true);
-      pushTri(edge.p0, e0, e1, [0, 0], [0, vRepeat], [edgeLen, vRepeat], true);
-    } else {
-      pushTri(edge.p0, edge.p1, e1, [0, 0], [edgeLen, 0], [edgeLen, vRepeat], true);
-      pushTri(edge.p0, e1, e0, [0, 0], [edgeLen, vRepeat], [0, vRepeat], true);
-    }
+    pushTri(edge.p0, edge.p1, e1, [0, 0], [edgeLen, 0], [edgeLen, vRepeat], true);
+    pushTri(edge.p0, e1, e0, [0, 0], [edgeLen, vRepeat], [0, vRepeat], true);
     // Extruded cap boundary loop segment
     outlineSegments.push(e0.x, e0.y, e0.z, e1.x, e1.y, e1.z);
     // Vertical/normal connecting struts (deduped by corner key)

@@ -1,6 +1,8 @@
 import * as fabric from 'fabric';
 import { disableObjectCaching, ensureObjectId } from './canvasHelpers';
 
+export type CurveTextPreset = 'arch' | 'smile' | 'wave' | 'circle';
+
 export interface FitTextToPathOptions {
   text: string;
   fontFamily: string;
@@ -17,6 +19,10 @@ export interface FitTextToPathOptions {
   orientation: 'follow' | 'vertical';
   flipSide: boolean; // false = top/outside left-to-right; true = bottom arc left-to-right
   pathObjectId?: string;
+  curvePreset?: CurveTextPreset;
+  curveBend?: number; // -100..100 for standalone curved text (negative = smile/down, positive = arch/up)
+  centerX?: number;
+  centerY?: number;
 }
 
 interface PolyPoint {
@@ -541,22 +547,132 @@ export function buildTextOnPathGroup(
   return group;
 }
 
+/**
+ * Builds a virtual invisible fabric.Path/Ellipse representing a standalone curve preset
+ * centered at (cx, cy) so standalone Text can be curved smoothly without a separate shape.
+ */
+export function buildCurvePresetPathObject(
+  preset: CurveTextPreset,
+  bend: number,
+  cx: number,
+  cy: number,
+  spanWidth: number,
+  fontSize: number
+): fabric.FabricObject {
+  const safeSpan = Math.max(140, Math.min(900, spanWidth * 1.15));
+  const half = safeSpan / 2;
+  const clampedBend = Math.max(-100, Math.min(100, bend));
+
+  if (preset === 'circle') {
+    const r = Math.max(60, Math.round(safeSpan * 0.42 + fontSize * 0.5));
+    return new fabric.Circle({
+      radius: r,
+      left: cx,
+      top: cy,
+      originX: 'center',
+      originY: 'center',
+      fill: 'transparent',
+      stroke: 'transparent',
+    });
+  }
+
+  if (preset === 'wave') {
+    const amp = (clampedBend === 0 ? 45 : clampedBend) * 0.72;
+    const d = `M ${cx - half} ${cy} C ${cx - half * 0.5} ${cy - amp}, ${cx - half * 0.15} ${cy - amp}, ${cx} ${cy} C ${cx + half * 0.15} ${cy + amp}, ${cx + half * 0.5} ${cy + amp}, ${cx + half} ${cy}`;
+    return new fabric.Path(d, {
+      originX: 'center',
+      originY: 'center',
+      left: cx,
+      top: cy,
+      fill: 'transparent',
+      stroke: 'transparent',
+    });
+  }
+
+  // 'arch' (positive bend arches upward) or 'smile' (negative bend dips downward)
+  const effectiveBend =
+    preset === 'smile' ? -Math.abs(clampedBend || 55) : clampedBend;
+  const rise = effectiveBend * 1.25; // px vertical curve pull
+  const d = `M ${cx - half} ${cy} Q ${cx} ${cy - rise * 2} ${cx + half} ${cy}`;
+  return new fabric.Path(d, {
+    originX: 'center',
+    originY: 'center',
+    left: cx,
+    top: cy,
+    fill: 'transparent',
+    stroke: 'transparent',
+  });
+}
+
+/**
+ * Estimates baseline width for a preset curve so Arch / Smile / Wave / Circle fit the text naturally.
+ */
+function estimateTextSpanWidth(options: FitTextToPathOptions): number {
+  const ctx = getMeasureContext();
+  const fontPrefix = `${options.fontStyle === 'italic' ? 'italic ' : ''}${
+    options.fontWeight === 'bold' || options.fontWeight === '700' ? 'bold ' : ''
+  }`;
+  ctx.font = `${fontPrefix}${options.fontSize}px "${options.fontFamily}", Arial, sans-serif`;
+  const extra = ((options.charSpacing || 0) / 1000) * options.fontSize;
+  const raw = ctx.measureText(options.text || 'Text').width + Math.max(0, options.text.length - 1) * extra;
+  return Math.max(120, raw);
+}
+
+/**
+ * Builds a curved text Group directly from a preset (Arch, Smile, Wave, Circle) and bend value.
+ */
+export function buildPresetCurveTextGroup(
+  options: FitTextToPathOptions,
+  cx: number,
+  cy: number
+): fabric.Group | null {
+  const preset: CurveTextPreset = options.curvePreset || 'arch';
+  const bend = options.curveBend !== undefined ? options.curveBend : preset === 'smile' ? -55 : 55;
+  const span = estimateTextSpanWidth(options);
+  const virtualPath = buildCurvePresetPathObject(preset, bend, cx, cy, span, options.fontSize);
+
+  const group = buildTextOnPathGroup(virtualPath, {
+    ...options,
+    pathObjectId: undefined,
+    curvePreset: preset,
+    curveBend: bend,
+    centerX: cx,
+    centerY: cy,
+    placement: preset === 'circle' ? options.placement : 'on_path',
+    distance: preset === 'circle' ? options.distance : options.distance,
+    offsetRatio: options.offsetRatio ?? 0.5,
+  });
+  return group;
+}
+
 export function reflowTextOnPathGroup(
   canvas: fabric.Canvas,
   existingGroup: fabric.Group,
   patch?: Partial<FitTextToPathOptions>
 ): fabric.Group | null {
   const data = ((existingGroup as any).textOnPathData || {}) as FitTextToPathOptions;
-  const pathObj = canvas.getObjects().find((o) => (o as any).id === data.pathObjectId);
-  if (!pathObj) return null;
-
   const nextOpts: FitTextToPathOptions = {
     ...data,
     ...patch,
     text: patch?.text !== undefined ? patch.text : data.text || 'Text Along Path',
   };
 
-  const rebuilt = buildTextOnPathGroup(pathObj, nextOpts);
+  let rebuilt: fabric.Group | null = null;
+  const pathObj = data.pathObjectId
+    ? canvas.getObjects().find((o) => (o as any).id === data.pathObjectId)
+    : undefined;
+
+  if (pathObj) {
+    rebuilt = buildTextOnPathGroup(pathObj, nextOpts);
+  } else if (nextOpts.curvePreset) {
+    const fallbackCenter = existingGroup.getCenterPoint();
+    const cx = nextOpts.centerX ?? fallbackCenter.x;
+    const cy = nextOpts.centerY ?? fallbackCenter.y;
+    rebuilt = buildPresetCurveTextGroup(nextOpts, cx, cy);
+  } else {
+    return null;
+  }
+
   if (!rebuilt) return null;
 
   // Preserve original group ID & stacking position

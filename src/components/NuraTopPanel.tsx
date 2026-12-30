@@ -172,6 +172,15 @@ import {
   Crosshair,
   Home,
   Box,
+  Play,
+  Calendar,
+  FileOutput,
+  Hash,
+  Code2,
+  Grid3x3,
+  CircleDot,
+  RotateCw,
+  Wand2,
 } from 'lucide-react';
 import { PRIMITIVE_CATALOG, MODIFIER_CATALOG } from '../utils/threeModifiers';
 import { MATERIAL_PRESETS, MATERIAL_PRESET_ORDER } from '../utils/threeMaterials';
@@ -423,6 +432,9 @@ interface NuraTopPanelProps {
   onOpenQrCode?: () => void;
   // Random Filler Macro
   onOpenRandomFiller?: () => void;
+  // Macros Tab & Built-in Automation Scripts
+  onMacroAction?: (action: string) => void;
+  isRecordingMacro?: boolean;
   // Dieline Notch Tool
   showNotchTool?: boolean;
   onOpenNotchTool?: () => void;
@@ -738,6 +750,8 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   onEffectAction,
   onOpenQrCode,
   onOpenRandomFiller,
+  onMacroAction,
+  isRecordingMacro = false,
   showNotchTool = false,
   onOpenNotchTool,
   showProjectTimer = false,
@@ -1101,6 +1115,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
     { label: 'Effects', accel: 'E', key: 'effects' },
     { label: 'Tools', accel: 'o', key: 'tools' },
     { label: 'Window', accel: 'W', key: 'window' },
+    { label: 'Macros', accel: 'M', key: 'macros' },
     { label: 'Parametric & Constraints', accel: 'P', key: 'parametric' },
     { label: '3D Modeling', accel: '3', key: 'modeling3d' },
     { label: 'Help', accel: 'H', key: 'help' },
@@ -3560,7 +3575,25 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
 
                     <div className={`h-px my-1 ml-7 mr-1 ${isDark ? 'bg-zinc-700' : 'bg-[#d4d6da]'}`} />
 
-                    {/* 11. Fit Text to Path */}
+                    {/* 11a. Curve to Text... */}
+                    <button
+                      disabled={!isTextObjSelected && !selectedObject}
+                      onMouseEnter={() => setActiveTextSubmenu(null)}
+                      onClick={() => {
+                        onTextAction?.('curve_to_text');
+                        setActiveMenu(null);
+                      }}
+                      className="w-full text-left px-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center justify-between disabled:opacity-40 disabled:pointer-events-none"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <IconFitTextToPath className="w-4 h-4 shrink-0" />
+                        <span>
+                          <span className="underline">C</span>urve to Text...
+                        </span>
+                      </span>
+                    </button>
+
+                    {/* 11b. Fit Text to Path */}
                     <button
                       disabled={!isTextObjSelected && !selectedObject}
                       onMouseEnter={() => setActiveTextSubmenu(null)}
@@ -3593,6 +3626,46 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                         <span>
                           <span className="underline">S</span>traighten Text
                         </span>
+                      </span>
+                    </button>
+
+                    {/* 12b. Convert Text to Curves (Ctrl+Q) */}
+                    <button
+                      disabled={!isTextObjSelected}
+                      onMouseEnter={() => setActiveTextSubmenu(null)}
+                      onClick={() => {
+                        onTextAction?.('convert_to_curves');
+                        setActiveMenu(null);
+                      }}
+                      className="w-full text-left px-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center justify-between disabled:opacity-40 disabled:pointer-events-none"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <IconPenNib className="w-4 h-4 shrink-0" />
+                        <span>
+                          Convert to C<span className="underline">u</span>rves
+                        </span>
+                      </span>
+                      <span className="text-zinc-500 dark:text-zinc-400 text-[11px]">Ctrl+Q</span>
+                    </button>
+
+                    {/* 12c. Make Text Editable (restore IText from curve / static text / curved text) */}
+                    <button
+                      disabled={
+                        !(
+                          selectedObject &&
+                          (isTextObjSelected || Boolean((selectedObject as any).originalTextData))
+                        )
+                      }
+                      onMouseEnter={() => setActiveTextSubmenu(null)}
+                      onClick={() => {
+                        onTextAction?.('make_text_editable');
+                        setActiveMenu(null);
+                      }}
+                      className="w-full text-left px-2.5 py-1 hover:bg-[#c9ced4] dark:hover:bg-zinc-700 flex items-center justify-between disabled:opacity-40 disabled:pointer-events-none"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Type className="w-4 h-4 shrink-0 text-[#0078d7]" />
+                        <span>Make Text Editable</span>
                       </span>
                     </button>
 
@@ -7310,7 +7383,214 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                 </ViewportDropdown>
               )}
 
-              {/* Parametric & Constraints Dropdown Menu (After Window tab) */}
+              {/* Macros Dropdown Menu (After Window tab) */}
+              {activeMenu === 'macros' && item.key === 'macros' && (
+                <ViewportDropdown
+                  className={`absolute left-0 top-full mt-0.5 w-72 rounded-xs shadow-2xl py-1 z-50 text-[12px] border select-none ${
+                    isDark
+                      ? 'bg-[#4e5157] border-[#6a6e77] text-zinc-100'
+                      : 'bg-[#f4f4f6] border-[#9a9ea4] text-zinc-900'
+                  }`}
+                >
+                  {/* Macro Controls */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMacroAction?.('open_manager');
+                      setActiveMenu(null);
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 hover:bg-[#0078d7] hover:text-white flex items-center justify-between"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Play className="w-4 h-4 shrink-0" />
+                      <span>Run Macro...</span>
+                    </span>
+                    <span className="text-[11px] opacity-65">Alt+F8</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMacroAction?.('toggle_record');
+                      setActiveMenu(null);
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 hover:bg-[#0078d7] hover:text-white flex items-center justify-between"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <CircleDot
+                        className={`w-4 h-4 shrink-0 ${
+                          isRecordingMacro ? 'text-red-500 animate-pulse' : ''
+                        }`}
+                      />
+                      <span>{isRecordingMacro ? 'Stop Recording Macro' : 'Record Macro'}</span>
+                    </span>
+                    <span className="text-[11px] opacity-65">Ctrl+Shift+R</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMacroAction?.('open_script_editor');
+                      setActiveMenu(null);
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 hover:bg-[#0078d7] hover:text-white flex items-center justify-between"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Code2 className="w-4 h-4 shrink-0" />
+                      <span>Macro Script Editor...</span>
+                    </span>
+                    <span className="text-[11px] opacity-65">JS</span>
+                  </button>
+
+                  <div className={`h-px my-1 ${isDark ? 'bg-zinc-600' : 'bg-[#d4d6da]'}`} />
+                  <div className="px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider opacity-60">
+                    Built-in Automation Scripts
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMacroAction?.('open_calendar');
+                      setActiveMenu(null);
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 hover:bg-[#0078d7] hover:text-white flex items-center gap-2.5"
+                  >
+                    <Calendar className="w-4 h-4 shrink-0 text-[#0078d7]" />
+                    <span>Calendar Wizard...</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMacroAction?.('open_converter');
+                      setActiveMenu(null);
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 hover:bg-[#0078d7] hover:text-white flex items-center gap-2.5"
+                  >
+                    <FileOutput className="w-4 h-4 shrink-0 text-[#0078d7]" />
+                    <span>File Converter (Batch)...</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMacroAction?.('open_numbering');
+                      setActiveMenu(null);
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 hover:bg-[#0078d7] hover:text-white flex items-center gap-2.5"
+                  >
+                    <Hash className="w-4 h-4 shrink-0 text-[#0078d7]" />
+                    <span>Ticket / Numbering Generator...</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMacroAction?.('generate_swatches');
+                      setActiveMenu(null);
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 hover:bg-[#0078d7] hover:text-white flex items-center gap-2.5"
+                  >
+                    <Palette className="w-4 h-4 shrink-0 text-[#0078d7]" />
+                    <span>Color Palette Swatch Sheet</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMacroAction?.('open_guides');
+                      setActiveMenu(null);
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 hover:bg-[#0078d7] hover:text-white flex items-center gap-2.5"
+                  >
+                    <Grid3x3 className="w-4 h-4 shrink-0 text-[#0078d7]" />
+                    <span>Grid &amp; Guide Generator...</span>
+                  </button>
+                  {onOpenRandomFiller && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenRandomFiller();
+                        setActiveMenu(null);
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 hover:bg-[#0078d7] hover:text-white flex items-center gap-2.5"
+                    >
+                      <Wand2 className="w-4 h-4 shrink-0 text-[#0078d7]" />
+                      <span>Random Filler Generator...</span>
+                    </button>
+                  )}
+                  {onOpenQrCode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenQrCode();
+                        setActiveMenu(null);
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 hover:bg-[#0078d7] hover:text-white flex items-center gap-2.5"
+                    >
+                      <QrCode className="w-4 h-4 shrink-0 text-[#0078d7]" />
+                      <span>QR Code Generator...</span>
+                    </button>
+                  )}
+
+                  <div className={`h-px my-1 ${isDark ? 'bg-zinc-600' : 'bg-[#d4d6da]'}`} />
+                  <div className="px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider opacity-60">
+                    Page Cleanup &amp; Batch Utilities
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMacroAction?.('cleanup_convert_all_text');
+                      setActiveMenu(null);
+                    }}
+                    className="w-full text-left px-2.5 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2.5"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span>Convert All Text to Curves</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMacroAction?.('cleanup_remove_hidden');
+                      setActiveMenu(null);
+                    }}
+                    className="w-full text-left px-2.5 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Remove Hidden / Empty Objects</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMacroAction?.('cleanup_center_all');
+                      setActiveMenu(null);
+                    }}
+                    className="w-full text-left px-2.5 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2.5"
+                  >
+                    <Crosshair className="w-3.5 h-3.5 shrink-0" />
+                    <span>Center All Objects to Page</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMacroAction?.('cleanup_select_same_fill');
+                      setActiveMenu(null);
+                    }}
+                    className="w-full text-left px-2.5 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2.5"
+                  >
+                    <Palette className="w-3.5 h-3.5 shrink-0" />
+                    <span>Select All Same Fill Color</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMacroAction?.('cleanup_randomize_fills');
+                      setActiveMenu(null);
+                    }}
+                    className="w-full text-left px-2.5 py-1 hover:bg-[#0078d7] hover:text-white flex items-center gap-2.5"
+                  >
+                    <RotateCw className="w-3.5 h-3.5 shrink-0" />
+                    <span>Randomize Fill Colors</span>
+                  </button>
+                </ViewportDropdown>
+              )}
+
+              {/* Parametric & Constraints Dropdown Menu (After Macros tab) */}
               {activeMenu === 'parametric' && item.key === 'parametric' && (
                 <ViewportDropdown
                   className={`absolute left-0 top-full mt-0.5 w-72 rounded-xs shadow-2xl py-1 z-50 text-[12px] border ${
@@ -8335,6 +8615,17 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
 
             {curveEditState?.isCurveObject ? (
               <>
+                {Boolean((selectedObject as any)?.originalTextData) && (
+                  <button
+                    type="button"
+                    onClick={() => onTextAction?.('make_text_editable')}
+                    title="Convert this curve back into live editable text"
+                    className="px-2 h-6 bg-[#e5f1fb] hover:bg-[#cce4f7] border border-[#0078d7] text-[#005a9e] rounded-xs flex items-center gap-1 text-[11px] font-semibold shrink-0 cursor-pointer"
+                  >
+                    <Type className="w-3.5 h-3.5" />
+                    <span>Edit as Text</span>
+                  </button>
+                )}
                 {/* Manual Add Point Mode (Click anywhere) + Add / Delete Nodes */}
                 <div className="flex items-center bg-[#f0f1f3] border border-[#abadb3] rounded-xs p-0.5 gap-0.5 shrink-0">
                   <button
@@ -11376,6 +11667,28 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                 Aa
               </button>
             </div>
+
+            {/* Curve to Text & Convert to Curves Buttons for Text */}
+            <button
+              type="button"
+              disabled={!selectedObject}
+              onClick={() => onTextAction?.('curve_to_text')}
+              title="Curve to Text (Arch, Smile, Wave, Circle or Path)..."
+              className="px-2 py-0.5 rounded-xs border border-[#abadb3] bg-white hover:bg-[#e5f1fb] hover:border-[#0078d7] flex items-center gap-1 text-xs text-zinc-900 font-medium shrink-0 transition disabled:opacity-40 cursor-pointer disabled:cursor-default"
+            >
+              <IconFitTextToPath className="w-3.5 h-3.5 text-[#0078d7]" />
+              <span>Curve to Text</span>
+            </button>
+            <button
+              type="button"
+              disabled={!selectedObject}
+              onClick={() => onConvertToCurves?.()}
+              title="Convert Text to Curves (Ctrl+Q)"
+              className="px-2 py-0.5 rounded-xs border border-[#abadb3] bg-white hover:bg-[#e5f1fb] hover:border-[#0078d7] flex items-center gap-1 text-xs text-zinc-900 font-medium shrink-0 transition disabled:opacity-40 cursor-pointer disabled:cursor-default"
+            >
+              <IconPenNib className="w-3.5 h-3.5 text-[#0078d7]" />
+              <span>To Curves</span>
+            </button>
 
             {/* PowerClip Button for Text */}
             <button

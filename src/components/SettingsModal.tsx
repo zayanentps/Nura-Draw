@@ -14,6 +14,10 @@ import {
   Pencil,
   Trash2,
   ShieldCheck,
+  Keyboard,
+  RotateCcw,
+  Search,
+  AlertTriangle,
 } from 'lucide-react';
 import { ThemeMode, PageConfig, CollaboratorUser } from '../types';
 import { ALL_UNITS, PAGE_PRESETS } from '../utils/units';
@@ -23,8 +27,18 @@ import {
   clearUserApiKey,
   maskApiKey,
 } from '../utils/localAiKey';
+import {
+  CustomShortcutMap,
+  DEFAULT_SHORTCUTS,
+  SHORTCUT_CATEGORIES,
+  findShortcutConflict,
+  formatKeyEventToCombo,
+  getEffectiveShortcut,
+  isShortcutCustomized,
+  saveCustomShortcuts,
+} from '../utils/shortcutsEngine';
 
-export type SettingsTabId = 'appearance' | 'document' | 'collab' | 'ai';
+export type SettingsTabId = 'appearance' | 'document' | 'collab' | 'ai' | 'shortcuts';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -38,6 +52,8 @@ interface SettingsModalProps {
   onWorkspaceBgChange: (color: string) => void;
   currentUser: CollaboratorUser;
   onUpdateUserName: (name: string) => void;
+  customShortcuts?: CustomShortcutMap;
+  onShortcutsChange?: (next: CustomShortcutMap) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -52,9 +68,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onWorkspaceBgChange,
   currentUser,
   onUpdateUserName,
+  customShortcuts = {},
+  onShortcutsChange,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
   const [tempName, setTempName] = useState(currentUser.name);
+
+  // Customizable shortcuts state
+  const [shortcutSearch, setShortcutSearch] = useState('');
+  const [shortcutCategory, setShortcutCategory] = useState<string>('All');
+  const [recordingId, setRecordingId] = useState<string | null>(null);
+  const [conflictPrompt, setConflictPrompt] = useState<{
+    targetId: string;
+    combo: string;
+    conflictId: string;
+    conflictLabel: string;
+  } | null>(null);
 
   // Browser-only API key state
   const [savedApiKey, setSavedApiKey] = useState<string>(() => getSavedUserApiKey());
@@ -74,12 +103,63 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setShowSavedKey(false);
       setShowDraftKey(false);
       setKeyStatusMsg(null);
+      setRecordingId(null);
+      setConflictPrompt(null);
     }
   }, [isOpen, initialTab]);
 
   useEffect(() => {
     setTempName(currentUser.name);
   }, [currentUser.name]);
+
+  // Capture live key combination when recording a shortcut slot
+  useEffect(() => {
+    if (!isOpen || !recordingId) return;
+    const handleCapture = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        setRecordingId(null);
+        return;
+      }
+      if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        const next = { ...customShortcuts, [recordingId]: '' };
+        saveCustomShortcuts(next);
+        onShortcutsChange?.(next);
+        setRecordingId(null);
+        setConflictPrompt(null);
+        return;
+      }
+      const combo = formatKeyEventToCombo(e);
+      if (!combo) return;
+
+      const conflict = findShortcutConflict(recordingId, combo, customShortcuts);
+      if (conflict) {
+        setConflictPrompt({
+          targetId: recordingId,
+          combo,
+          conflictId: conflict.id,
+          conflictLabel: conflict.label,
+        });
+        setRecordingId(null);
+        return;
+      }
+
+      const def = DEFAULT_SHORTCUTS.find((s) => s.id === recordingId);
+      const next = { ...customShortcuts };
+      if (def && def.defaultCombo.toLowerCase() === combo.toLowerCase()) {
+        delete next[recordingId];
+      } else {
+        next[recordingId] = combo;
+      }
+      saveCustomShortcuts(next);
+      onShortcutsChange?.(next);
+      setRecordingId(null);
+      setConflictPrompt(null);
+    };
+    window.addEventListener('keydown', handleCapture, true);
+    return () => window.removeEventListener('keydown', handleCapture, true);
+  }, [isOpen, recordingId, customShortcuts, onShortcutsChange]);
 
   if (!isOpen) return null;
 
@@ -130,7 +210,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   return (
     <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans">
       <div
-        className={`w-[520px] rounded border shadow-2xl overflow-hidden flex flex-col ${
+        className={`${activeTab === 'shortcuts' ? 'w-[760px] max-w-[96vw]' : 'w-[520px]'} rounded border shadow-2xl overflow-hidden flex flex-col max-h-[88vh] transition-[width] duration-150 ${
           isDark ? 'bg-[#4d5056] border-[#6a6e77] text-zinc-100' : 'bg-[#f5f5f7] border-zinc-400 text-zinc-900'
         }`}
       >
@@ -214,6 +294,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             >
               <KeyRound className="w-3.5 h-3.5" />
               <span>AI &amp; API Key</span>
+            </button>
+
+            <button
+              onClick={() => {
+                setActiveTab('shortcuts');
+                setRecordingId(null);
+                setConflictPrompt(null);
+              }}
+              className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left transition ${
+                activeTab === 'shortcuts'
+                  ? 'bg-[#0078d7] text-white font-medium shadow-xs'
+                  : isDark
+                  ? 'text-zinc-200 hover:bg-[#585c64] hover:text-white'
+                  : 'text-zinc-700 hover:bg-zinc-300'
+              }`}
+            >
+              <Keyboard className="w-3.5 h-3.5" />
+              <span>Short Keys</span>
             </button>
           </div>
 
@@ -637,6 +735,238 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
             )}
+
+            {activeTab === 'shortcuts' && (() => {
+              const q = shortcutSearch.trim().toLowerCase();
+              const filtered = DEFAULT_SHORTCUTS.filter((item) => {
+                if (shortcutCategory !== 'All' && item.category !== shortcutCategory) return false;
+                if (!q) return true;
+                const eff = getEffectiveShortcut(item.id, customShortcuts).toLowerCase();
+                return (
+                  item.label.toLowerCase().includes(q) ||
+                  item.category.toLowerCase().includes(q) ||
+                  eff.includes(q) ||
+                  item.defaultCombo.toLowerCase().includes(q)
+                );
+              });
+              const customCount = DEFAULT_SHORTCUTS.filter((s) =>
+                isShortcutCustomized(s.id, customShortcuts)
+              ).length;
+
+              const handleResetSingle = (id: string) => {
+                const next = { ...customShortcuts };
+                delete next[id];
+                saveCustomShortcuts(next);
+                onShortcutsChange?.(next);
+                setConflictPrompt(null);
+              };
+
+              const handleResetAll = () => {
+                saveCustomShortcuts({});
+                onShortcutsChange?.({});
+                setRecordingId(null);
+                setConflictPrompt(null);
+              };
+
+              const handleResolveConflict = () => {
+                if (!conflictPrompt) return;
+                const next = { ...customShortcuts };
+                next[conflictPrompt.conflictId] = '';
+                const def = DEFAULT_SHORTCUTS.find((s) => s.id === conflictPrompt.targetId);
+                if (def && def.defaultCombo.toLowerCase() === conflictPrompt.combo.toLowerCase()) {
+                  delete next[conflictPrompt.targetId];
+                } else {
+                  next[conflictPrompt.targetId] = conflictPrompt.combo;
+                }
+                saveCustomShortcuts(next);
+                onShortcutsChange?.(next);
+                setConflictPrompt(null);
+              };
+
+              return (
+                <div className="space-y-3 flex flex-col h-full">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h4 className="font-semibold text-xs">Customize Short Keys</h4>
+                      <p className={`text-[11px] mt-0.5 ${isDark ? 'text-zinc-300' : 'text-zinc-600'}`}>
+                        Click any shortcut key and press your new combination. Press <span className="font-mono">Esc</span> to cancel or <span className="font-mono">Backspace</span> to clear.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={customCount === 0}
+                      onClick={handleResetAll}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-medium shrink-0 disabled:opacity-40 cursor-pointer disabled:cursor-default ${
+                        isDark
+                          ? 'bg-[#3e4147] border-[#686c75] hover:bg-[#52565e] text-zinc-100'
+                          : 'bg-white border-zinc-300 hover:bg-zinc-100 text-zinc-800'
+                      }`}
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset All ({customCount})</span>
+                    </button>
+                  </div>
+
+                  {/* Conflict Warning Banner */}
+                  {conflictPrompt && (
+                    <div
+                      className={`px-3 py-2 rounded border text-[11px] flex items-center justify-between gap-2 ${
+                        isDark
+                          ? 'bg-amber-950/60 border-amber-600/60 text-amber-100'
+                          : 'bg-amber-50 border-amber-300 text-amber-900'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                        <span className="truncate">
+                          <strong className="font-mono">{conflictPrompt.combo}</strong> is already used by{' '}
+                          <strong>{conflictPrompt.conflictLabel}</strong>.
+                        </span>
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleResolveConflict}
+                          className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white font-medium cursor-pointer"
+                        >
+                          Replace
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConflictPrompt(null)}
+                          className={`px-2 py-0.5 rounded border cursor-pointer ${
+                            isDark ? 'border-amber-500/50 hover:bg-amber-900/40' : 'border-amber-300 hover:bg-amber-100'
+                          }`}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Search & Category Filter */}
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 opacity-50" />
+                      <input
+                        type="text"
+                        value={shortcutSearch}
+                        onChange={(e) => setShortcutSearch(e.target.value)}
+                        placeholder="Search command or shortcut key..."
+                        className={`w-full pl-8 pr-2.5 py-1.5 rounded border text-xs outline-none ${
+                          isDark
+                            ? 'bg-[#3b3e44] border-[#686c75] text-white focus:border-[#0078d7]'
+                            : 'bg-white border-zinc-300 text-zinc-900 focus:border-[#0078d7]'
+                        }`}
+                      />
+                    </div>
+                    <select
+                      value={shortcutCategory}
+                      onChange={(e) => setShortcutCategory(e.target.value)}
+                      className={`px-2.5 py-1.5 rounded border text-xs outline-none cursor-pointer ${
+                        isDark
+                          ? 'bg-[#3b3e44] border-[#686c75] text-white'
+                          : 'bg-white border-zinc-300 text-zinc-900'
+                      }`}
+                    >
+                      <option value="All">All Categories ({DEFAULT_SHORTCUTS.length})</option>
+                      {SHORTCUT_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Shortcuts Table */}
+                  <div
+                    className={`border rounded overflow-y-auto max-h-[340px] divide-y ${
+                      isDark
+                        ? 'bg-[#3e4147] border-[#646870] divide-[#52565f]'
+                        : 'bg-white border-zinc-300 divide-zinc-200'
+                    }`}
+                  >
+                    {filtered.length === 0 ? (
+                      <div className="py-8 text-center text-[11px] opacity-65">
+                        No matching shortcuts found.
+                      </div>
+                    ) : (
+                      filtered.map((item) => {
+                        const eff = getEffectiveShortcut(item.id, customShortcuts);
+                        const customized = isShortcutCustomized(item.id, customShortcuts);
+                        const isRecording = recordingId === item.id;
+                        return (
+                          <div
+                            key={item.id}
+                            className={`px-3 py-1.5 flex items-center justify-between gap-2 ${
+                              isRecording
+                                ? isDark
+                                  ? 'bg-[#0078d7]/25'
+                                  : 'bg-[#e5f1fb]'
+                                : isDark
+                                ? 'hover:bg-[#494d54]'
+                                : 'hover:bg-zinc-50'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="font-medium truncate">{item.label}</span>
+                                {customized && (
+                                  <span className="text-[9.5px] px-1.5 py-0.2 rounded bg-[#0078d7]/15 text-[#0078d7] font-semibold shrink-0">
+                                    Custom
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] opacity-60">
+                                {item.category}
+                                {customized && ` • Default: ${item.defaultCombo}`}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConflictPrompt(null);
+                                  setRecordingId(isRecording ? null : item.id);
+                                }}
+                                title="Click and press new shortcut key"
+                                className={`min-w-[116px] px-2.5 py-1 rounded border text-[11px] font-mono text-center cursor-pointer transition ${
+                                  isRecording
+                                    ? 'bg-[#0078d7] text-white border-[#0078d7] animate-pulse'
+                                    : eff
+                                    ? isDark
+                                      ? 'bg-[#34373c] border-[#6a6e77] text-zinc-100 hover:border-[#0078d7]'
+                                      : 'bg-zinc-100 border-zinc-300 text-zinc-900 hover:border-[#0078d7]'
+                                    : isDark
+                                    ? 'bg-[#34373c] border-dashed border-[#6a6e77] text-zinc-400 italic'
+                                    : 'bg-zinc-50 border-dashed border-zinc-300 text-zinc-400 italic'
+                                }`}
+                              >
+                                {isRecording ? 'Press keys...' : eff || 'Unassigned'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!customized}
+                                onClick={() => handleResetSingle(item.id)}
+                                title={`Reset to default (${item.defaultCombo})`}
+                                className={`p-1 rounded border disabled:opacity-25 cursor-pointer disabled:cursor-default ${
+                                  isDark
+                                    ? 'border-[#646870] hover:bg-[#575b63]'
+                                    : 'border-zinc-300 hover:bg-zinc-100'
+                                }`}
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
 

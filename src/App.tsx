@@ -31,6 +31,7 @@ import { socketService } from './services/socketService';
 import { NuraTopPanel } from './components/NuraTopPanel';
 import { Toolbox } from './components/Toolbox';
 import { NuraCanvas } from './components/NuraCanvas';
+import { MultipageSpreadView } from './components/MultipageSpreadView';
 import { ColorPalette } from './components/ColorPalette';
 import { DocumentPaletteBar } from './components/DocumentPaletteBar';
 import { PaletteEditorModal } from './components/PaletteEditorModal';
@@ -93,6 +94,7 @@ import {
   type SmartDuplicateSession,
 } from './utils/textBreakApart';
 import { convertObjectToCurves } from './utils/curveEngine';
+import { convertToEditableText } from './utils/textToCurves';
 import {
   executeShapeOperation,
   breakApartCombinedPath,
@@ -108,8 +110,22 @@ import { formatCmykComponents, normalizeHex, resolveColorName } from './utils/co
 import { IconFitTextToPath, IconPowerClip, IconSymmetryCreate } from './components/NuraTopPanelIcons';
 import { TextToolsModals, TextDialogKind } from './components/TextToolsModals';
 import { FitTextToPathModal } from './components/FitTextToPathModal';
+import { MacrosModal } from './components/MacrosModal';
+import {
+  MacroDialogId,
+  generateColorSwatchSheetOnCanvas,
+  runCleanupMacro,
+} from './utils/macroEngine';
 import type { EffectDialogState } from './components/EffectToolsModal';
 import { runInstantAdjustEffect } from './components/AdjustEffectModal';
+import {
+  CustomShortcutMap,
+  DEFAULT_SHORTCUTS,
+  getEffectiveShortcut,
+  isShortcutCustomized,
+  loadCustomShortcuts,
+  matchesShortcutCombo,
+} from './utils/shortcutsEngine';
 import type { AdjustEffectId } from './utils/adjustEngine';
 import {
   HISTORY_MAX_BYTES,
@@ -425,6 +441,7 @@ export default function App() {
   const [fullScreenPreviewUrl, setFullScreenPreviewUrl] = useState<string | null>(null);
   const [fullScreenPreviewLabel, setFullScreenPreviewLabel] = useState<string>('');
   const [multipageView, setMultipageView] = useState<boolean>(false);
+  const [pageThumbnails, setPageThumbnails] = useState<Record<number, string>>({});
   const [hasCanvasObjects, setHasCanvasObjects] = useState<boolean>(false);
   const [proofColors, setProofColors] = useState<boolean>(false);
   const [simulateOverprints, setSimulateOverprints] = useState<boolean>(false);
@@ -471,6 +488,9 @@ export default function App() {
   });
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>('appearance');
+  const [customShortcuts, setCustomShortcuts] = useState<CustomShortcutMap>(() => loadCustomShortcuts());
+  const customShortcutsRef = useRef<CustomShortcutMap>(customShortcuts);
+  customShortcutsRef.current = customShortcuts;
   const openSettings = useCallback((tab: SettingsTabId = 'appearance') => {
     setSettingsInitialTab(tab);
     setShowSettingsModal(true);
@@ -983,7 +1003,6 @@ export default function App() {
   const [showPasteSpecialModal, setShowPasteSpecialModal] = useState<boolean>(false);
   const [pasteSpecialFormat, setPasteSpecialFormat] = useState<'vector' | 'outline' | 'text'>('vector');
 
-  const [showFindReplaceModal, setShowFindReplaceModal] = useState<boolean>(false);
   const [findReplaceTab, setFindReplaceTab] = useState<'text' | 'color'>('text');
   const [findQuery, setFindQuery] = useState<string>('');
   const [replaceQuery, setReplaceQuery] = useState<string>('');
@@ -1080,7 +1099,10 @@ export default function App() {
   const [showFitTextModal, setShowFitTextModal] = useState<boolean>(false);
   const [fitTextPathTarget, setFitTextPathTarget] = useState<fabric.FabricObject | null>(null);
   const [fitTextGroupTarget, setFitTextGroupTarget] = useState<fabric.Group | null>(null);
+  const [fitTextTextSource, setFitTextTextSource] = useState<fabric.FabricObject | null>(null);
   const [showQrCodeModal, setShowQrCodeModal] = useState<boolean>(false);
+  const [activeMacroDialog, setActiveMacroDialog] = useState<MacroDialogId>(null);
+  const [isRecordingMacro, setIsRecordingMacro] = useState<boolean>(false);
   const [showNotchModal, setShowNotchModal] = useState<boolean>(false);
   const [showFountainFillModal, setShowFountainFillModal] = useState<boolean>(false);
   const [showOutlineColorModal, setShowOutlineColorModal] = useState<boolean>(false);
@@ -1410,6 +1432,7 @@ export default function App() {
     'isBorderAndGrommet',
     'isTextOnPath',
     'textOnPathData',
+    'originalTextData',
     'qrConfig',
     'isDimension',
     'dimensionKind',
@@ -2050,6 +2073,12 @@ export default function App() {
       const pathObj = convertObjectToCurves(activeObj);
       if (!pathObj) return;
 
+      const wasTextLike =
+        activeObj.type === 'i-text' ||
+        activeObj.type === 'text' ||
+        activeObj.type === 'textbox' ||
+        Boolean((activeObj as any).isTextOnPath || (activeObj as any).customType === 'text_on_path');
+
       if (pathObj !== activeObj) {
         const objects = canvas.getObjects();
         const prevIndex = objects.indexOf(activeObj);
@@ -2064,12 +2093,18 @@ export default function App() {
       canvas.requestRenderAll();
       setSelectedObject(pathObj);
       recordRepeatable({ type: 'convert_curves' }, 'Repeat Convert to Curves');
-      socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+      socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
       pushHistory('Convert to Curves');
+      if (wasTextLike) {
+        handleSelectTool('shape');
+        showToast('Converted text to editable curve nodes — drag any node with Shape Tool (F10)');
+      } else {
+        showToast('Converted to editable curves — use Shape Tool (F10) to edit nodes');
+      }
     } catch (err) {
       console.error('Failed to convert to curves', err);
     }
-  }, [canvas, pushHistory, recordRepeatable]);
+  }, [canvas, pushHistory, recordRepeatable, handleSelectTool, showToast]);
 
   const handleBringIntoFocus = useCallback(() => {
     if (!canvas || !selectedObject) return;
@@ -4013,6 +4048,68 @@ export default function App() {
     }
   }, [canvas, findReplaceTab, findQuery, replaceQuery, findCaseSensitive, findColorHex, replaceColorHex, findColorScope, pushHistory, showToast]);
 
+  const handleReplaceCurrentMatch = useCallback(() => {
+    if (!canvas) return;
+    const target = selectedObject || canvas.getActiveObject();
+    if (!target) {
+      handleFindNextMatch();
+      return;
+    }
+    let changed = false;
+    if (findReplaceTab === 'text') {
+      if (!findQuery) return;
+      if (typeof (target as any).text === 'string') {
+        const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const regex = new RegExp(escaped, findCaseSensitive ? 'g' : 'gi');
+        const nextTxt = (target as any).text.replace(regex, replaceQuery);
+        if (nextTxt !== (target as any).text) {
+          (target as any).set('text', nextTxt);
+          changed = true;
+        }
+      }
+    } else {
+      const targetColor = findColorHex.toLowerCase();
+      if (
+        (findColorScope === 'fill' || findColorScope === 'both') &&
+        typeof target.fill === 'string' &&
+        target.fill.toLowerCase() === targetColor
+      ) {
+        target.set('fill', replaceColorHex);
+        changed = true;
+      }
+      if (
+        (findColorScope === 'stroke' || findColorScope === 'both') &&
+        typeof target.stroke === 'string' &&
+        target.stroke.toLowerCase() === targetColor
+      ) {
+        target.set('stroke', replaceColorHex);
+        changed = true;
+      }
+    }
+    if (changed) {
+      canvas.requestRenderAll();
+      socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+      pushHistory('Find and Replace');
+      showToast('Replaced selected object');
+      handleFindNextMatch();
+    } else {
+      handleFindNextMatch();
+    }
+  }, [
+    canvas,
+    selectedObject,
+    findReplaceTab,
+    findQuery,
+    replaceQuery,
+    findCaseSensitive,
+    findColorHex,
+    replaceColorHex,
+    findColorScope,
+    pushHistory,
+    showToast,
+    handleFindNextMatch,
+  ]);
+
   // Full-screen Preview (F9) & Preview Selected Only
   const handleFullScreenPreview = useCallback(() => {
     if (fullScreenPreviewUrl) {
@@ -4439,6 +4536,10 @@ export default function App() {
         return;
       }
 
+      if (showSettingsModal) {
+        return;
+      }
+
       const isCtrlOrCmd = e.ctrlKey || e.metaKey;
       const keyUpper = e.key.toUpperCase();
       const isTextSelectionObj = (obj: fabric.FabricObject | null | undefined): boolean => {
@@ -4530,6 +4631,335 @@ export default function App() {
             setProperties((prev) => ({ ...prev, textAlign: 'left' }));
             canvas.requestRenderAll();
           }
+          return;
+        }
+      }
+
+      // Dispatch user-customized shortcuts first (and suppress old default keys for rebound/cleared actions)
+      const customMap = customShortcutsRef.current;
+      const runShortcutAction = (id: string): boolean => {
+        switch (id) {
+          case 'file_new':
+            handleNewDocument();
+            return true;
+          case 'file_open':
+            fileInputRef.current?.click();
+            return true;
+          case 'file_save':
+            handleSaveDocumentRef.current();
+            return true;
+          case 'file_save_as':
+            handleSaveAsRef.current();
+            return true;
+          case 'file_close':
+            handleCloseDocumentRef.current();
+            return true;
+          case 'file_import':
+            importInputRef.current?.click();
+            return true;
+          case 'file_export':
+            if (groupEditStackRef.current.length > 0) handleExitGroupEdit(true);
+            setExportDialogMode('export');
+            setShowExportModal(true);
+            return true;
+          case 'file_export_web':
+            if (groupEditStackRef.current.length > 0) handleExitGroupEdit(true);
+            setExportDialogMode('export');
+            setExportDefaultFormat('png');
+            setShowExportModal(true);
+            showToast('Export for Web (PNG)...');
+            return true;
+          case 'file_print':
+            handleOpenPrintDialogRef.current();
+            return true;
+          case 'file_page_setup':
+            openPageSetup('size');
+            return true;
+          case 'file_settings':
+            openSettings('appearance');
+            return true;
+          case 'edit_undo':
+            if (!e.repeat) void handleUndo();
+            return true;
+          case 'edit_redo':
+            if (!e.repeat) void handleRedo();
+            return true;
+          case 'edit_copy':
+            lastNativeCopyTimeRef.current = Date.now();
+            void handleCopy();
+            return true;
+          case 'edit_cut':
+            lastNativeCopyTimeRef.current = Date.now();
+            void handleCut();
+            return true;
+          case 'edit_paste':
+            void handlePaste();
+            return true;
+          case 'edit_paste_in_view':
+            void handlePasteInView();
+            return true;
+          case 'edit_duplicate':
+            handleDuplicate();
+            return true;
+          case 'edit_step_repeat':
+            setShowStepRepeatModal(true);
+            return true;
+          case 'edit_repeat':
+            handleRepeat();
+            return true;
+          case 'edit_delete': {
+            if (activeTool === 'shape' && curveEditState.selectedNodeCount > 0) return false;
+            const activeObj = canvas?.getActiveObject();
+            if (activeObj && !(activeObj as any).isEditing) {
+              handleDelete();
+              return true;
+            }
+            return false;
+          }
+          case 'edit_select_all':
+            handleSelectAll('objects');
+            return true;
+          case 'edit_find_replace':
+            if (activeDocker === 'find_replace') setActiveDocker(null);
+            else openOrFocusDocker('find_replace');
+            return true;
+          case 'obj_group':
+            handleGroup();
+            return true;
+          case 'obj_ungroup':
+            handleUngroup();
+            return true;
+          case 'obj_combine': {
+            const activeObj = canvas?.getActiveObject();
+            if (canShapeSelection(activeObj)) {
+              handleShapeOperation('combine');
+            } else {
+              showToast('Select two or more objects (or a Group) to Combine');
+            }
+            return true;
+          }
+          case 'obj_break_apart':
+            handleBreakApart();
+            return true;
+          case 'obj_convert_curves':
+            handleConvertToCurves();
+            return true;
+          case 'obj_switch_colors':
+            handleSwitchFillOutline();
+            return true;
+          case 'obj_fountain_fill':
+            setShowFountainFillModal((prev) => !prev);
+            return true;
+          case 'obj_outline_color':
+            if (canvas?.getActiveObject()) {
+              setShowOutlineColorModal((prev) => !prev);
+            } else {
+              handleSaveAsRef.current();
+            }
+            return true;
+          case 'obj_properties':
+            handleOpenProperties();
+            return true;
+          case 'tool_pick':
+            setActiveTool('pick');
+            showToast('Pick Tool');
+            return true;
+          case 'tool_shape':
+            setActiveTool((prev) => (prev === 'shape' ? 'pick' : 'shape'));
+            return true;
+          case 'tool_zoom':
+            setActiveTool('zoom');
+            showToast('Zoom Tool');
+            return true;
+          case 'tool_freehand':
+            setActiveTool('freehand');
+            showToast('Freehand Tool');
+            return true;
+          case 'tool_bezier':
+            setActiveTool('bezier');
+            showToast('Bézier Tool');
+            return true;
+          case 'tool_rectangle':
+            setActiveTool('rectangle');
+            showToast('Rectangle Tool');
+            return true;
+          case 'tool_ellipse':
+            setActiveTool('ellipse');
+            showToast('Ellipse Tool');
+            return true;
+          case 'tool_text':
+            setActiveTool('text');
+            showToast('Text Tool');
+            return true;
+          case 'tool_eyedropper':
+            setActiveTool('eyedropper');
+            showToast('Color Eyedropper');
+            return true;
+          case 'tool_eraser':
+            setActiveTool('eraser');
+            showToast('Eraser Tool');
+            return true;
+          case 'align_left':
+          case 'align_right':
+          case 'align_top':
+          case 'align_bottom':
+          case 'align_center':
+          case 'align_middle': {
+            const activeObj = canvas?.getActiveObject();
+            if (activeObj && !(activeObj as any).isEditing) {
+              handleAlign(id.replace('align_', '') as AlignMode);
+              return true;
+            }
+            return false;
+          }
+          case 'dist_left':
+          case 'dist_right':
+          case 'dist_top':
+          case 'dist_bottom':
+          case 'dist_center':
+          case 'dist_middle':
+          case 'dist_horizontal':
+          case 'dist_vertical':
+            handleDistribute(id.replace('dist_', '') as DistributeMode);
+            return true;
+          case 'view_zoom_in':
+            setZoomLevel((z) => Math.min(4096, Number((z * 1.25).toFixed(4))));
+            return true;
+          case 'view_zoom_out':
+          case 'view_reduce_size':
+            setZoomLevel((z) => Math.max(0.01, Number((z * 0.8).toFixed(4))));
+            return true;
+          case 'view_actual_size':
+            setZoomLevel(1);
+            showToast('Actual Size (100%)');
+            return true;
+          case 'view_zoom_fit':
+            handleZoomMode('to_fit');
+            return true;
+          case 'view_fit_page':
+            handleZoomMode('to_page');
+            return true;
+          case 'view_fullscreen':
+            handleFullScreenPreview();
+            return true;
+          case 'view_rulers':
+            setShowRulers((r) => !r);
+            return true;
+          case 'view_align_guides':
+            setShowAlignmentGuides((a) => !a);
+            return true;
+          case 'view_dynamic_guides':
+            setShowDynamicGuides((d) => !d);
+            return true;
+          case 'snap_toggle':
+            setSnapConfig((prev) => ({ ...prev, enabled: !prev.enabled }));
+            return true;
+          case 'snap_objects':
+            setSnapConfig((prev) => ({ ...prev, snapToObjects: !prev.snapToObjects }));
+            return true;
+          case 'snap_grid':
+            setSnapConfig((prev) => ({ ...prev, snapToGrid: !prev.snapToGrid }));
+            return true;
+          case 'snap_ortho':
+            setSnapConfig((prev) => {
+              const next = !prev.orthoMode;
+              showToast(next ? 'Ortho Mode: ON (0° / 90°)' : 'Ortho Mode: OFF');
+              return { ...prev, orthoMode: next };
+            });
+            return true;
+          case 'text_edit':
+            setActiveTextDialog('edit_text');
+            return true;
+          case 'text_convert_para':
+            handleTextActionRef.current('convert_paragraph');
+            return true;
+          case 'text_align_baseline':
+            handleTextActionRef.current('align_baseline');
+            return true;
+          case 'fx_contour':
+            setActiveAdjustEffect(null);
+            setActiveEffectDialog({ kind: 'contour' });
+            openOrFocusDocker('properties');
+            return true;
+          case 'fx_envelope':
+            setActiveAdjustEffect(null);
+            setActiveEffectDialog({ kind: 'envelope' });
+            openOrFocusDocker('properties');
+            return true;
+          case 'fx_lens':
+            setActiveAdjustEffect(null);
+            setActiveEffectDialog({ kind: 'lens' });
+            openOrFocusDocker('properties');
+            return true;
+          case 'fx_symmetry':
+            handleCreateSymmetry();
+            return true;
+          case 'win_hints':
+            toggleDockerById('hints');
+            return true;
+          case 'win_transform':
+            toggleDockerById('transform');
+            return true;
+          case 'win_align_docker':
+            toggleDockerById('align');
+            return true;
+          case 'win_text_docker':
+            toggleDockerById('text');
+            return true;
+          case 'win_symbols_docker':
+            toggleDockerById('symbols');
+            return true;
+          case 'win_styles_docker':
+            toggleDockerById('object_styles');
+            return true;
+          case 'win_color_styles':
+            toggleDockerById('color_styles');
+            return true;
+          case 'win_glyphs_docker':
+            toggleDockerById('glyphs');
+            return true;
+          default:
+            return false;
+        }
+      };
+
+      if (Object.keys(customMap).length > 0) {
+        // 1. Check customized keybindings first
+        for (const def of DEFAULT_SHORTCUTS) {
+          if (!isShortcutCustomized(def.id, customMap)) continue;
+          const eff = getEffectiveShortcut(def.id, customMap);
+          if (eff && matchesShortcutCombo(e, eff)) {
+            const handled = runShortcutAction(def.id);
+            if (handled) {
+              e.preventDefault();
+              e.stopPropagation();
+              return;
+            }
+          }
+        }
+        // 2. Suppress old default keys for actions the user rebound or cleared
+        for (const def of DEFAULT_SHORTCUTS) {
+          if (!isShortcutCustomized(def.id, customMap)) continue;
+          const matchesDefault =
+            matchesShortcutCombo(e, def.defaultCombo) ||
+            (def.id === 'edit_delete' && e.key === 'Backspace' && !isCtrlOrCmd && !e.altKey) ||
+            (def.id === 'view_zoom_in' &&
+              isCtrlOrCmd &&
+              !e.altKey &&
+              (e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd'));
+          if (!matchesDefault) continue;
+          // Preserve context-sensitive Ctrl+I (Italic) and Ctrl+U (Underline) on text
+          if (
+            (def.id === 'file_import' || def.id === 'obj_ungroup') &&
+            isTextSelectionObj(canvas?.getActiveObject())
+          ) {
+            continue;
+          }
+          // Preserve Backspace/Delete inside Shape tool node deletion
+          if (def.id === 'edit_delete' && activeTool === 'shape' && curveEditState.selectedNodeCount > 0) {
+            continue;
+          }
+          e.preventDefault();
           return;
         }
       }
@@ -4793,10 +5223,14 @@ export default function App() {
         return;
       }
 
-      // Ctrl+F = Find and Replace
+      // Ctrl+F = Find and Replace Docker
       if (isCtrlOrCmd && !e.shiftKey && !e.altKey && keyUpper === 'F') {
         e.preventDefault();
-        setShowFindReplaceModal((prev) => !prev);
+        if (activeDocker === 'find_replace') {
+          setActiveDocker(null);
+        } else {
+          openOrFocusDocker('find_replace');
+        }
         return;
       }
 
@@ -5392,6 +5826,7 @@ export default function App() {
     docTabs,
     curveEditState.selectedNodeCount,
     fullScreenPreviewUrl,
+    showSettingsModal,
     showFountainFillModal,
     showOutlineColorModal,
     powerClipPicking,
@@ -7240,6 +7675,103 @@ export default function App() {
     setShowDeletePageModal(false);
     showToast(`Deleted Page ${delIdx + 1}`);
   };
+
+  const handleRenamePageDirect = useCallback(
+    (pageIdx: number, newName: string) => {
+      const trimmed = newName.trim();
+      if (!trimmed || pageIdx < 0 || pageIdx >= pages.length) return;
+      setPages((prev) =>
+        prev.map((p, i) => (i === pageIdx ? { ...p, name: trimmed } : p))
+      );
+      showToast(`Renamed page to "${trimmed}"`);
+    },
+    [pages.length, showToast]
+  );
+
+  // Live full-page thumbnail renderer for Pages Docker & on-canvas Multipage Spread View
+  const rebuildPageThumbnails = useCallback(async () => {
+    const activeJson = canvas
+      ? JSON.stringify(canvas.toObject(SERIALIZE_PROPERTIES as any))
+      : pageCanvasesRef.current[activePageIndex] || '';
+    if (canvas) {
+      pageCanvasesRef.current[activePageIndex] = activeJson;
+    }
+
+    const nextThumbs: Record<number, string> = {};
+    for (let i = 0; i < pages.length; i++) {
+      const pg = pages[i];
+      const rawJson = i === activePageIndex ? activeJson : pageCanvasesRef.current[i];
+      if (!rawJson) {
+        nextThumbs[i] = '';
+        continue;
+      }
+      let parsed: any = null;
+      try {
+        parsed = JSON.parse(rawJson);
+      } catch {
+        nextThumbs[i] = '';
+        continue;
+      }
+      if (!parsed || !Array.isArray(parsed.objects) || parsed.objects.length === 0) {
+        nextThumbs[i] = '';
+        continue;
+      }
+      try {
+        const pw = Math.max(100, pg.width || 794);
+        const ph = Math.max(100, pg.height || 1123);
+        const scale = Math.min(1, 280 / Math.max(pw, ph));
+        const offEl = document.createElement('canvas');
+        offEl.width = Math.max(1, Math.round(pw * scale));
+        offEl.height = Math.max(1, Math.round(ph * scale));
+        const staticCv = new fabric.StaticCanvas(offEl, {
+          width: pw,
+          height: ph,
+          backgroundColor: pg.backgroundColor || '#ffffff',
+          renderOnAddRemove: false,
+        });
+        await staticCv.loadFromJSON(parsed);
+        staticCv.setViewportTransform([1, 0, 0, 1, 0, 0]);
+        staticCv.renderAll();
+        nextThumbs[i] = staticCv.toDataURL({
+          format: 'png',
+          multiplier: scale,
+        });
+        staticCv.dispose();
+      } catch {
+        nextThumbs[i] = '';
+      }
+    }
+    setPageThumbnails(nextThumbs);
+  }, [canvas, pages, activePageIndex]);
+
+  useEffect(() => {
+    if (!multipageView && activeDocker !== 'pages') return;
+    const t = window.setTimeout(() => {
+      void rebuildPageThumbnails();
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [multipageView, activeDocker, pages.length, activePageIndex, rebuildPageThumbnails]);
+
+  useEffect(() => {
+    if (!canvas) return;
+    if (!multipageView && activeDocker !== 'pages') return;
+    let timer: number | null = null;
+    const schedule = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void rebuildPageThumbnails();
+      }, 180);
+    };
+    canvas.on('object:added', schedule);
+    canvas.on('object:modified', schedule);
+    canvas.on('object:removed', schedule);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      canvas.off('object:added', schedule);
+      canvas.off('object:modified', schedule);
+      canvas.off('object:removed', schedule);
+    };
+  }, [canvas, multipageView, activeDocker, rebuildPageThumbnails]);
 
   const handleOpenGoToPageModal = () => {
     setGoToPageValue(activePageIndex + 1);
@@ -9652,7 +10184,8 @@ export default function App() {
 
           if (isTextOnPathObject(active)) {
             const pathId = (active as any).textOnPathData?.pathObjectId;
-            const linkedPath = canvas.getObjects().find((o) => (o as any).id === pathId) || null;
+            const linkedPath = pathId ? canvas.getObjects().find((o) => (o as any).id === pathId) || null : null;
+            setFitTextTextSource(null);
             setFitTextGroupTarget(active as fabric.Group);
             setFitTextPathTarget(linkedPath);
             setShowFitTextModal(true);
@@ -9668,6 +10201,7 @@ export default function App() {
 
           if (isPathTargetObject(active) && active) {
             ensureObjectId(active);
+            setFitTextTextSource(null);
             setFitTextGroupTarget(null);
             setFitTextPathTarget(active);
             setShowFitTextModal(true);
@@ -9675,6 +10209,121 @@ export default function App() {
           }
 
           showToast('Select a Text object or Shape/Path first');
+          break;
+        }
+
+        case 'curve_to_text': {
+          if (active && active.type === 'activeselection') {
+            const items = (active as fabric.ActiveSelection).getObjects();
+            const txtObj = items.find((o) => isTextObject(o));
+            const pObj = items.find((o) => isPathTargetObject(o));
+            if (txtObj && pObj) {
+              ensureObjectId(pObj);
+              const rawText = String((txtObj as any).text || 'The Union Territory of INDIA');
+              const curvedGroup = buildTextOnPathGroup(pObj, {
+                text: rawText,
+                fontFamily: (txtObj as any).fontFamily || 'Arial',
+                fontSize: Number((txtObj as any).fontSize) || 28,
+                fontWeight: String((txtObj as any).fontWeight || 'normal'),
+                fontStyle: String((txtObj as any).fontStyle || 'normal'),
+                fill: typeof txtObj.fill === 'string' && txtObj.fill !== 'transparent' ? txtObj.fill : '#111827',
+                stroke: typeof txtObj.stroke === 'string' ? txtObj.stroke : 'transparent',
+                strokeWidth: Number(txtObj.strokeWidth) || 0,
+                charSpacing: Number((txtObj as any).charSpacing) || 0,
+                distance: 6,
+                offsetRatio: 0.5,
+                placement: 'outside',
+                orientation: 'follow',
+                flipSide: false,
+                pathObjectId: (pObj as any).id,
+              });
+              if (curvedGroup) {
+                canvas.discardActiveObject();
+                canvas.remove(txtObj);
+                canvas.add(curvedGroup);
+                canvas.setActiveObject(curvedGroup);
+                setSelectedObject(curvedGroup);
+                canvas.requestRenderAll();
+                pushHistory('Curve to Text');
+                socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+                showToast('Curved text onto path');
+                break;
+              }
+            }
+          }
+
+          if (isTextOnPathObject(active)) {
+            const pathId = (active as any).textOnPathData?.pathObjectId;
+            const linkedPath = pathId ? canvas.getObjects().find((o) => (o as any).id === pathId) || null : null;
+            setFitTextTextSource(null);
+            setFitTextGroupTarget(active as fabric.Group);
+            setFitTextPathTarget(linkedPath);
+            setShowFitTextModal(true);
+            break;
+          }
+
+          if (isPathTargetObject(active) && active) {
+            ensureObjectId(active);
+            setFitTextTextSource(null);
+            setFitTextGroupTarget(null);
+            setFitTextPathTarget(active);
+            setShowFitTextModal(true);
+            break;
+          }
+
+          if (isTextObject(active) && active) {
+            setFitTextPathTarget(null);
+            setFitTextGroupTarget(null);
+            setFitTextTextSource(active);
+            setShowFitTextModal(true);
+            break;
+          }
+
+          showToast('Select a Text object or Curve/Shape first');
+          break;
+        }
+
+        case 'convert_to_curves': {
+          handleConvertToCurves();
+          break;
+        }
+
+        case 'make_text_editable': {
+          if (!active) {
+            showToast('Select a static text, curved text, or text-curve object first');
+            break;
+          }
+          const editable = convertToEditableText(active);
+          if (editable) {
+            const objects = canvas.getObjects();
+            const prevIdx = objects.indexOf(active);
+            canvas.remove(active);
+            canvas.add(editable);
+            if (prevIdx >= 0 && typeof canvas.moveObjectTo === 'function') {
+              canvas.moveObjectTo(editable, prevIdx);
+            }
+            disableObjectCaching(editable);
+            canvas.setActiveObject(editable);
+            setSelectedObject(editable);
+            canvas.requestRenderAll();
+            pushHistory('Make Text Editable');
+            socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+            setTimeout(() => {
+              if (typeof editable.enterEditing === 'function') {
+                editable.enterEditing();
+                editable.selectAll();
+                canvas.requestRenderAll();
+              }
+            }, 30);
+            showToast('Converted to editable text — type to edit');
+            break;
+          }
+          if (active.type === 'i-text' && typeof (active as fabric.IText).enterEditing === 'function') {
+            (active as fabric.IText).enterEditing();
+            canvas.requestRenderAll();
+            break;
+          }
+          showToast('No recoverable text data found on this object');
           break;
         }
 
@@ -9831,11 +10480,78 @@ export default function App() {
         }
       }
     },
-    [canvas, pushHistory, showToast]
+    [canvas, pushHistory, showToast, handleConvertToCurves]
   );
 
   const handleTextActionRef = useRef(handleTextAction);
   handleTextActionRef.current = handleTextAction;
+
+  const handleMacroAction = useCallback(
+    (action: string) => {
+      if (action === 'open_manager') {
+        setActiveMacroDialog('manager');
+        return;
+      }
+      if (action === 'open_calendar') {
+        setActiveMacroDialog('calendar');
+        return;
+      }
+      if (action === 'open_converter') {
+        setActiveMacroDialog('converter');
+        return;
+      }
+      if (action === 'open_numbering') {
+        setActiveMacroDialog('numbering');
+        return;
+      }
+      if (action === 'open_guides') {
+        setActiveMacroDialog('guides');
+        return;
+      }
+      if (action === 'open_script_editor') {
+        setActiveMacroDialog('script_editor');
+        return;
+      }
+      if (action === 'toggle_record') {
+        setIsRecordingMacro((prev) => {
+          const next = !prev;
+          showToast(
+            next
+              ? 'Macro recording started — perform actions then stop to review in Script Editor'
+              : 'Macro recording stopped'
+          );
+          if (!next) {
+            setActiveMacroDialog('script_editor');
+          }
+          return next;
+        });
+        return;
+      }
+      if (!canvas) return;
+      if (action === 'generate_swatches') {
+        generateColorSwatchSheetOnCanvas(canvas, pageConfig);
+        pushHistory('Color Swatch Sheet');
+        socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+        showToast('Generated Color Swatch Sheet on canvas');
+        return;
+      }
+      if (action.startsWith('cleanup_')) {
+        const mode = action.replace('cleanup_', '') as
+          | 'remove_hidden'
+          | 'convert_all_text'
+          | 'center_all'
+          | 'select_same_fill'
+          | 'randomize_fills';
+        const res = runCleanupMacro(canvas, pageConfig, mode);
+        if (res.count > 0 && mode !== 'select_same_fill') {
+          pushHistory(`Macro: ${mode.replace(/_/g, ' ')}`);
+          socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+        }
+        showToast(res.message);
+      }
+    },
+    [canvas, pageConfig, pushHistory, showToast]
+  );
 
   const handleFlattenEffectsToRaster = useCallback(async () => {
     if (!canvas) return;
@@ -10421,8 +11137,14 @@ export default function App() {
         onPasteSpecial={() => setShowPasteSpecialModal(true)}
         onClone={handleClone}
         onSelectAll={handleSelectAll}
-        findReplaceOpen={showFindReplaceModal}
-        onOpenFindReplace={() => setShowFindReplaceModal((prev) => !prev)}
+        findReplaceOpen={activeDocker === 'find_replace'}
+        onOpenFindReplace={() => {
+          if (activeDocker === 'find_replace') {
+            setActiveDocker(null);
+          } else {
+            openOrFocusDocker('find_replace');
+          }
+        }}
         onOpenStepAndRepeat={() => setShowStepRepeatModal(true)}
         viewQualityMode={viewQualityMode}
         onChangeViewQualityMode={setViewQualityMode}
@@ -10477,6 +11199,8 @@ export default function App() {
         onEffectAction={handleEffectAction}
         onOpenQrCode={() => setShowQrCodeModal(true)}
         onOpenRandomFiller={() => setShowRandomFillerModal(true)}
+        onMacroAction={handleMacroAction}
+        isRecordingMacro={isRecordingMacro}
         showNotchTool={showNotchModal}
         onOpenNotchTool={() => setShowNotchModal(true)}
         showProjectTimer={showProjectTimer}
@@ -10551,7 +11275,8 @@ export default function App() {
           onOpenQrCode={() => setShowQrCodeModal(true)}
         />
 
-        {/* Center Canvas Area with Rulers & Collaborator Cursors */}
+        {/* Center Canvas Area with Rulers, Collaborator Cursors & On-Canvas Multipage Spread View */}
+        <div className="flex-1 flex relative min-w-0 h-full overflow-hidden">
         <NuraCanvas
           activeTool={activeTool}
           onSelectTool={handleSelectTool}
@@ -10699,6 +11424,27 @@ export default function App() {
           onCancelPendingImport={handleCancelPendingImport}
           onImportDroppedFile={prepareImportFile}
         />
+        {multipageView && !showWelcomeScreen && !show3DModelingTab && (
+          <MultipageSpreadView
+            pages={pages}
+            activePageIndex={activePageIndex}
+            pageThumbnails={pageThumbnails}
+            theme={theme}
+            onSelectPage={(idx) => {
+              void handleSelectPage(idx);
+            }}
+            onEditPage={(idx) => {
+              void handleSelectPage(idx).then(() => {
+                setMultipageView(false);
+              });
+            }}
+            onAddPage={() => {
+              void handleAddPage();
+            }}
+            onClose={() => setMultipageView(false)}
+          />
+        )}
+        </div>
 
         {/* PowerClip Target Picking Indicator Banner */}
         {powerClipPicking && (
@@ -11306,8 +12052,18 @@ export default function App() {
           activePageIndex={activePageIndex}
           onSelectPage={handleSelectPage}
           onAddPage={handleAddPage}
+          multipageView={multipageView}
+          onToggleMultipageView={() => setMultipageView((m) => !m)}
+          onOpenInsertPageModal={handleOpenInsertPageModal}
+          onOpenDuplicatePageModal={handleOpenDuplicatePageModal}
+          onOpenRenamePageModal={handleOpenRenamePageModal}
+          onOpenDeletePageModal={handleOpenDeletePageModal}
+          onRenamePageDirect={handleRenamePageDirect}
+          onOpenPageSetup={() => openPageSetup('size')}
+          pageThumbnails={pageThumbnails}
           onSelectTool={handleSelectTool}
           onConvertToCurves={handleConvertToCurves}
+          onTextAction={handleTextAction}
           onShapeOperation={handleShapeOperation}
           onGroup={handleGroup}
           onUngroup={handleUngroup}
@@ -11322,6 +12078,25 @@ export default function App() {
           onCloseDocker={closeDockerById}
           onResetDockers={resetDockers}
           onOpenAiSettings={() => openSettings('ai')}
+          findReplaceState={{
+            tab: findReplaceTab,
+            onChangeTab: setFindReplaceTab,
+            findQuery,
+            onChangeFindQuery: setFindQuery,
+            replaceQuery,
+            onChangeReplaceQuery: setReplaceQuery,
+            caseSensitive: findCaseSensitive,
+            onChangeCaseSensitive: setFindCaseSensitive,
+            findColorHex,
+            onChangeFindColorHex: setFindColorHex,
+            replaceColorHex,
+            onChangeReplaceColorHex: setReplaceColorHex,
+            colorScope: findColorScope,
+            onChangeColorScope: setFindColorScope,
+            onFindNext: handleFindNextMatch,
+            onReplaceCurrent: handleReplaceCurrentMatch,
+            onReplaceAll: handleReplaceAllMatches,
+          }}
           activeTool={activeTool}
           activeEffectDialog={activeEffectDialog}
           onCloseEffectDialog={() => setActiveEffectDialog(null)}
@@ -11560,29 +12335,57 @@ export default function App() {
         onToast={showToast}
       />
 
-      {/* Fit Text to Path Options & Live Adjustment Modal */}
+      {/* Fit Text to Path / Curve to Text Options & Live Adjustment Modal */}
       <FitTextToPathModal
         isOpen={showFitTextModal}
         onClose={() => {
           setShowFitTextModal(false);
           setFitTextPathTarget(null);
           setFitTextGroupTarget(null);
+          setFitTextTextSource(null);
         }}
         canvas={canvas}
         targetPathObj={fitTextPathTarget}
         targetGroupObj={fitTextGroupTarget}
+        sourceTextObj={fitTextTextSource}
+        onPickPathFromCanvas={(srcText) => {
+          if (srcText) {
+            fitTextSourceRef.current = srcText;
+            setFitTextPicking(true);
+            showToast('Click any shape, ellipse, circle, or path to fit text onto it');
+          }
+        }}
         defaultFontFamily={properties.fontFamily || 'Arial'}
         defaultFontSize={properties.fontSize || 28}
         defaultFill={currentFill === 'transparent' ? '#111827' : currentFill}
         theme={theme}
         onApplied={(newGrp) => {
           setSelectedObject(newGrp);
-          pushHistory('Fit Text to Path');
+          pushHistory('Curve to Text');
           if (canvas) {
             socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
           }
-          showToast('Fitted text to path');
+          showToast('Applied Curve to Text');
         }}
+      />
+
+      {/* Macros & Built-in Automation Scripts Modal */}
+      <MacrosModal
+        dialog={activeMacroDialog}
+        canvas={canvas}
+        pageConfig={pageConfig}
+        theme={theme}
+        onClose={() => setActiveMacroDialog(null)}
+        onSwitchDialog={(next) => setActiveMacroDialog(next)}
+        onCommitted={(historyLabel, toastMsg) => {
+          setSelectedObject(canvas?.getActiveObject() || null);
+          pushHistory(historyLabel);
+          if (canvas) {
+            socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+          }
+          showToast(toastMsg);
+        }}
+        onToast={showToast}
       />
 
       {/* Bitmaps Menu Dialogs (Edit Bitmap, Resample, Manually Inflate, Centerline/Outline Trace, Bitmap Mask) */}
@@ -11714,6 +12517,8 @@ export default function App() {
         onWorkspaceBgChange={handleWorkspaceBgChange}
         currentUser={currentUser}
         onUpdateUserName={handleUpdateUserName}
+        customShortcuts={customShortcuts}
+        onShortcutsChange={setCustomShortcuts}
       />
 
       {/* NuraDraw Page Setup Modal */}
@@ -11977,123 +12782,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Find and Replace Window (Ctrl+F) */}
-      {showFindReplaceModal && (
-        <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 select-none font-sans print:hidden">
-          <div className={`border rounded-md w-[420px] max-w-[95vw] shadow-2xl overflow-hidden ${toolWinShellCls}`}>
-            <div className={`px-4 py-2.5 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
-              <h3 className="font-semibold text-xs">Find and Replace (Ctrl+F)</h3>
-              <button onClick={() => setShowFindReplaceModal(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
-            </div>
-            <div className="p-4 space-y-3.5 text-xs">
-              <div className={`flex gap-1 p-1 rounded ${toolWinTabBarCls}`}>
-                <button
-                  type="button"
-                  onClick={() => setFindReplaceTab('text')}
-                  className={`flex-1 py-1.5 rounded-xs font-medium transition cursor-pointer ${
-                    findReplaceTab === 'text'
-                      ? 'bg-[#0078d7] text-white shadow-xs'
-                      : isDarkTheme
-                      ? 'text-zinc-300 hover:text-white hover:bg-[#494c54]'
-                      : 'text-zinc-700 hover:text-zinc-900 hover:bg-white/70'
-                  }`}
-                >
-                  Replace Text
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFindReplaceTab('color')}
-                  className={`flex-1 py-1.5 rounded-xs font-medium transition cursor-pointer ${
-                    findReplaceTab === 'color'
-                      ? 'bg-[#0078d7] text-white shadow-xs'
-                      : isDarkTheme
-                      ? 'text-zinc-300 hover:text-white hover:bg-[#494c54]'
-                      : 'text-zinc-700 hover:text-zinc-900 hover:bg-white/70'
-                  }`}
-                >
-                  Replace Color
-                </button>
-              </div>
-              {findReplaceTab === 'text' ? (
-                <div className="space-y-3">
-                  <div>
-                    <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Find Text</label>
-                    <input
-                      type="text"
-                      autoFocus
-                      value={findQuery}
-                      onChange={(e) => setFindQuery(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') handleFindNextMatch();
-                      }}
-                      placeholder="Text to find..."
-                      className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
-                    />
-                  </div>
-                  <div>
-                    <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Replace With</label>
-                    <input
-                      type="text"
-                      value={replaceQuery}
-                      onChange={(e) => setReplaceQuery(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') handleFindNextMatch();
-                      }}
-                      placeholder="Replacement text..."
-                      className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
-                    />
-                  </div>
-                  <label className="flex items-center gap-2 cursor-pointer pt-0.5">
-                    <input
-                      type="checkbox"
-                      className="accent-[#0078d7]"
-                      checked={findCaseSensitive}
-                      onChange={(e) => setFindCaseSensitive(e.target.checked)}
-                    />
-                    <span>Match case</span>
-                  </label>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Find Color</label>
-                      <div className={`flex items-center gap-2 border rounded px-2 py-1 ${toolWinInputCls}`}>
-                        <input type="color" value={findColorHex} onChange={(e) => setFindColorHex(e.target.value)} className="w-6 h-6 bg-transparent border-0 cursor-pointer" />
-                        <input type="text" value={findColorHex} onChange={(e) => setFindColorHex(e.target.value)} className="w-full bg-transparent outline-none font-mono" />
-                      </div>
-                    </div>
-                    <div>
-                      <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Replace Color</label>
-                      <div className={`flex items-center gap-2 border rounded px-2 py-1 ${toolWinInputCls}`}>
-                        <input type="color" value={replaceColorHex} onChange={(e) => setReplaceColorHex(e.target.value)} className="w-6 h-6 bg-transparent border-0 cursor-pointer" />
-                        <input type="text" value={replaceColorHex} onChange={(e) => setReplaceColorHex(e.target.value)} className="w-full bg-transparent outline-none font-mono" />
-                      </div>
-                    </div>
-                  </div>
-                  <div>
-                    <label className={`block mb-1 font-medium ${toolWinLabelCls}`}>Apply To</label>
-                    <select
-                      value={findColorScope}
-                      onChange={(e) => setFindColorScope(e.target.value as 'fill' | 'stroke' | 'both')}
-                      className={`w-full border rounded px-2.5 py-1.5 outline-none ${toolWinInputCls}`}
-                    >
-                      <option value="fill">Fills Only</option>
-                      <option value="stroke">Outlines Only</option>
-                      <option value="both">Fills &amp; Outlines</option>
-                    </select>
-                  </div>
-                </div>
-              )}
-            </div>
-            <div className={`px-4 py-2.5 border-t flex justify-end gap-2 ${toolWinFooterCls}`}>
-              <button type="button" onClick={handleFindNextMatch} className={`px-3 py-1 rounded text-xs font-medium ${toolWinSecBtnCls}`}>Find Next</button>
-              <button type="button" onClick={handleReplaceAllMatches} className="px-4 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-semibold cursor-pointer">Replace All</button>
-              <button type="button" onClick={() => setShowFindReplaceModal(false)} className={`px-3 py-1 rounded text-xs ${toolWinSecBtnCls}`}>Close</button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Find and Replace is now hosted as a theme-matched Docker tab inside DockersSidebar */}
 
       {/* Step and Repeat Modal (Ctrl+Shift+D) */}
       {showStepRepeatModal && (
@@ -12225,44 +12914,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Multipage View Spread Strip Overlay */}
-      {multipageView && (
-        <div className={`fixed top-24 right-14 z-40 border rounded-md shadow-2xl w-72 select-none print:hidden overflow-hidden ${toolWinShellCls}`}>
-          <div className={`px-3 py-2 flex items-center justify-between border-b ${toolWinHeaderCls}`}>
-            <span className="text-xs font-semibold">Multipage View ({pages.length} {pages.length === 1 ? 'Page' : 'Pages'})</span>
-            <button onClick={() => setMultipageView(false)} className={toolWinCloseBtnCls} title="Close">✕</button>
-          </div>
-          <div className="p-3">
-            <div className="grid grid-cols-2 gap-2 max-h-64 overflow-y-auto">
-              {pages.map((p, idx) => (
-                <button
-                  key={`${p.name}-${idx}`}
-                  onClick={() => handleSelectPage(idx)}
-                  className={`p-2 rounded border text-left transition cursor-pointer ${
-                    activePageIndex === idx
-                      ? isDarkTheme
-                        ? 'border-[#0078d7] bg-[#0078d7]/25 text-white'
-                        : 'border-[#0078d7] bg-[#e5f1fb] text-zinc-900'
-                      : `${toolWinCardCls} hover:border-[#0078d7]`
-                  }`}
-                >
-                  <div className="w-full h-14 bg-white rounded-xs border border-zinc-400 mb-1.5 flex items-center justify-center text-[10px] text-zinc-500">
-                    {p.preset}
-                  </div>
-                  <div className="text-[11px] font-semibold truncate">{p.name || `Page ${idx + 1}`}</div>
-                  <div className={`text-[10px] ${toolWinMutedCls}`}>{p.width}×{p.height}px</div>
-                </button>
-              ))}
-            </div>
-            <button
-              onClick={handleAddPage}
-              className="mt-2.5 w-full py-1.5 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded text-xs font-medium cursor-pointer"
-            >
-              + Add Page
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Multipage View is now rendered directly inside the center canvas workspace via MultipageSpreadView */}
 
       {/* Insert Page Modal */}
       {showInsertPageModal && (

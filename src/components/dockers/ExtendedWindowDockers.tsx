@@ -22,7 +22,19 @@ import { LivePageCurlSection } from '../PageCurlControlsPanel';
 import { LivePinchPunchSection } from '../PinchPunchControlsPanel';
 import { LiveSphereSection } from '../SphereControlsPanel';
 import { LiveZigZagSection } from '../ZigZagControlsPanel';
-import { Plus, Trash2, Check, ExternalLink, Sparkles, Copy } from 'lucide-react';
+import {
+  Plus,
+  Trash2,
+  Check,
+  ExternalLink,
+  Sparkles,
+  Copy,
+  FilePlus2,
+  LayoutGrid,
+  Settings,
+  X,
+  Files,
+} from 'lucide-react';
 
 export type ExtendedDockerId =
   | 'pages'
@@ -57,8 +69,18 @@ interface ExtendedWindowDockersProps {
   activePageIndex?: number;
   onSelectPage?: (idx: number) => void;
   onAddPage?: () => void;
+  multipageView?: boolean;
+  onToggleMultipageView?: () => void;
+  onOpenInsertPageModal?: () => void;
+  onOpenDuplicatePageModal?: () => void;
+  onOpenRenamePageModal?: () => void;
+  onOpenDeletePageModal?: () => void;
+  onRenamePageDirect?: (idx: number, newName: string) => void;
+  onOpenPageSetup?: () => void;
+  pageThumbnails?: Record<number, string>;
   onSelectTool?: (tool: ToolType) => void;
   onConvertToCurves?: () => void;
+  onTextAction?: (action: string, payload?: any) => void;
   onShapeOperation?: (op: ShapeOperation) => void;
   theme?: ThemeMode;
   onRefresh?: () => void;
@@ -88,8 +110,18 @@ export const ExtendedWindowDockers: React.FC<ExtendedWindowDockersProps> = ({
   activePageIndex = 0,
   onSelectPage,
   onAddPage,
+  multipageView = false,
+  onToggleMultipageView,
+  onOpenInsertPageModal,
+  onOpenDuplicatePageModal,
+  onOpenRenamePageModal,
+  onOpenDeletePageModal,
+  onRenamePageDirect,
+  onOpenPageSetup,
+  pageThumbnails = {},
   onSelectTool,
   onConvertToCurves,
+  onTextAction,
   onShapeOperation,
   theme = 'light',
   onRefresh,
@@ -104,6 +136,27 @@ export const ExtendedWindowDockers: React.FC<ExtendedWindowDockersProps> = ({
   const btnCls = isDark
     ? 'bg-[#585c64] hover:bg-[#646972] border-[#6e737d] text-zinc-100'
     : 'bg-white hover:bg-zinc-100 border-zinc-300 text-zinc-800';
+
+  // Pages Docker state (matches CorelDRAW Pages docker)
+  const [pageSearch, setPageSearch] = useState<string>('');
+  const [pagesViewMode, setPagesViewMode] = useState<'list' | 'grid' | 'compact'>('list');
+  const [openPagesMenu, setOpenPagesMenu] = useState<'view' | 'settings' | null>(null);
+  const [editingPageIdx, setEditingPageIdx] = useState<number | null>(null);
+  const [editingPageName, setEditingPageName] = useState<string>('');
+
+  useEffect(() => {
+    if (!openPagesMenu) return;
+    const onPtr = () => setOpenPagesMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenPagesMenu(null);
+    };
+    window.addEventListener('pointerdown', onPtr);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPtr);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [openPagesMenu]);
 
   // Comments state
   const [comments, setComments] = useState<{ id: string; text: string; page: number; resolved: boolean }[]>([]);
@@ -186,41 +239,485 @@ export const ExtendedWindowDockers: React.FC<ExtendedWindowDockersProps> = ({
     }
   }, [dockerId, canvas, selectedObject]);
 
-  // 1. Pages
+  // 1. Pages Docker (CorelDRAW-style Search, New Page, Multipage View Toggle, View Mode, Gear Menu, Live Thumbnails)
   if (dockerId === 'pages') {
+    const query = pageSearch.trim().toLowerCase();
+    const filteredPages = pages
+      .map((pg, idx) => ({ pg, idx, label: pg.name || `Page ${idx + 1}` }))
+      .filter(({ label, idx }) => {
+        if (!query) return true;
+        return label.toLowerCase().includes(query) || `page ${idx + 1}`.includes(query);
+      });
+
+    const getThumbDims = (pg: PageConfig, maxW: number, maxH: number) => {
+      const pw = Math.max(100, pg.width || 794);
+      const ph = Math.max(100, pg.height || 1123);
+      const ratio = pw / ph;
+      let w = maxW;
+      let h = w / ratio;
+      if (h > maxH) {
+        h = maxH;
+        w = h * ratio;
+      }
+      return { w: Math.max(22, Math.round(w)), h: Math.max(22, Math.round(h)) };
+    };
+
+    const commitInlineRename = (idx: number) => {
+      const trimmed = editingPageName.trim();
+      setEditingPageIdx(null);
+      if (!trimmed) return;
+      onRenamePageDirect?.(idx, trimmed);
+    };
+
     return (
-      <div className="p-3 space-y-3 text-xs">
-        <div className="flex items-center justify-between">
-          <span className="font-semibold">Document Pages ({pages.length})</span>
-          {onAddPage && (
-            <button
-              onClick={onAddPage}
-              className="px-2 py-1 bg-[#0078d7] hover:bg-[#0063b1] text-white rounded flex items-center gap-1 text-[11px]"
-            >
-              <Plus className="w-3 h-3" /> Add
-            </button>
-          )}
+      <div className="flex flex-col h-full text-xs select-none">
+        {/* Search Input Box */}
+        <div className={`px-2 pt-2 pb-1.5 ${isDark ? 'bg-[#45484e]' : 'bg-white'}`}>
+          <div
+            className={`flex items-center border px-2 py-1 rounded-[1px] ${
+              isDark
+                ? 'bg-[#3a3d42] border-[#666b74] focus-within:border-[#0078d7]'
+                : 'bg-white border-[#a8adb5] focus-within:border-[#0078d7]'
+            }`}
+          >
+            <input
+              type="text"
+              value={pageSearch}
+              onChange={(e) => setPageSearch(e.target.value)}
+              placeholder="Search"
+              className={`flex-1 min-w-0 bg-transparent text-[11.5px] outline-none ${
+                isDark ? 'text-zinc-100 placeholder:text-zinc-400' : 'text-zinc-900 placeholder:text-zinc-500'
+              }`}
+            />
+            {pageSearch && (
+              <button
+                type="button"
+                onClick={() => setPageSearch('')}
+                className="opacity-60 hover:opacity-100 cursor-pointer ml-1"
+                title="Clear search"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         </div>
-        <div className="space-y-1.5">
-          {pages.map((pg, idx) => (
+
+        {/* Toolbar Row: New Page + Multipage View | View Mode Dropdown + Settings Gear Dropdown */}
+        <div
+          className={`px-2 pb-1.5 pt-0.5 flex items-center justify-between border-b relative ${
+            isDark ? 'bg-[#45484e] border-[#646870]' : 'bg-white border-[#d6d9df]'
+          }`}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center gap-1">
+            {/* New Page Button */}
             <button
-              key={`${pg.name}-${idx}`}
-              onClick={() => onSelectPage?.(idx)}
-              className={`w-full text-left p-2 rounded border flex items-center justify-between transition ${
-                idx === activePageIndex
-                  ? 'border-[#0078d7] bg-[#0078d7]/15 font-semibold'
-                  : `${cardCls} hover:border-[#0078d7]/60`
+              type="button"
+              onClick={() => onAddPage?.()}
+              title="New Page (Insert Page)"
+              className={`w-7 h-7 flex items-center justify-center border border-transparent rounded-[1px] cursor-pointer transition-colors ${
+                isDark
+                  ? 'text-zinc-200 hover:bg-white/10 hover:border-[#6a6e77]'
+                  : 'text-zinc-800 hover:bg-[#edf3fa] hover:border-[#b5c2d1]'
               }`}
             >
-              <div>
-                <div>{pg.name || `Page ${idx + 1}`}</div>
-                <div className="text-[10px] opacity-65">
-                  {pg.preset} • {pg.orientation} ({pg.width}×{pg.height}px)
-                </div>
-              </div>
-              {idx === activePageIndex && <Check className="w-3.5 h-3.5 text-[#0078d7]" />}
+              <FilePlus2 className="w-4 h-4 stroke-[1.6]" />
             </button>
-          ))}
+
+            {/* Multipage View Toggle Button (matches CorelDRAW active bordered icon!) */}
+            <button
+              type="button"
+              onClick={() => onToggleMultipageView?.()}
+              title={multipageView ? 'Switch to Single Page View' : 'Switch to Multipage View'}
+              className={`w-7 h-7 flex items-center justify-center border rounded-[1px] cursor-pointer transition-colors ${
+                multipageView
+                  ? isDark
+                    ? 'bg-[#0078d7]/25 border-[#56b4ff] text-white'
+                    : 'bg-[#f4f8fc] border-[#8c95a3] text-zinc-900 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.6)]'
+                  : isDark
+                    ? 'border-transparent text-zinc-200 hover:bg-white/10 hover:border-[#6a6e77]'
+                    : 'border-transparent text-zinc-800 hover:bg-[#edf3fa] hover:border-[#b5c2d1]'
+              }`}
+            >
+              <Files className="w-4 h-4 stroke-[1.6]" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-0.5 relative">
+            {/* View Mode Dropdown (4 squares with corner triangle) */}
+            <div className="relative">
+              <button
+                type="button"
+                title="Page Display View"
+                onClick={() => setOpenPagesMenu((prev) => (prev === 'view' ? null : 'view'))}
+                className={`relative w-7 h-7 flex items-center justify-center border rounded-[1px] cursor-pointer transition-colors ${
+                  openPagesMenu === 'view'
+                    ? isDark
+                      ? 'bg-white/15 border-[#6a6e77] text-white'
+                      : 'bg-[#e5f1fb] border-[#9bb4cf] text-zinc-900'
+                    : isDark
+                      ? 'border-transparent text-zinc-200 hover:bg-white/10'
+                      : 'border-transparent text-zinc-800 hover:bg-[#edf3fa]'
+                }`}
+              >
+                <LayoutGrid className="w-4 h-4 stroke-[1.6]" />
+                <span
+                  className={`absolute bottom-[2px] right-[2px] w-0 h-0 border-l-[4px] border-l-transparent border-b-[4px] ${
+                    isDark ? 'border-b-zinc-300' : 'border-b-zinc-600'
+                  }`}
+                />
+              </button>
+              {openPagesMenu === 'view' && (
+                <div
+                  className={`absolute right-0 top-full mt-0.5 w-44 rounded-[2px] border shadow-xl py-1 z-50 text-[11px] ${
+                    isDark
+                      ? 'bg-[#36393f] border-[#60656f] text-zinc-100'
+                      : 'bg-white border-[#a8adb5] text-zinc-900'
+                  }`}
+                >
+                  {(
+                    [
+                      { id: 'list', label: 'List View (Thumbnails)' },
+                      { id: 'grid', label: 'Grid View' },
+                      { id: 'compact', label: 'Compact List' },
+                    ] as const
+                  ).map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => {
+                        setPagesViewMode(mode.id);
+                        setOpenPagesMenu(null);
+                      }}
+                      className={`w-full px-2.5 py-1.5 flex items-center justify-between text-left cursor-pointer ${
+                        isDark ? 'hover:bg-white/10' : 'hover:bg-[#e5f1fb]'
+                      }`}
+                    >
+                      <span>{mode.label}</span>
+                      {pagesViewMode === mode.id && (
+                        <Check className="w-3.5 h-3.5 text-[#0078d7]" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Settings Gear Dropdown (with corner triangle) */}
+            <div className="relative">
+              <button
+                type="button"
+                title="Page Options"
+                onClick={() => setOpenPagesMenu((prev) => (prev === 'settings' ? null : 'settings'))}
+                className={`relative w-7 h-7 flex items-center justify-center border rounded-[1px] cursor-pointer transition-colors ${
+                  openPagesMenu === 'settings'
+                    ? isDark
+                      ? 'bg-white/15 border-[#6a6e77] text-white'
+                      : 'bg-[#e5f1fb] border-[#9bb4cf] text-zinc-900'
+                    : isDark
+                      ? 'border-transparent text-zinc-200 hover:bg-white/10'
+                      : 'border-transparent text-zinc-800 hover:bg-[#edf3fa]'
+                }`}
+              >
+                <Settings className="w-4 h-4 stroke-[1.6]" />
+                <span
+                  className={`absolute bottom-[2px] right-[2px] w-0 h-0 border-l-[4px] border-l-transparent border-b-[4px] ${
+                    isDark ? 'border-b-zinc-300' : 'border-b-zinc-600'
+                  }`}
+                />
+              </button>
+              {openPagesMenu === 'settings' && (
+                <div
+                  className={`absolute right-0 top-full mt-0.5 w-44 rounded-[2px] border shadow-xl py-1 z-50 text-[11px] ${
+                    isDark
+                      ? 'bg-[#36393f] border-[#60656f] text-zinc-100'
+                      : 'bg-white border-[#a8adb5] text-zinc-900'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenPagesMenu(null);
+                      if (onOpenInsertPageModal) onOpenInsertPageModal();
+                      else onAddPage?.();
+                    }}
+                    className={`w-full px-2.5 py-1.5 text-left cursor-pointer ${
+                      isDark ? 'hover:bg-white/10' : 'hover:bg-[#e5f1fb]'
+                    }`}
+                  >
+                    Insert Page...
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenPagesMenu(null);
+                      onOpenDuplicatePageModal?.();
+                    }}
+                    className={`w-full px-2.5 py-1.5 text-left cursor-pointer ${
+                      isDark ? 'hover:bg-white/10' : 'hover:bg-[#e5f1fb]'
+                    }`}
+                  >
+                    Duplicate Page...
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenPagesMenu(null);
+                      if (onOpenRenamePageModal) {
+                        onOpenRenamePageModal();
+                      } else {
+                        const pg = pages[activePageIndex];
+                        setEditingPageIdx(activePageIndex);
+                        setEditingPageName(pg?.name || `Page ${activePageIndex + 1}`);
+                      }
+                    }}
+                    className={`w-full px-2.5 py-1.5 text-left cursor-pointer ${
+                      isDark ? 'hover:bg-white/10' : 'hover:bg-[#e5f1fb]'
+                    }`}
+                  >
+                    Rename Page...
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pages.length <= 1}
+                    onClick={() => {
+                      setOpenPagesMenu(null);
+                      onOpenDeletePageModal?.();
+                    }}
+                    className={`w-full px-2.5 py-1.5 text-left ${
+                      pages.length <= 1
+                        ? 'opacity-40 cursor-not-allowed'
+                        : isDark
+                          ? 'hover:bg-red-500/20 text-red-300 cursor-pointer'
+                          : 'hover:bg-red-50 text-red-600 cursor-pointer'
+                    }`}
+                  >
+                    Delete Page
+                  </button>
+                  <div className={`my-1 border-t ${isDark ? 'border-[#555a64]' : 'border-zinc-200'}`} />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenPagesMenu(null);
+                      onToggleMultipageView?.();
+                    }}
+                    className={`w-full px-2.5 py-1.5 flex items-center justify-between text-left cursor-pointer ${
+                      isDark ? 'hover:bg-white/10' : 'hover:bg-[#e5f1fb]'
+                    }`}
+                  >
+                    <span>Multipage View</span>
+                    {multipageView && <Check className="w-3.5 h-3.5 text-[#0078d7]" />}
+                  </button>
+                  {onOpenPageSetup && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenPagesMenu(null);
+                        onOpenPageSetup();
+                      }}
+                      className={`w-full px-2.5 py-1.5 text-left cursor-pointer ${
+                        isDark ? 'hover:bg-white/10' : 'hover:bg-[#e5f1fb]'
+                      }`}
+                    >
+                      Page Setup...
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Pages List / Grid / Compact Body */}
+        <div
+          className={`flex-1 min-h-0 overflow-y-auto ${
+            isDark ? 'bg-[#3f4248]' : 'bg-white'
+          }`}
+        >
+          {filteredPages.length === 0 ? (
+            <div className="p-4 text-center text-[11px] opacity-60">No pages match &ldquo;{pageSearch}&rdquo;</div>
+          ) : pagesViewMode === 'grid' ? (
+            <div className="p-2 grid grid-cols-2 gap-2">
+              {filteredPages.map(({ pg, idx, label }) => {
+                const isActive = idx === activePageIndex;
+                const dims = getThumbDims(pg, 76, 92);
+                const thumb = pageThumbnails[idx];
+                return (
+                  <button
+                    key={`${label}-${idx}`}
+                    type="button"
+                    onClick={() => onSelectPage?.(idx)}
+                    onDoubleClick={() => {
+                      setEditingPageIdx(idx);
+                      setEditingPageName(label);
+                    }}
+                    className={`p-2 rounded-[2px] border flex flex-col items-center gap-1.5 cursor-pointer transition-colors ${
+                      isActive
+                        ? isDark
+                          ? 'bg-[#0078d7]/25 border-[#00a8ff]'
+                          : 'bg-[#e5f1fb] border-[#00a8ff]'
+                        : isDark
+                          ? 'bg-[#46494f] border-[#5f646d] hover:border-[#00a8ff]/70'
+                          : 'bg-white border-zinc-200 hover:border-[#00a8ff]/70'
+                    }`}
+                  >
+                    <div
+                      style={{ width: `${dims.w}px`, height: `${dims.h}px` }}
+                      className={`bg-white border overflow-hidden ${
+                        isActive ? 'border-[#00a8ff]' : 'border-[#c8ccd4]'
+                      }`}
+                    >
+                      {thumb && (
+                        <img
+                          src={thumb}
+                          alt={label}
+                          draggable={false}
+                          className="w-full h-full object-contain pointer-events-none"
+                        />
+                      )}
+                    </div>
+                    <span
+                      className={`text-[11px] truncate max-w-full ${
+                        isActive ? 'font-bold' : 'font-normal'
+                      }`}
+                    >
+                      {label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : pagesViewMode === 'compact' ? (
+            <div>
+              {filteredPages.map(({ idx, label }) => {
+                const isActive = idx === activePageIndex;
+                return (
+                  <button
+                    key={`${label}-${idx}`}
+                    type="button"
+                    onClick={() => onSelectPage?.(idx)}
+                    onDoubleClick={() => {
+                      setEditingPageIdx(idx);
+                      setEditingPageName(label);
+                    }}
+                    className={`w-full px-3 py-2 flex items-center gap-2.5 border-b text-left cursor-pointer transition-colors ${
+                      isDark ? 'border-[#555961]' : 'border-[#e6e8ec]'
+                    } ${
+                      isActive
+                        ? isDark
+                          ? 'bg-[#0078d7]/25 text-white font-bold'
+                          : 'bg-[#e8f2fc] text-zinc-950 font-bold'
+                        : isDark
+                          ? 'text-zinc-200 hover:bg-white/5'
+                          : 'text-zinc-800 hover:bg-zinc-50'
+                    }`}
+                  >
+                    <div
+                      className={`w-3.5 h-4 border bg-white shrink-0 ${
+                        isActive ? 'border-[#00a8ff]' : 'border-zinc-400'
+                      }`}
+                    />
+                    {editingPageIdx === idx ? (
+                      <input
+                        autoFocus
+                        type="text"
+                        value={editingPageName}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setEditingPageName(e.target.value)}
+                        onBlur={() => commitInlineRename(idx)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') commitInlineRename(idx);
+                          if (e.key === 'Escape') setEditingPageIdx(null);
+                        }}
+                        className={`flex-1 min-w-0 px-1 py-0.5 text-[11px] font-normal border rounded-[1px] outline-none ${inputCls}`}
+                      />
+                    ) : (
+                      <span className="truncate">{label}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            /* Default: List View with Proportional Thumbnails (matches attached reference screenshot!) */
+            <div>
+              {filteredPages.map(({ pg, idx, label }) => {
+                const isActive = idx === activePageIndex;
+                const dims = getThumbDims(pg, 44, 58);
+                const thumb = pageThumbnails[idx];
+                return (
+                  <div
+                    key={`${label}-${idx}`}
+                    onClick={() => onSelectPage?.(idx)}
+                    onDoubleClick={() => {
+                      setEditingPageIdx(idx);
+                      setEditingPageName(label);
+                    }}
+                    title={`${label} (${pg.preset} • ${pg.width}×${pg.height}px) — Double-click to rename`}
+                    className={`w-full px-4 py-2 flex items-center gap-3.5 border-b cursor-pointer transition-colors ${
+                      isDark ? 'border-[#545861]' : 'border-[#e0e3e8]'
+                    } ${
+                      isActive
+                        ? isDark
+                          ? 'bg-[#0078d7]/25 text-white'
+                          : 'bg-[#e8f2fc] text-zinc-950'
+                        : isDark
+                          ? 'text-zinc-200 hover:bg-white/5'
+                          : 'text-zinc-900 hover:bg-[#f6f8fb]'
+                    }`}
+                  >
+                    {/* Crisp White Proportional Page Thumbnail */}
+                    <div
+                      style={{ width: `${dims.w}px`, height: `${dims.h}px` }}
+                      className={`bg-white border shrink-0 overflow-hidden ${
+                        isActive
+                          ? isDark
+                            ? 'border-[#00a8ff]'
+                            : 'border-[#c4ccd6]'
+                          : isDark
+                            ? 'border-[#6d727c]'
+                            : 'border-[#d0d4dc]'
+                      }`}
+                    >
+                      {thumb && (
+                        <img
+                          src={thumb}
+                          alt={label}
+                          draggable={false}
+                          className="w-full h-full object-contain pointer-events-none select-none bg-white"
+                        />
+                      )}
+                    </div>
+
+                    {/* Page Label (Bold when active) */}
+                    {editingPageIdx === idx ? (
+                      <input
+                        autoFocus
+                        type="text"
+                        value={editingPageName}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setEditingPageName(e.target.value)}
+                        onBlur={() => commitInlineRename(idx)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') commitInlineRename(idx);
+                          if (e.key === 'Escape') setEditingPageIdx(null);
+                        }}
+                        className={`flex-1 min-w-0 px-1.5 py-0.5 text-[12px] font-normal border rounded-[1px] outline-none ${inputCls}`}
+                      />
+                    ) : (
+                      <span
+                        className={`text-[12.5px] truncate ${
+                          isActive ? 'font-bold' : 'font-normal'
+                        }`}
+                      >
+                        {label}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -841,6 +1338,49 @@ export const ExtendedWindowDockers: React.FC<ExtendedWindowDockersProps> = ({
               className={`flex-1 py-1 border rounded underline ${properties.underline ? 'bg-[#0078d7] text-white border-[#0078d7]' : btnCls}`}
             >
               U
+            </button>
+          </div>
+          <div className="pt-2 mt-2 border-t border-zinc-300/60 dark:border-zinc-700 space-y-1.5">
+            <div className="font-semibold text-[11px] opacity-80">Curve &amp; Path</div>
+            <button
+              type="button"
+              disabled={!selectedObject}
+              onClick={() => onTextAction?.('curve_to_text')}
+              className={`w-full py-1.5 px-2.5 border rounded text-left font-medium disabled:opacity-40 cursor-pointer disabled:cursor-default ${btnCls}`}
+            >
+              Curve to Text...
+            </button>
+            <button
+              type="button"
+              disabled={!selectedObject}
+              onClick={() => onTextAction?.('fit_to_path')}
+              className={`w-full py-1.5 px-2.5 border rounded text-left disabled:opacity-40 cursor-pointer disabled:cursor-default ${btnCls}`}
+            >
+              Fit Text to Path
+            </button>
+            <button
+              type="button"
+              disabled={!selectedObject}
+              onClick={() => onTextAction?.('straighten')}
+              className={`w-full py-1.5 px-2.5 border rounded text-left disabled:opacity-40 cursor-pointer disabled:cursor-default ${btnCls}`}
+            >
+              Straighten Text
+            </button>
+            <button
+              type="button"
+              disabled={!selectedObject}
+              onClick={() => (onTextAction ? onTextAction('convert_to_curves') : onConvertToCurves?.())}
+              className={`w-full py-1.5 px-2.5 border rounded text-left disabled:opacity-40 cursor-pointer disabled:cursor-default ${btnCls}`}
+            >
+              Convert to Curves (Ctrl+Q)
+            </button>
+            <button
+              type="button"
+              disabled={!selectedObject}
+              onClick={() => onTextAction?.('make_text_editable')}
+              className={`w-full py-1.5 px-2.5 border rounded text-left disabled:opacity-40 cursor-pointer disabled:cursor-default ${btnCls}`}
+            >
+              Make Text Editable
             </button>
           </div>
         </div>
