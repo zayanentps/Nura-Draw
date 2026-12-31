@@ -1,15 +1,17 @@
 import React from 'react';
-import { Lightbulb, MousePointer, Move, Square, Type, Magnet, HelpCircle, Scissors, Copy, Layers } from 'lucide-react';
+import { Lightbulb, BookOpen, HelpCircle } from 'lucide-react';
 import { ThemeMode, ToolType } from '../../types';
 
 interface HintsDockerProps {
   theme?: ThemeMode;
   activeTool?: ToolType;
+  onOpenUserGuide?: () => void;
 }
 
 export const HintsDocker: React.FC<HintsDockerProps> = ({
   theme = 'light',
   activeTool = 'pick',
+  onOpenUserGuide,
 }) => {
   const isDark = theme === 'dark';
 
@@ -273,6 +275,17 @@ export const HintsDocker: React.FC<HintsDockerProps> = ({
         <Lightbulb className="w-4 h-4 text-amber-500" />
         <span className="font-semibold text-sm">{hint.title}</span>
       </div>
+
+      {onOpenUserGuide && (
+        <button
+          type="button"
+          onClick={onOpenUserGuide}
+          className="w-full flex items-center justify-center gap-2 px-3 py-1.5 rounded bg-[#0078d7] hover:bg-[#0069bd] text-white text-xs font-medium cursor-pointer transition shadow-xs"
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          <span>Read Complete User Guide</span>
+        </button>
+      )}
 
       <p className={`leading-relaxed text-[11.5px] ${isDark ? 'text-zinc-200' : 'text-zinc-600'}`}>
         {hint.desc}

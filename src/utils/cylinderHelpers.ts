@@ -1,5 +1,6 @@
 import * as fabric from 'fabric';
 import { disableObjectCaching, ensureObjectId } from './canvasHelpers';
+import { applyVectorCylinder, isPureVectorWarpTarget } from './vectorEffectWarp';
 
 export type CylinderMode = 'horizontal' | 'vertical';
 
@@ -216,9 +217,9 @@ async function getSourceCanvasForTarget(
   if (!sourceDataUrl) {
     sourceDataUrl = target.toDataURL({
       format: 'png',
-      multiplier: 1,
+      multiplier: 2,
       withoutShadow: true,
-      enableRetinaScaling: false,
+      enableRetinaScaling: true,
     });
   }
 
@@ -243,6 +244,9 @@ export async function applyCylinderParamsToTarget(
   rawParams: Partial<CylinderParams>
 ): Promise<fabric.FabricObject> {
   const params = sanitizeCylinderParams(rawParams);
+  if (isPureVectorWarpTarget(target)) {
+    return applyVectorCylinder(canvas, target, params);
+  }
   const existingFlight = inFlightConversion.get(target);
   if (existingFlight) {
     const resolved = await existingFlight;

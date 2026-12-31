@@ -243,6 +243,13 @@ import {
   getMetallicPreviewCss,
   getPresetDefaultConfig,
 } from '../utils/metallicEffect';
+import { DistortPropertyBar, type DistortActionPatch } from './DistortPropertyBar';
+import { EnvelopePropertyBar, type EnvelopeActionPatch } from './EnvelopePropertyBar';
+import { TransparencyPropertyBar, type TransparencyActionPatch } from './TransparencyPropertyBar';
+import { InteractiveFillPropertyBar } from './InteractiveFillPropertyBar';
+import { DEFAULT_DISTORT_PARAMS, type DistortParams } from '../utils/distortEngine';
+import { DEFAULT_TRANSPARENCY_PARAMS, type TransparencyParams } from '../utils/transparencyEngine';
+import { DEFAULT_INTERACTIVE_FILL_CONFIG, type InteractiveFillConfig } from '../utils/interactiveFillEngine';
 
 interface NuraTopPanelProps {
   documentName: string;
@@ -257,6 +264,8 @@ interface NuraTopPanelProps {
   canPaste?: boolean;
   theme: ThemeMode;
   onOpenSettings: () => void;
+  onOpenUserGuide?: (section?: 'getting_started' | 'files_export' | 'pages_spreads' | 'toolbox' | 'curves_shaping' | 'text_curves' | 'objects_align' | 'color_fills' | 'effects_adjust' | 'snapping_guides' | 'dockers' | 'macros' | 'parametric_3d' | 'settings_shortcuts') => void;
+  onOpenShortcutSettings?: () => void;
   onOpenPageSetup?: () => void;
   onAddPage?: () => void;
   onToggleTheme: () => void;
@@ -426,6 +435,8 @@ interface NuraTopPanelProps {
   useHyphenation?: boolean;
   showTextFrames?: boolean;
   onTextAction?: (action: string, payload?: any) => void;
+  onTextScriptAction?: (action: 'original' | 'numerator' | 'denominator' | 'remove_numerator' | 'remove_denominator' | 'remove_all') => void;
+  activeTextScriptMode?: 'normal' | 'numerator' | 'denominator';
   // Effects Menu actions matching effect_tab_19a41bcd.jpg
   onEffectAction?: (action: string, payload?: any) => void;
   // QR Code Generator
@@ -525,21 +536,24 @@ interface NuraTopPanelProps {
     commit?: boolean
   ) => void;
   // Interactive Envelope parameter updates
-  onUpdateEnvelope?: (
-    patch: {
-      presetId?: string;
-      mode?: EnvelopeMode;
-      mirrorOpposite?: boolean;
-      reset?: boolean;
-      remove?: boolean;
-    },
-    commit?: boolean
-  ) => void;
+  hasCopiedEnvelope?: boolean;
+  onUpdateEnvelope?: (patch: EnvelopeActionPatch, commit?: boolean) => void;
   // Interactive Block Shadow parameter updates
   onUpdateBlockShadow?: (
     patch: Partial<BlockShadowParams> & { remove?: boolean },
     commit?: boolean
   ) => void;
+  // Interactive Distort parameter updates
+  distortParams?: DistortParams;
+  hasCopiedDistort?: boolean;
+  onUpdateDistort?: (patch: DistortActionPatch, commit?: boolean) => void;
+  // Interactive Transparency parameter updates
+  transparencyParams?: TransparencyParams;
+  hasCopiedTransparency?: boolean;
+  onUpdateTransparency?: (patch: TransparencyActionPatch, commit?: boolean) => void;
+  // Interactive Fill (Gradient) parameter updates
+  interactiveFillConfig?: InteractiveFillConfig;
+  onUpdateInteractiveFill?: (cfg: InteractiveFillConfig, commit?: boolean) => void;
   // 3D Modeling Studio tab, menu & top-ribbon integration
   is3DTabOpen?: boolean;
   show3DModelingTab?: boolean;
@@ -580,6 +594,8 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   canPaste,
   theme,
   onOpenSettings,
+  onOpenUserGuide,
+  onOpenShortcutSettings,
   onOpenPageSetup,
   onAddPage,
   onToggleTheme,
@@ -747,6 +763,8 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   useHyphenation = false,
   showTextFrames = false,
   onTextAction,
+  onTextScriptAction,
+  activeTextScriptMode = 'normal',
   onEffectAction,
   onOpenQrCode,
   onOpenRandomFiller,
@@ -791,8 +809,17 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   onUpdateContour,
   onUpdateBlend,
   onUpdateExtrude,
+  hasCopiedEnvelope = false,
   onUpdateEnvelope,
   onUpdateBlockShadow,
+  distortParams,
+  hasCopiedDistort = false,
+  onUpdateDistort,
+  transparencyParams,
+  hasCopiedTransparency = false,
+  onUpdateTransparency,
+  interactiveFillConfig,
+  onUpdateInteractiveFill,
   is3DTabOpen = true,
   show3DModelingTab = false,
   onOpen3DModeling,
@@ -1071,6 +1098,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
   const isCropTool = ['crop', 'knife', 'virtual_segment_delete', 'eraser'].includes(activeTool);
   const isSmartFillTool = activeTool === 'smart_fill';
   const isTransparencyTool = activeTool === 'transparency';
+  const isGradientTool = activeTool === 'gradient';
   const isEyedropperTool = activeTool === 'eyedropper';
   const isZoomTool = activeTool === 'zoom' || activeTool === 'pan';
   const canShape = canShapeSelection(selectedObject);
@@ -1138,7 +1166,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
       >
         <div className="flex items-center gap-2 min-w-0">
           <img
-            src="/assets/aistudio/file_icon_4603f4b9.png"
+            src="./assets/aistudio/file_icon_4603f4b9.png"
             alt="NuraDRAW"
             className="w-4 h-4 object-contain shrink-0"
             draggable={false}
@@ -1302,7 +1330,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                                   <span className="flex items-center gap-1.5 min-w-0">
                                     <span className="text-[10px] font-mono opacity-60 w-4 text-right shrink-0">{idx + 1}.</span>
                                     <img
-                                      src="/assets/aistudio/file_icon_4603f4b9.png"
+                                      src="./assets/aistudio/file_icon_4603f4b9.png"
                                       alt=""
                                       className="w-3.5 h-3.5 object-contain shrink-0"
                                       draggable={false}
@@ -8097,29 +8125,43 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               {/* Help Dropdown Menu */}
               {activeMenu === 'help' && item.key === 'help' && (
                 <ViewportDropdown
-                  className={`absolute left-0 top-full mt-0.5 w-60 rounded-xs shadow-xl py-1 z-50 text-xs ${
+                  className={`absolute left-0 top-full mt-0.5 w-64 rounded-xs shadow-xl py-1 z-50 text-xs ${
                     isDark ? 'bg-[#4e5157] border border-[#6a6e77] text-zinc-100' : 'bg-[#f5f5f7] border border-[#a1a5ab] text-zinc-800'
                   }`}
                   onClick={() => setActiveMenu(null)}
                 >
                   <button
+                    onClick={() => (onOpenUserGuide ? onOpenUserGuide('getting_started') : onToggleDocker('hints'))}
+                    className="w-full text-left px-3 py-1.5 hover:bg-[#0078d7] hover:text-white flex justify-between items-center font-medium"
+                  >
+                    <span>NuraDraw Complete User Guide</span>
+                    <span className="font-mono text-[10px] opacity-70">Docs</span>
+                  </button>
+                  <button
+                    onClick={() => (onOpenUserGuide ? onOpenUserGuide('settings_shortcuts') : onToggleDocker('hints'))}
+                    className="w-full text-left px-3 py-1.5 hover:bg-[#0078d7] hover:text-white flex justify-between items-center"
+                  >
+                    <span>NuraDraw Shortcuts Reference</span>
+                  </button>
+                  <button
+                    onClick={() => (onOpenShortcutSettings ? onOpenShortcutSettings() : onOpenSettings())}
+                    className="w-full text-left px-3 py-1.5 hover:bg-[#0078d7] hover:text-white flex justify-between items-center"
+                  >
+                    <span>Customize Short Keys...</span>
+                    <span className="font-mono text-[10px] opacity-70">Ctrl+J</span>
+                  </button>
+                  <button
+                    onClick={() => (onOpenUserGuide ? onOpenUserGuide('snapping_guides') : onToggleDocker('hints'))}
+                    className="w-full text-left px-3 py-1.5 hover:bg-[#0078d7] hover:text-white flex justify-between items-center"
+                  >
+                    <span>Snapping &amp; Snapping Engine Guide</span>
+                  </button>
+                  <button
                     onClick={() => onToggleDocker('hints')}
                     className="w-full text-left px-3 py-1.5 hover:bg-[#0078d7] hover:text-white flex justify-between items-center"
                   >
-                    <span>TraceDraw User Guide</span>
+                    <span>Quick Tool Hints Docker</span>
                     <span className="font-mono text-[10px] opacity-70">F1</span>
-                  </button>
-                  <button
-                    onClick={() => onToggleDocker('hints')}
-                    className="w-full text-left px-3 py-1.5 hover:bg-[#0078d7] hover:text-white flex justify-between items-center"
-                  >
-                    <span>NuraDraw Shortcuts</span>
-                  </button>
-                  <button
-                    onClick={() => onToggleDocker('hints')}
-                    className="w-full text-left px-3 py-1.5 hover:bg-[#0078d7] hover:text-white flex justify-between items-center"
-                  >
-                    <span>Snapping & Snapping Engine Guide</span>
                   </button>
                   <div className={`h-px my-1 ${isDark ? 'bg-zinc-700' : 'bg-zinc-300'}`} />
                   <div className="px-3 py-1.5 text-zinc-500 text-[10.5px]">
@@ -10054,112 +10096,25 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                   );
                 })()}
 
-                {activeTool === 'envelope' && (() => {
-                  const envCfg = (selectedObject as any)?.envelopeConfig as
-                    | { mode?: EnvelopeMode }
-                    | undefined;
-                  const hasEnvelope = !!envCfg;
-                  const envMode: EnvelopeMode =
-                    envCfg?.mode ?? properties.envelopeMode ?? DEFAULT_ENVELOPE_MODE;
-                  const mirrorOpposite = !!properties.envelopeMirror;
-
-                  return (
-                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                      {/* Presets */}
-                      <select
-                        value=""
-                        disabled={!selectedObject}
-                        onChange={(e) => {
-                          if (e.target.value) {
-                            onUpdateEnvelope?.({ presetId: e.target.value }, true);
-                          }
-                        }}
-                        className="h-6 px-1.5 bg-white text-zinc-900 border border-[#abadb3] rounded-xs text-[11px] cursor-pointer outline-none disabled:opacity-45"
-                        title="Apply Envelope Preset Shape"
-                      >
-                        <option value="">Presets...</option>
-                        {ENVELOPE_PRESETS.map((pr) => (
-                          <option key={pr.id} value={pr.id}>
-                            {pr.label}
-                          </option>
-                        ))}
-                      </select>
-
-                      {/* Envelope Curve Mode */}
-                      <div className="flex items-center border border-[#abadb3] rounded-xs overflow-hidden bg-white">
-                        {(
-                          [
-                            { id: 'straight', label: 'Straight' },
-                            { id: 'single_arc', label: 'Single Arc' },
-                            { id: 'double_arc', label: 'Double Arc' },
-                            { id: 'unconstrained', label: 'Unconstrained' },
-                          ] as { id: EnvelopeMode; label: string }[]
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => onUpdateEnvelope?.({ mode: opt.id }, true)}
-                            className={`h-6 px-2 text-[11px] cursor-pointer border-r last:border-r-0 border-[#d4d6dc] ${
-                              envMode === opt.id
-                                ? 'bg-[#0078d7] text-white font-semibold'
-                                : 'bg-white text-zinc-800 hover:bg-[#e5f1fb]'
-                            }`}
-                            title={`Envelope ${opt.label} mode`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      {/* Symmetric Mirror Toggle */}
-                      <button
-                        type="button"
-                        onClick={() => onUpdateEnvelope?.({ mirrorOpposite: !mirrorOpposite }, false)}
-                        className={`h-6 px-2 border rounded-xs text-[11px] cursor-pointer ${
-                          mirrorOpposite
-                            ? 'bg-[#0078d7] text-white border-[#0064b6] font-semibold'
-                            : 'bg-white text-zinc-800 border-[#abadb3] hover:bg-[#e5f1fb]'
-                        }`}
-                        title="Mirror opposite edge symmetrically while dragging nodes (or hold Shift)"
-                      >
-                        Mirror Opposite
-                      </button>
-
-                      {/* Reset */}
-                      <button
-                        type="button"
-                        disabled={!hasEnvelope}
-                        onClick={() => onUpdateEnvelope?.({ reset: true }, true)}
-                        className="h-6 px-2 bg-white border border-[#abadb3] hover:bg-[#e5f1fb] text-zinc-900 rounded-xs text-[11px] font-medium cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
-                        title="Reset Envelope cage to rectangular shape"
-                      >
-                        Reset
-                      </button>
-
-                      {/* Clear Envelope */}
-                      <button
-                        type="button"
-                        disabled={!hasEnvelope}
-                        onClick={() => onUpdateEnvelope?.({ remove: true }, true)}
-                        className="h-6 px-2 bg-white border border-[#abadb3] hover:bg-[#fee2e2] hover:border-[#dc2626] text-zinc-900 rounded-xs text-[11px] font-medium cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
-                        title="Clear Envelope warp from selected object"
-                      >
-                        Clear
-                      </button>
-                    </div>
-                  );
-                })()}
+                {activeTool === 'envelope' && (
+                  <EnvelopePropertyBar
+                    selectedObject={selectedObject}
+                    envelopeMode={properties.envelopeMode ?? DEFAULT_ENVELOPE_MODE}
+                    mirrorOpposite={Boolean(properties.envelopeMirror)}
+                    hasCopiedEnvelope={hasCopiedEnvelope}
+                    theme={theme}
+                    onUpdateEnvelope={(patch, commit) => onUpdateEnvelope?.(patch, commit)}
+                  />
+                )}
 
                 {activeTool === 'distort' && (
-                  <button
-                    onClick={() => {
-                      onEffectAction?.('filter', { category: 'Distort', effectName: 'ZigZag...' });
-                    }}
-                    className="px-2 h-6 bg-white border border-[#abadb3] hover:bg-[#e5f1fb] rounded-xs text-[11px] text-zinc-900 cursor-pointer shrink-0 font-medium"
-                    title="Open Interactive Effect Settings Dialog"
-                  >
-                    Effect Options...
-                  </button>
+                  <DistortPropertyBar
+                    selectedObject={selectedObject}
+                    distortParams={distortParams || DEFAULT_DISTORT_PARAMS}
+                    hasCopiedDistort={hasCopiedDistort}
+                    theme={theme}
+                    onUpdateDistort={(patch, commit) => onUpdateDistort?.(patch, commit)}
+                  />
                 )}
 
                 {activeTool === 'block_shadow' && (() => {
@@ -10978,33 +10933,24 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               Click inside any overlapping intersection or enclosed area to create a new filled object
             </span>
           </div>
+        ) : isGradientTool ? (
+          /* CorelDRAW-style Interactive Fill Tool Property Bar */
+          <InteractiveFillPropertyBar
+            selectedObject={selectedObject}
+            config={interactiveFillConfig || DEFAULT_INTERACTIVE_FILL_CONFIG}
+            theme={theme}
+            onUpdateConfig={onUpdateInteractiveFill || (() => {})}
+            onDone={() => onSelectTool?.('pick')}
+          />
         ) : isTransparencyTool ? (
-          /* Transparency Tool Property Bar */
-          <div className="flex items-center gap-2.5 w-full shrink-0">
-            <div className="flex items-center gap-1.5 pr-2.5 border-r border-[#c2c5cb] shrink-0">
-              <span className="inline-block w-3.5 h-3.5 rounded-xs border border-zinc-500 bg-gradient-to-br from-[#0078d7] to-transparent shrink-0" />
-              <span className="font-semibold text-[11px]">Transparency Tool</span>
-            </div>
-
-            <div className="flex items-center gap-2 pr-2.5 border-r border-[#c2c5cb] shrink-0">
-              <span className="text-[11px] opacity-80">Current Transparency:</span>
-              <span className="font-mono text-[11px] font-semibold px-1.5 py-0.5 bg-white border border-[#abadb3] rounded-xs text-zinc-900 min-w-[44px] text-center">
-                {Math.round((1 - (properties.opacity ?? 1)) * 100)}%
-              </span>
-            </div>
-
-            <button
-              onClick={() => onSelectTool?.('pick')}
-              className="h-6 px-2.5 bg-white border border-[#abadb3] hover:bg-[#e5f1fb] hover:border-[#0078d7] rounded-xs text-[11px] text-zinc-900 font-medium cursor-pointer shadow-2xs shrink-0"
-              title="Finish Transparency adjustment and switch to Pick Tool (Esc)"
-            >
-              Done (Pick)
-            </button>
-
-            <span className="ml-auto text-[10.5px] opacity-75 shrink-0">
-              Click any object on canvas to open the temporary transparency % box below it
-            </span>
-          </div>
+          /* CorelDRAW-style Transparency Tool Property Bar */
+          <TransparencyPropertyBar
+            selectedObject={selectedObject}
+            transparencyParams={transparencyParams || DEFAULT_TRANSPARENCY_PARAMS}
+            hasCopiedTransparency={hasCopiedTransparency}
+            theme={theme}
+            onUpdateTransparency={onUpdateTransparency || (() => {})}
+          />
         ) : isEyedropperTool ? (
           /* Color Eyedropper Property Bar */
           <div className="flex items-center gap-3 w-full shrink-0">
@@ -11483,6 +11429,34 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
                 }`}
               >
                 <Strikethrough className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() =>
+                  onTextScriptAction?.(activeTextScriptMode === 'numerator' ? 'remove_numerator' : 'numerator')
+                }
+                title="Superscript / Numerator"
+                className={`w-6 h-5 flex items-center justify-center rounded-xs text-[10.5px] font-semibold transition ${
+                  activeTextScriptMode === 'numerator'
+                    ? 'bg-[#00aeef] text-white'
+                    : 'text-zinc-700 hover:bg-zinc-200'
+                }`}
+              >
+                <span>x<sup className="text-[7.5px] leading-none">2</sup></span>
+              </button>
+              <button
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() =>
+                  onTextScriptAction?.(activeTextScriptMode === 'denominator' ? 'remove_denominator' : 'denominator')
+                }
+                title="Subscript / Denominator"
+                className={`w-6 h-5 flex items-center justify-center rounded-xs text-[10.5px] font-semibold transition ${
+                  activeTextScriptMode === 'denominator'
+                    ? 'bg-[#00aeef] text-white'
+                    : 'text-zinc-700 hover:bg-zinc-200'
+                }`}
+              >
+                <span>x<sub className="text-[7.5px] leading-none">2</sub></span>
               </button>
             </div>
 
@@ -13103,7 +13077,7 @@ export const NuraTopPanel: React.FC<NuraTopPanelProps> = ({
               }`}
             >
               <img
-                src="/assets/aistudio/file_icon_4603f4b9.png"
+                src="./assets/aistudio/file_icon_4603f4b9.png"
                 alt=""
                 className="w-3.5 h-3.5 object-contain shrink-0"
                 draggable={false}

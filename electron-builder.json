@@ -1,0 +1,54 @@
+{
+  "appId": "com.nuradraw.vectorstudio",
+  "productName": "NuraDraw",
+  "copyright": "Copyright © NuraDraw",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "electron/icon.png",
+    "package.json"
+  ],
+  "asar": true,
+  "fileAssociations": [
+    {
+      "ext": "ndr",
+      "name": "NuraDraw Document",
+      "description": "NuraDraw Vector Document",
+      "role": "Editor",
+      "icon": "electron/icon.png"
+    },
+    {
+      "ext": "cdr",
+      "name": "CorelDRAW Drawing",
+      "description": "CorelDRAW Vector File",
+      "role": "Editor"
+    },
+    {
+      "ext": "svg",
+      "name": "SVG Vector Graphic",
+      "role": "Editor"
+    }
+  ],
+  "win": {
+    "target": ["nsis", "portable"],
+    "icon": "electron/icon.png"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true
+  },
+  "mac": {
+    "category": "public.app-category.graphics-design",
+    "target": ["dmg"],
+    "icon": "electron/icon.png"
+  },
+  "linux": {
+    "category": "Graphics",
+    "target": ["AppImage"],
+    "icon": "electron/icon.png"
+  }
+}

@@ -9,7 +9,7 @@ export interface DesktopBridgeAPI {
     filename: string;
     data: ArrayBuffer;
     mimeType?: string;
-  }) => Promise<{ saved: boolean; filePath?: string }>;
+  }) => Promise<{ saved: boolean; canceled?: boolean; filePath?: string }>;
   onOpenFile?: (
     cb: (payload: { name: string; data: ArrayBuffer }) => void
   ) => (() => void) | void;
@@ -59,12 +59,14 @@ export function syncDesktopDirtyState(isDirty: boolean): void {
   window.electronAPI?.setDirty?.(isDirty);
 }
 
+export type DesktopSaveOutcome = 'saved' | 'canceled' | 'unavailable';
+
 export async function tryNativeDesktopSave(
   blob: Blob,
   filename: string
-): Promise<boolean> {
+): Promise<DesktopSaveOutcome> {
   if (typeof window === 'undefined' || !window.electronAPI?.saveFile) {
-    return false;
+    return 'unavailable';
   }
   try {
     const buffer = await blob.arrayBuffer();
@@ -73,10 +75,12 @@ export async function tryNativeDesktopSave(
       data: buffer,
       mimeType: blob.type || 'application/octet-stream',
     });
-    return Boolean(res?.saved);
+    if (res?.saved) return 'saved';
+    if (res?.canceled) return 'canceled';
+    return 'unavailable';
   } catch (err) {
     console.warn('Native desktop save failed, falling back to browser save:', err);
-    return false;
+    return 'unavailable';
   }
 }
 

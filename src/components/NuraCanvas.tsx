@@ -51,10 +51,19 @@ import {
   findNearestObjectSegment,
   formatDimensionValue,
   createConnectorObject,
-  applyDistortToObject,
   getObjectAnchorCoords,
   resolveOriginAxes,
 } from '../utils/canvasHelpers';
+import { applyLiveDistortion, DEFAULT_DISTORT_PARAMS, type DistortParams } from '../utils/distortEngine';
+import {
+  DEFAULT_INTERACTIVE_FILL_CONFIG,
+  applyInteractiveFillToTarget,
+  computeInteractiveFillAngleDeg,
+  extractInteractiveFillConfig,
+  getInteractiveFillHandlesScene,
+  sceneToInteractiveFillNorm,
+  type InteractiveFillConfig,
+} from '../utils/interactiveFillEngine';
 import { reflowLinkedTextsForPath } from '../utils/fitTextToPath';
 import { sliceObjectByLineSegment, cropObjectToRectTight } from '../utils/vectorSplit';
 import { collectObjectsInLassoPolygon, LassoPoint } from '../utils/lassoSelection';
@@ -1274,6 +1283,8 @@ interface NuraCanvasProps {
   onPlacePendingImport?: (spec: ImportPlacementSpec) => void;
   onCancelPendingImport?: () => void;
   onImportDroppedFile?: (file: File) => void;
+  interactiveFillConfig?: InteractiveFillConfig;
+  onInteractiveFillChange?: (cfg: InteractiveFillConfig) => void;
 }
 
 export const NuraCanvas: React.FC<NuraCanvasProps> = ({
@@ -1383,6 +1394,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
   onPlacePendingImport,
   onCancelPendingImport,
   onImportDroppedFile,
+  interactiveFillConfig,
+  onInteractiveFillChange,
 }) => {
   const paramPickModeRef = useRef<ParamPickMode>(paramPickMode);
   paramPickModeRef.current = paramPickMode;
@@ -2110,6 +2123,57 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     startPt: { x: number; y: number };
     didDrag: boolean;
   } | null>(null);
+  const swirlDragRef = useRef<{
+    target: fabric.FabricObject;
+    center: { x: number; y: number };
+    lastAngle: number;
+    accumulatedRad: number;
+    baseParams: DistortParams;
+    startPt: { x: number; y: number };
+    didOrbit: boolean;
+    lastAppliedDeg: number;
+    sourceTool: 'envelope' | 'distort';
+  } | null>(null);
+  const [swirlOverlay, setSwirlOverlay] = useState<{
+    center: { x: number; y: number };
+    cursor: { x: number; y: number };
+    radius: number;
+    rounds: number;
+    clockwise: boolean;
+  } | null>(null);
+
+  const [interactiveFillOverlay, setInteractiveFillOverlay] = useState<{
+    target: fabric.FabricObject;
+    config: InteractiveFillConfig;
+    activeHandle: 'start' | 'end' | 'mid' | null;
+  } | null>(null);
+  const interactiveFillOverlayRef = useRef(interactiveFillOverlay);
+  interactiveFillOverlayRef.current = interactiveFillOverlay;
+  const interactiveFillDragRef = useRef<{
+    target: fabric.FabricObject;
+    handle: 'start' | 'end' | 'mid' | 'draw';
+    config: InteractiveFillConfig;
+    startPt: { x: number; y: number };
+    didDrag: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (activeTool !== 'gradient') {
+      interactiveFillDragRef.current = null;
+      setInteractiveFillOverlay(null);
+      return;
+    }
+    const canvas = fabricRef.current;
+    const obj = interactiveFillOverlayRef.current?.target || canvas?.getActiveObject() || null;
+    if (obj && !(obj as any).isGuideline && !(obj as any).isDimension && obj.type !== 'activeselection') {
+      const cfg = extractInteractiveFillConfig(obj, interactiveFillConfig?.startColor || currentFill || '#00a651');
+      setInteractiveFillOverlay({
+        target: obj,
+        config: cfg,
+        activeHandle: null,
+      });
+    }
+  }, [activeTool, interactiveFillConfig, currentFill]);
 
   const syncEnvelopeOverlay = useCallback((obj: fabric.FabricObject | null) => {
     const canvas = fabricRef.current;
@@ -2822,6 +2886,78 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         canvas.forEachObject((obj) => obj.setCoords());
       }
       return originalHandleSelection(e);
+    };
+
+    const originalTransformObject = (canvas as any)._transformObject.bind(canvas);
+    (canvas as any)._transformObject = (e: any) => {
+      const t = (canvas as any)._currentTransform;
+      const init = t?.__nuraScaleInit as
+        | {
+            corner: string;
+            center: { x: number; y: number };
+            scaleX: number;
+            scaleY: number;
+            halfW: number;
+            halfH: number;
+            ux: number;
+            uy: number;
+            vx: number;
+            vy: number;
+            defaultOriginX: any;
+            defaultOriginY: any;
+          }
+        | undefined;
+      const target = t?.target as fabric.FabricObject | undefined;
+      const isShift = Boolean(e?.shiftKey || shiftKeyRef.current);
+
+      if (t && init && target && !target.group && !target.lockScalingX && !target.lockScalingY) {
+        if (isShift) {
+          t.originX = 'center';
+          t.originY = 'center';
+          t.shiftKey = true;
+          t.altKey = true;
+          // Ensure side handles don't switch to skew when Shift is held
+          const scenePoint = canvas.getScenePoint(e);
+          const dx = scenePoint.x - init.center.x;
+          const dy = scenePoint.y - init.center.y;
+          const projU = Math.abs(dx * init.ux + dy * init.uy);
+          const projV = Math.abs(dx * init.vx + dy * init.vy);
+
+          let ratio = 1;
+          if (init.corner === 'ml' || init.corner === 'mr') {
+            ratio = init.halfW > 0.25 ? projU / init.halfW : 1;
+          } else if (init.corner === 'mt' || init.corner === 'mb') {
+            ratio = init.halfH > 0.25 ? projV / init.halfH : 1;
+          } else {
+            const diagLenSq = init.halfW * init.halfW + init.halfH * init.halfH;
+            ratio = diagLenSq > 0.25 ? (projU * init.halfW + projV * init.halfH) / diagLenSq : 1;
+          }
+
+          const safeR = Math.max(0.01, Math.min(500, Number.isFinite(ratio) ? ratio : 1));
+          target.set({
+            scaleX: init.scaleX * safeR,
+            scaleY: init.scaleY * safeR,
+          });
+          target.setPositionByOrigin(
+            new fabric.Point(init.center.x, init.center.y),
+            'center',
+            'center'
+          );
+          target.setCoords();
+          t.actionPerformed = true;
+          canvas.fire('object:scaling', { e, transform: t, target, pointer: scenePoint } as any);
+          canvas.requestRenderAll();
+          return;
+        } else {
+          // Restore default opposite-edge origin when Shift is released mid-drag
+          if (t.originX === 'center' && t.originY === 'center' && !e?.altKey) {
+            t.originX = init.defaultOriginX;
+            t.originY = init.defaultOriginY;
+          }
+        }
+      }
+
+      return originalTransformObject(e);
     };
 
     fabricRef.current = canvas;
@@ -3557,6 +3693,10 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     if (activeTool !== 'envelope') {
       envelopeDragRef.current = null;
       setEnvelopeOverlay(null);
+    }
+    if (activeTool !== 'envelope' && activeTool !== 'distort') {
+      swirlDragRef.current = null;
+      setSwirlOverlay(null);
     }
     if (activeTool !== 'block_shadow') {
       blockShadowDragRef.current = null;
@@ -4742,23 +4882,90 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         return;
       }
 
-      // Interactive Gradient tool click
+      // Interactive Fill Tool (G): Drag across any object to draw fountain fill, or drag ■ start / ■ end / ◆ midpoint handles live
       if (activeTool === 'gradient') {
-        const target = opt.target;
-        if (target) {
-          const grad = new fabric.Gradient({
-            type: 'linear',
-            coords: { x1: 0, y1: 0, x2: target.width || 100, y2: target.height || 100 },
-            colorStops: [
-              { offset: 0, color: currentFill === 'transparent' ? '#00a651' : currentFill },
-              { offset: 1, color: '#fff200' },
-            ],
-          });
-          target.set('fill', grad);
-          canvas.renderAll();
-          socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+        (canvas as any)._currentTransform = null;
+        (canvas as any)._groupSelector = null;
+
+        const curOv = interactiveFillOverlayRef.current;
+        const hitTol = Math.max(10, 14 / curZoom);
+        if (curOv && curOv.config.mode !== 'none' && curOv.config.mode !== 'uniform') {
+          const hs = getInteractiveFillHandlesScene(curOv.target, curOv.config);
+          const checkList: { id: 'start' | 'end' | 'mid'; pt: { x: number; y: number } }[] = [
+            { id: 'start', pt: hs.start },
+            { id: 'end', pt: hs.end },
+            { id: 'mid', pt: hs.mid },
+          ];
+          for (const hItem of checkList) {
+            if (Math.hypot(pointer.x - hItem.pt.x, pointer.y - hItem.pt.y) <= hitTol) {
+              interactiveFillDragRef.current = {
+                target: curOv.target,
+                handle: hItem.id,
+                config: { ...curOv.config },
+                startPt: { x: pointer.x, y: pointer.y },
+                didDrag: false,
+              };
+              setInteractiveFillOverlay({
+                ...curOv,
+                activeHandle: hItem.id,
+              });
+              return;
+            }
+          }
         }
-        onSelectTool('pick');
+
+        const target = resolveEventTarget(canvas, evt, opt);
+        if (
+          target &&
+          !(target as any).isGuideline &&
+          !(target as any).isDimension &&
+          target.type !== 'activeselection'
+        ) {
+          target.set({
+            selectable: false,
+            hasControls: false,
+            hasBorders: false,
+            lockMovementX: true,
+            lockMovementY: true,
+          });
+          canvas.setActiveObject(target);
+          onSelectionChange(target);
+          const baseCfg = extractInteractiveFillConfig(
+            target,
+            currentFill && currentFill !== 'transparent' ? currentFill : '#00a651'
+          );
+          const startNorm = sceneToInteractiveFillNorm(target, pointer.x, pointer.y);
+          interactiveFillDragRef.current = {
+            target,
+            handle: 'draw',
+            config: {
+              ...baseCfg,
+              mode:
+                baseCfg.mode === 'none' || baseCfg.mode === 'uniform'
+                  ? 'linear'
+                  : baseCfg.mode,
+              startX: startNorm.nx,
+              startY: startNorm.ny,
+              endX: baseCfg.endX,
+              endY: baseCfg.endY,
+            },
+            startPt: { x: pointer.x, y: pointer.y },
+            didDrag: false,
+          };
+          setInteractiveFillOverlay({
+            target,
+            config: baseCfg,
+            activeHandle: null,
+          });
+          onInteractiveFillChange?.(baseCfg);
+          canvas.requestRenderAll();
+        } else {
+          interactiveFillDragRef.current = null;
+          setInteractiveFillOverlay(null);
+          canvas.discardActiveObject();
+          onSelectionChange(null);
+          canvas.requestRenderAll();
+        }
         return;
       }
 
@@ -6380,20 +6587,48 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         return;
       }
 
-      // Distort Tool
+      // Distort Tool: click or drag circularly around object center to wind Twister vortex live
       if (activeTool === 'distort') {
+        (canvas as any)._currentTransform = null;
+        (canvas as any)._groupSelector = null;
         const target = resolveEventTarget(canvas, evt, opt);
-        if (target) {
-          const distorted = applyDistortToObject(canvas, target, 'push_pull', 18);
-          onSelectionChange(distorted);
-          onCanvasModified?.();
-          socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+        if (
+          target &&
+          !(target as any).isGuideline &&
+          !(target as any).isDimension &&
+          target.type !== 'activeselection'
+        ) {
+          const existingCfg = (target as any).distortConfig;
+          const baseParams: DistortParams = existingCfg?.params
+            ? { ...existingCfg.params }
+            : { ...DEFAULT_DISTORT_PARAMS, mode: 'twister', twisterRotations: 0, twisterDegrees: 90 };
+          const center = existingCfg?.origCenter || {
+            x: target.getCenterPoint().x,
+            y: target.getCenterPoint().y,
+          };
+          const sign = baseParams.twisterClockwise ? 1 : -1;
+          const baseRad = existingCfg?.params
+            ? (((Math.max(0, baseParams.twisterRotations) * 360 + baseParams.twisterDegrees) * Math.PI) / 180) * sign
+            : 0;
+          const startAng = Math.atan2(pointer.y - center.y, pointer.x - center.x);
+          swirlDragRef.current = {
+            target,
+            center,
+            lastAngle: startAng,
+            accumulatedRad: baseRad,
+            baseParams: { ...baseParams, mode: 'twister' },
+            startPt: { x: pointer.x, y: pointer.y },
+            didOrbit: false,
+            lastAppliedDeg: Math.round((baseRad * 180) / Math.PI),
+            sourceTool: 'distort',
+          };
+          canvas.setActiveObject(target);
+          onSelectionChange(target);
         }
-        onSelectTool('pick');
         return;
       }
 
-      // Interactive 8-Node Envelope Tool: Drag corner □ or edge midpoint ○ handles to warp vector paths
+      // Interactive 8-Node Envelope Tool: Drag corner □ / edge ○ handles to warp cage, OR drag circularly inside object body to swirl!
       if (activeTool === 'envelope') {
         (canvas as any)._currentTransform = null;
         (canvas as any)._groupSelector = null;
@@ -6459,9 +6694,36 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             envelopeMode: cfg.mode || DEFAULT_ENVELOPE_MODE,
           });
           syncEnvelopeOverlay(rawTarget);
+
+          // Arm circular swirl drag on object body (triggers only once user drags past threshold)
+          const existingDist = (rawTarget as any).distortConfig;
+          const baseParams: DistortParams = existingDist?.params
+            ? { ...existingDist.params, mode: 'twister' }
+            : { ...DEFAULT_DISTORT_PARAMS, mode: 'twister', twisterRotations: 0, twisterDegrees: 0 };
+          const center = existingDist?.origCenter || {
+            x: rawTarget.getCenterPoint().x,
+            y: rawTarget.getCenterPoint().y,
+          };
+          const sign = baseParams.twisterClockwise ? 1 : -1;
+          const baseRad = existingDist?.params
+            ? (((Math.max(0, baseParams.twisterRotations) * 360 + baseParams.twisterDegrees) * Math.PI) / 180) * sign
+            : 0;
+          swirlDragRef.current = {
+            target: rawTarget,
+            center,
+            lastAngle: Math.atan2(pointer.y - center.y, pointer.x - center.x),
+            accumulatedRad: baseRad,
+            baseParams,
+            startPt: { x: pointer.x, y: pointer.y },
+            didOrbit: false,
+            lastAppliedDeg: Math.round((baseRad * 180) / Math.PI),
+            sourceTool: 'envelope',
+          };
           canvas.requestRenderAll();
         } else {
           envelopeDragRef.current = null;
+          swirlDragRef.current = null;
+          setSwirlOverlay(null);
           setEnvelopeOverlay(null);
           canvas.discardActiveObject();
           onSelectionChange(null);
@@ -8089,6 +8351,121 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         return;
       }
 
+      // Interactive Fill Live Handle / Draw Drag
+      if (activeTool === 'gradient' && interactiveFillDragRef.current) {
+        (canvas as any)._currentTransform = null;
+        const st = interactiveFillDragRef.current;
+        const dist = Math.hypot(pointer.x - st.startPt.x, pointer.y - st.startPt.y);
+        if (!st.didDrag && dist < 3 / curZoom) {
+          return;
+        }
+        st.didDrag = true;
+
+        let nextCfg: InteractiveFillConfig = { ...st.config };
+        if (st.handle === 'start') {
+          const n = sceneToInteractiveFillNorm(st.target, pointer.x, pointer.y);
+          nextCfg.startX = n.nx;
+          nextCfg.startY = n.ny;
+        } else if (st.handle === 'end' || st.handle === 'draw') {
+          const n = sceneToInteractiveFillNorm(st.target, pointer.x, pointer.y);
+          nextCfg.endX = n.nx;
+          nextCfg.endY = n.ny;
+        } else if (st.handle === 'mid') {
+          const hs = getInteractiveFillHandlesScene(st.target, nextCfg);
+          const vx = hs.end.x - hs.start.x;
+          const vy = hs.end.y - hs.start.y;
+          const lenSq = vx * vx + vy * vy;
+          if (lenSq > 1) {
+            const proj = ((pointer.x - hs.start.x) * vx + (pointer.y - hs.start.y) * vy) / lenSq;
+            nextCfg.midpoint = Math.round(Math.max(5, Math.min(95, proj * 100)));
+          }
+        }
+        st.config = nextCfg;
+        applyInteractiveFillToTarget(canvas, st.target, nextCfg);
+        setInteractiveFillOverlay({
+          target: st.target,
+          config: nextCfg,
+          activeHandle: st.handle === 'draw' ? 'end' : st.handle,
+        });
+        onInteractiveFillChange?.(nextCfg);
+        const angle = computeInteractiveFillAngleDeg(nextCfg);
+        setCadHud({
+          x: pointer.x,
+          y: pointer.y,
+          text: `Fill (${nextCfg.mode}) · ${angle}° · Mid ${Math.round(nextCfg.midpoint)}%`,
+        });
+        return;
+      }
+
+      // Cumulative Circular Swirl Drag (in both Distort and Envelope body drag)
+      if ((activeTool === 'distort' || activeTool === 'envelope') && swirlDragRef.current) {
+        (canvas as any)._currentTransform = null;
+        const st = swirlDragRef.current;
+        const dragDist = Math.hypot(pointer.x - st.startPt.x, pointer.y - st.startPt.y);
+        if (!st.didOrbit && dragDist < 6 / curZoom) {
+          return;
+        }
+        st.didOrbit = true;
+
+        const radFromCenter = Math.hypot(pointer.x - st.center.x, pointer.y - st.center.y);
+        const curAngle = Math.atan2(pointer.y - st.center.y, pointer.x - st.center.x);
+        if (radFromCenter > 4 / curZoom) {
+          let delta = curAngle - st.lastAngle;
+          if (delta > Math.PI) delta -= Math.PI * 2;
+          if (delta < -Math.PI) delta += Math.PI * 2;
+          // Clamp total to +/- 10 full turns so geometry stays crisp & fast
+          const maxRad = Math.PI * 2 * 10;
+          st.accumulatedRad = Math.max(-maxRad, Math.min(maxRad, st.accumulatedRad + delta));
+          st.lastAngle = curAngle;
+        }
+
+        const totalDegSigned = (st.accumulatedRad * 180) / Math.PI;
+        const absDeg = Math.abs(totalDegSigned);
+        const clockwise = totalDegSigned >= 0;
+        const rotations = Math.min(10, Math.floor(absDeg / 360));
+        const degrees = Math.round(absDeg % 360) % 360;
+        const roundsDisplay = (absDeg / 360).toFixed(2);
+
+        setSwirlOverlay({
+          center: st.center,
+          cursor: { x: pointer.x, y: pointer.y },
+          radius: Math.max(18, radFromCenter),
+          rounds: absDeg / 360,
+          clockwise,
+        });
+
+        setCadHud({
+          x: pointer.x,
+          y: pointer.y,
+          text: `Swirl · ${clockwise ? 'CW' : 'CCW'} · ${roundsDisplay} rounds (${Math.round(absDeg)}°)`,
+        });
+
+        // Rebuild path smoothly when angle changes by >= 2°
+        if (Math.abs(Math.round(totalDegSigned) - st.lastAppliedDeg) >= 2 && absDeg >= 4) {
+          st.lastAppliedDeg = Math.round(totalDegSigned);
+          const nextParams: DistortParams = {
+            ...st.baseParams,
+            mode: 'twister',
+            twisterClockwise: clockwise,
+            twisterRotations: rotations,
+            twisterDegrees: degrees,
+          };
+          const distorted = applyLiveDistortion(canvas, st.target, nextParams);
+          if (st.sourceTool === 'envelope') {
+            distorted.set({
+              selectable: false,
+              hasControls: false,
+              hasBorders: false,
+              lockMovementX: true,
+              lockMovementY: true,
+            });
+            setEnvelopeOverlay(null);
+          }
+          st.target = distorted;
+        }
+        return;
+      }
+
       // Interactive Block Shadow drag (from object or tip handle ■)
       if (activeTool === 'block_shadow' && blockShadowDragRef.current) {
         (canvas as any)._currentTransform = null;
@@ -9280,6 +9657,64 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         return;
       }
 
+      // Finalize Interactive Fill Live Drag
+      if (activeTool === 'gradient' && interactiveFillDragRef.current) {
+        const st = interactiveFillDragRef.current;
+        interactiveFillDragRef.current = null;
+        setCadHud(null);
+        if (st.didDrag) {
+          applyInteractiveFillToTarget(canvas, st.target, st.config);
+          setInteractiveFillOverlay({
+            target: st.target,
+            config: st.config,
+            activeHandle: null,
+          });
+          onInteractiveFillChange?.(st.config);
+          onSelectionChange(st.target);
+          onCanvasModified?.();
+          socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+        }
+        return;
+      }
+
+      // Finalize Circular Swirl Drag (in Distort or Envelope tool)
+      if ((activeTool === 'distort' || activeTool === 'envelope') && swirlDragRef.current) {
+        const st = swirlDragRef.current;
+        swirlDragRef.current = null;
+        setSwirlOverlay(null);
+        setCadHud(null);
+        if (st.didOrbit) {
+          const totalDegSigned = (st.accumulatedRad * 180) / Math.PI;
+          const absDeg = Math.abs(totalDegSigned);
+          if (absDeg >= 4) {
+            const finalParams: DistortParams = {
+              ...st.baseParams,
+              mode: 'twister',
+              twisterClockwise: totalDegSigned >= 0,
+              twisterRotations: Math.min(10, Math.floor(absDeg / 360)),
+              twisterDegrees: Math.round(absDeg % 360) % 360,
+            };
+            const finalObj = applyLiveDistortion(canvas, st.target, finalParams);
+            canvas.setActiveObject(finalObj);
+            onSelectionChange(finalObj);
+            if (st.sourceTool === 'envelope') {
+              syncEnvelopeOverlay(finalObj);
+            }
+            onCanvasModified?.();
+            socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+          }
+        } else if (st.sourceTool === 'distort') {
+          // Single click with Distort tool applies the current/default distortion
+          const existingCfg = (st.target as any).distortConfig?.params;
+          const nextParams = existingCfg || { ...DEFAULT_DISTORT_PARAMS };
+          const distorted = applyLiveDistortion(canvas, st.target, nextParams);
+          onSelectionChange(distorted);
+          onCanvasModified?.();
+          socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+        }
+        return;
+      }
+
       // Finalize Interactive Block Shadow drag (or apply default on single click if none)
       if (activeTool === 'block_shadow' && blockShadowDragRef.current) {
         const st = blockShadowDragRef.current;
@@ -10416,7 +10851,17 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
           onSelectTool('pick');
         } else if (activeTool === 'envelope') {
           envelopeDragRef.current = null;
+          swirlDragRef.current = null;
+          setSwirlOverlay(null);
           setEnvelopeOverlay(null);
+          onSelectTool('pick');
+        } else if (activeTool === 'distort') {
+          swirlDragRef.current = null;
+          setSwirlOverlay(null);
+          onSelectTool('pick');
+        } else if (activeTool === 'gradient') {
+          interactiveFillDragRef.current = null;
+          setInteractiveFillOverlay(null);
           onSelectTool('pick');
         } else if (activeTool === 'block_shadow') {
           blockShadowDragRef.current = null;
@@ -10658,8 +11103,9 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
     });
 
     const cornersMap = getCornersAnchor([tl, tr, br, bl]);
+    const isShiftHeld = Boolean(e.e?.shiftKey || shiftKeyRef.current);
     const isCentered =
-      e.transform?.originX === 'center' && e.transform?.originY === 'center';
+      isShiftHeld || (e.transform?.originX === 'center' && e.transform?.originY === 'center');
 
     const handleSpecMap: Record<
       string,
@@ -10804,22 +11250,36 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
 
     const curSpanU = (spec.pt.x - anchor.x) * ux + (spec.pt.y - anchor.y) * uy;
     const curSpanV = (spec.pt.x - anchor.x) * vx + (spec.pt.y - anchor.y) * vy;
-    const shiftProportional =
-      Boolean(e.e?.shiftKey || shiftKeyRef.current) && spec.sx && spec.sy && Boolean(direct2D);
+    const shiftProportional = isShiftHeld;
 
     let updated = false;
 
-    if (shiftProportional && direct2D) {
-      const newSpanU = (direct2D.x - anchor.x) * ux + (direct2D.y - anchor.y) * uy;
-      const newSpanV = (direct2D.x - anchor.x) * vx + (direct2D.y - anchor.y) * vy;
+    if (shiftProportional) {
       const candRatios: { ratio: number; err: number }[] = [];
-      if (Math.abs(curSpanU) > 0.25 && Math.sign(curSpanU) === Math.sign(newSpanU) && Math.abs(newSpanU) > 0.25) {
-        const r = newSpanU / curSpanU;
-        candRatios.push({ ratio: r, err: Math.abs(curSpanV * r - newSpanV) });
-      }
-      if (Math.abs(curSpanV) > 0.25 && Math.sign(curSpanV) === Math.sign(newSpanV) && Math.abs(newSpanV) > 0.25) {
-        const r = newSpanV / curSpanV;
-        candRatios.push({ ratio: r, err: Math.abs(curSpanU * r - newSpanU) });
+      if (spec.sx && spec.sy && direct2D) {
+        const newSpanU = (direct2D.x - anchor.x) * ux + (direct2D.y - anchor.y) * uy;
+        const newSpanV = (direct2D.x - anchor.x) * vx + (direct2D.y - anchor.y) * vy;
+        if (Math.abs(curSpanU) > 0.25 && Math.sign(curSpanU) === Math.sign(newSpanU) && Math.abs(newSpanU) > 0.25) {
+          const r = newSpanU / curSpanU;
+          candRatios.push({ ratio: r, err: Math.abs(curSpanV * r - newSpanV) });
+        }
+        if (Math.abs(curSpanV) > 0.25 && Math.sign(curSpanV) === Math.sign(newSpanV) && Math.abs(newSpanV) > 0.25) {
+          const r = newSpanV / curSpanV;
+          candRatios.push({ ratio: r, err: Math.abs(curSpanU * r - newSpanU) });
+        }
+      } else {
+        if (spec.sx && snapTargetX) {
+          const newSpanU = (snapTargetX.x - anchor.x) * ux + (snapTargetX.y - anchor.y) * uy;
+          if (Math.abs(curSpanU) > 0.25 && Math.sign(curSpanU) === Math.sign(newSpanU) && Math.abs(newSpanU) > 0.25) {
+            candRatios.push({ ratio: newSpanU / curSpanU, err: 0 });
+          }
+        }
+        if (spec.sy && snapTargetY) {
+          const newSpanV = (snapTargetY.x - anchor.x) * vx + (snapTargetY.y - anchor.y) * vy;
+          if (Math.abs(curSpanV) > 0.25 && Math.sign(curSpanV) === Math.sign(newSpanV) && Math.abs(newSpanV) > 0.25) {
+            candRatios.push({ ratio: newSpanV / curSpanV, err: 0 });
+          }
+        }
       }
       candRatios.sort((a, b) => a.err - b.err);
       if (candRatios.length > 0 && Number.isFinite(candRatios[0].ratio) && candRatios[0].ratio > 0.01) {
@@ -10934,7 +11394,38 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
         pickDownMetaRef.current.hadTransformCorner = true;
       }
       const t = opt?.transform;
-      if (!t || t.action !== 'rotate' || !t.target || (t.target as any).isGuideline) return;
+      if (!t || !t.target || (t.target as any).isGuideline) return;
+      const scaleCorners = ['tl', 'tr', 'br', 'bl', 'mt', 'mb', 'ml', 'mr'];
+      if (t.corner && scaleCorners.includes(t.corner) && !t.target.group) {
+        const target = t.target as fabric.FabricObject;
+        const dim = target._getTransformedDimensions();
+        const centerPt = target.getCenterPoint();
+        const angleRad = ((target.angle || 0) * Math.PI) / 180;
+        const defaultOrigin = (canvas as any)._getOriginFromCorner?.(target, t.corner) || {
+          x: t.originX,
+          y: t.originY,
+        };
+        t.__nuraScaleInit = {
+          corner: t.corner,
+          center: { x: centerPt.x, y: centerPt.y },
+          scaleX: target.scaleX || 1,
+          scaleY: target.scaleY || 1,
+          halfW: Math.max(0.25, Math.abs(dim.x) / 2),
+          halfH: Math.max(0.25, Math.abs(dim.y) / 2),
+          ux: Math.cos(angleRad),
+          uy: Math.sin(angleRad),
+          vx: -Math.sin(angleRad),
+          vy: Math.cos(angleRad),
+          defaultOriginX: defaultOrigin.x,
+          defaultOriginY: defaultOrigin.y,
+        };
+        if (opt?.e?.shiftKey || shiftKeyRef.current) {
+          t.originX = 'center';
+          t.originY = 'center';
+        }
+        return;
+      }
+      if (t.action !== 'rotate') return;
       const centeredKey = (canvas as any).centeredKey;
       const altCentered = centeredKey && opt?.e?.[centeredKey];
       if (altCentered) return;
@@ -11970,6 +12461,8 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
             (activeTool === 'blend' && blendOverlay) ||
             (activeTool === 'extrude' && extrudeOverlay) ||
             (activeTool === 'envelope' && envelopeOverlay) ||
+            swirlOverlay ||
+            (activeTool === 'gradient' && interactiveFillOverlay) ||
             (activeTool === 'block_shadow' && blockShadowOverlay) ||
             activePolarGuide ||
             selectionTrackingVector ||
@@ -13435,6 +13928,135 @@ export const NuraCanvas: React.FC<NuraCanvasProps> = ({
                         <line x1={4} y1={-4} x2={-4} y2={4} stroke="#0f172a" strokeWidth="1.8" strokeLinecap="round" />
                       </g>
                     )}
+                  </g>
+                );
+              })()}
+
+              {/* Interactive Fill (G) On-Canvas Vector Handles (Start ■, End ■, Midpoint ◆, Dashed Line) */}
+              {activeTool === 'gradient' &&
+                interactiveFillOverlay &&
+                interactiveFillOverlay.config.mode !== 'none' &&
+                interactiveFillOverlay.config.mode !== 'uniform' && (() => {
+                  const hs = getInteractiveFillHandlesScene(
+                    interactiveFillOverlay.target,
+                    interactiveFillOverlay.config
+                  );
+                  const sx = pan.x + hs.start.x * zoomLevel;
+                  const sy = pan.y + hs.start.y * zoomLevel;
+                  const ex = pan.x + hs.end.x * zoomLevel;
+                  const ey = pan.y + hs.end.y * zoomLevel;
+                  const mx = pan.x + hs.mid.x * zoomLevel;
+                  const my = pan.y + hs.mid.y * zoomLevel;
+                  return (
+                    <g>
+                      <line
+                        x1={sx}
+                        y1={sy}
+                        x2={ex}
+                        y2={ey}
+                        stroke="#ffffff"
+                        strokeWidth="3"
+                        strokeOpacity="0.8"
+                      />
+                      <line
+                        x1={sx}
+                        y1={sy}
+                        x2={ex}
+                        y2={ey}
+                        stroke="#1f2937"
+                        strokeWidth="1.4"
+                        strokeDasharray="4 3"
+                      />
+                      {/* Midpoint slider handle */}
+                      <rect
+                        x={mx - 4.5}
+                        y={my - 4.5}
+                        width={9}
+                        height={9}
+                        fill="#ffffff"
+                        stroke={interactiveFillOverlay.activeHandle === 'mid' ? '#0078d7' : '#111827'}
+                        strokeWidth="1.6"
+                        transform={`rotate(45 ${mx} ${my})`}
+                      />
+                      {/* Start color square */}
+                      <rect
+                        x={sx - 7}
+                        y={sy - 7}
+                        width={14}
+                        height={14}
+                        rx={1}
+                        fill={interactiveFillOverlay.config.startColor}
+                        stroke="#ffffff"
+                        strokeWidth="2.5"
+                      />
+                      <rect
+                        x={sx - 7}
+                        y={sy - 7}
+                        width={14}
+                        height={14}
+                        rx={1}
+                        fill="none"
+                        stroke={interactiveFillOverlay.activeHandle === 'start' ? '#0078d7' : '#111827'}
+                        strokeWidth="1.2"
+                      />
+                      {/* End color square */}
+                      <rect
+                        x={ex - 7}
+                        y={ey - 7}
+                        width={14}
+                        height={14}
+                        rx={1}
+                        fill={interactiveFillOverlay.config.endColor}
+                        stroke="#ffffff"
+                        strokeWidth="2.5"
+                      />
+                      <rect
+                        x={ex - 7}
+                        y={ey - 7}
+                        width={14}
+                        height={14}
+                        rx={1}
+                        fill="none"
+                        stroke={interactiveFillOverlay.activeHandle === 'end' ? '#0078d7' : '#111827'}
+                        strokeWidth="1.2"
+                      />
+                    </g>
+                  );
+                })()}
+
+              {/* Live Circular Swirl Orbit Ring & Center Crosshair Overlay */}
+              {swirlOverlay && (() => {
+                const cx = pan.x + swirlOverlay.center.x * zoomLevel;
+                const cy = pan.y + swirlOverlay.center.y * zoomLevel;
+                const px = pan.x + swirlOverlay.cursor.x * zoomLevel;
+                const py = pan.y + swirlOverlay.cursor.y * zoomLevel;
+                const r = Math.max(12, swirlOverlay.radius * zoomLevel);
+                return (
+                  <g>
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={r}
+                      fill="none"
+                      stroke="#00a2ed"
+                      strokeWidth="1.25"
+                      strokeDasharray="5 4"
+                      opacity="0.85"
+                    />
+                    <line
+                      x1={cx}
+                      y1={cy}
+                      x2={px}
+                      y2={py}
+                      stroke="#00a2ed"
+                      strokeWidth="1.1"
+                      strokeDasharray="3 3"
+                      opacity="0.7"
+                    />
+                    <circle cx={cx} cy={cy} r={4} fill="#00a2ed" stroke="#ffffff" strokeWidth="1.5" />
+                    <line x1={cx - 8} y1={cy} x2={cx + 8} y2={cy} stroke="#0078d7" strokeWidth="1" />
+                    <line x1={cx} y1={cy - 8} x2={cx} y2={cy + 8} stroke="#0078d7" strokeWidth="1" />
+                    <circle cx={px} cy={py} r={3.5} fill="#ffffff" stroke="#0078d7" strokeWidth="1.5" />
                   </g>
                 );
               })()}

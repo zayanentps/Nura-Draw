@@ -1,5 +1,6 @@
 import * as fabric from 'fabric';
 import { disableObjectCaching, ensureObjectId } from './canvasHelpers';
+import { applyVectorSphere, isPureVectorWarpTarget } from './vectorEffectWarp';
 
 export type SphereOptimize = 'speed' | 'quality';
 
@@ -219,9 +220,9 @@ async function getSourceCanvasForTarget(
   if (!sourceDataUrl) {
     sourceDataUrl = target.toDataURL({
       format: 'png',
-      multiplier: 1,
+      multiplier: 2,
       withoutShadow: true,
-      enableRetinaScaling: false,
+      enableRetinaScaling: true,
     });
   }
 
@@ -246,6 +247,9 @@ export async function applySphereParamsToTarget(
   rawParams: Partial<SphereParams>
 ): Promise<fabric.FabricObject> {
   const params = sanitizeSphereParams(rawParams);
+  if (isPureVectorWarpTarget(target)) {
+    return applyVectorSphere(canvas, target, params);
+  }
   const existingFlight = inFlightConversion.get(target);
   if (existingFlight) {
     const resolved = await existingFlight;

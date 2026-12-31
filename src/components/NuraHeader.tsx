@@ -101,7 +101,7 @@ export const NuraHeader: React.FC<NuraHeaderProps> = ({
           {/* NuraDraw Style Icon Brand */}
           <div className="flex items-center space-x-1.5 cursor-pointer" onClick={() => setActiveMenu(null)}>
             <img
-              src="/assets/aistudio/file_icon_4603f4b9.png"
+              src="./assets/aistudio/file_icon_4603f4b9.png"
               alt="Nuradraw"
               className="w-5 h-5 object-contain shrink-0"
               draggable={false}

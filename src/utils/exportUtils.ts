@@ -212,9 +212,13 @@ export async function saveBlobToChosenLocation(
   filename: string,
   fileHandle?: any | null,
   dirHandle?: any | null
-): Promise<'file_handle' | 'dir_handle' | 'download'> {
-  if (await tryNativeDesktopSave(blob, filename)) {
+): Promise<'file_handle' | 'dir_handle' | 'download' | 'canceled'> {
+  const nativeOutcome = await tryNativeDesktopSave(blob, filename);
+  if (nativeOutcome === 'saved') {
     return 'file_handle';
+  }
+  if (nativeOutcome === 'canceled') {
+    return 'canceled';
   }
   if (fileHandle && typeof fileHandle.createWritable === 'function') {
     const writable = await fileHandle.createWritable();
@@ -548,64 +552,39 @@ function buildDxfString(
     if (obj.type === 'path') {
       const pathObj = obj as fabric.Path;
       const offset = pathObj.pathOffset || { x: 0, y: 0 };
-      const cmds = pathObj.path || [];
+      const cmds = expandPathToBasicSegments(pathObj.path || []);
       let subPts: Array<{ x: number; y: number }> = [];
-      let curX = 0;
-      let curY = 0;
-      let startX = 0;
-      let startY = 0;
 
       const pushLocal = (lx: number, ly: number) => {
         subPts.push(toCadPoint(new fabric.Point(lx - offset.x, ly - offset.y), worldM));
       };
 
-      for (const cmd of cmds) {
-        const op = String(cmd[0] || '');
-        if (op === 'M') {
+      for (const seg of cmds) {
+        if (seg.type === 'M') {
           if (subPts.length >= 2) emitLwPolyline(subPts, false, aci);
           subPts = [];
-          curX = Number(cmd[1]);
-          curY = Number(cmd[2]);
-          startX = curX;
-          startY = curY;
-          pushLocal(curX, curY);
-        } else if (op === 'L') {
-          curX = Number(cmd[1]);
-          curY = Number(cmd[2]);
-          pushLocal(curX, curY);
-        } else if (op === 'Q') {
-          const cx = Number(cmd[1]);
-          const cy = Number(cmd[2]);
-          const ex = Number(cmd[3]);
-          const ey = Number(cmd[4]);
-          for (let s = 1; s <= 10; s++) {
-            const t = s / 10;
-            const mt = 1 - t;
-            pushLocal(mt * mt * curX + 2 * mt * t * cx + t * t * ex, mt * mt * curY + 2 * mt * t * cy + t * t * ey);
-          }
-          curX = ex;
-          curY = ey;
-        } else if (op === 'C') {
-          const x1 = Number(cmd[1]);
-          const y1 = Number(cmd[2]);
-          const x2 = Number(cmd[3]);
-          const y2 = Number(cmd[4]);
-          const ex = Number(cmd[5]);
-          const ey = Number(cmd[6]);
+          pushLocal(seg.x, seg.y);
+        } else if (seg.type === 'L') {
+          pushLocal(seg.x, seg.y);
+        } else if (seg.type === 'C') {
           for (let s = 1; s <= 12; s++) {
             const t = s / 12;
             const mt = 1 - t;
-            const px = mt * mt * mt * curX + 3 * mt * mt * t * x1 + 3 * mt * t * t * x2 + t * t * t * ex;
-            const py = mt * mt * mt * curY + 3 * mt * mt * t * y1 + 3 * mt * t * t * y2 + t * t * t * ey;
+            const px =
+              mt * mt * mt * seg.x0 +
+              3 * mt * mt * t * seg.x1 +
+              3 * mt * t * t * seg.x2 +
+              t * t * t * seg.x3;
+            const py =
+              mt * mt * mt * seg.y0 +
+              3 * mt * mt * t * seg.y1 +
+              3 * mt * t * t * seg.y2 +
+              t * t * t * seg.y3;
             pushLocal(px, py);
           }
-          curX = ex;
-          curY = ey;
-        } else if (op === 'Z' || op === 'z') {
+        } else if (seg.type === 'Z') {
           if (subPts.length >= 2) emitLwPolyline(subPts, true, aci);
           subPts = [];
-          curX = startX;
-          curY = startY;
         }
       }
       if (subPts.length >= 2) emitLwPolyline(subPts, false, aci);
@@ -772,6 +751,221 @@ function mapPdfFontStyle(weight?: string | number, style?: string): 'normal' | '
   return 'normal';
 }
 
+type BasicPathSegment =
+  | { type: 'M'; x: number; y: number }
+  | { type: 'L'; x: number; y: number }
+  | { type: 'C'; x0: number; y0: number; x1: number; y1: number; x2: number; y2: number; x3: number; y3: number }
+  | { type: 'Z' };
+
+/**
+ * Converts SVG/Fabric path commands (M/L/H/V/C/S/Q/T/A/Z) into pure M/L/C/Z segments
+ * so SVG, PDF, EPS, AI, and DXF exports preserve every curve and arc accurately.
+ */
+function expandPathToBasicSegments(cmds: readonly any[][]): BasicPathSegment[] {
+  const out: BasicPathSegment[] = [];
+  let curX = 0;
+  let curY = 0;
+  let startX = 0;
+  let startY = 0;
+  let lastCpX = 0;
+  let lastCpY = 0;
+  let lastOp = '';
+
+  const pushCubicFromQuad = (qx: number, qy: number, ex: number, ey: number) => {
+    const x1 = curX + (2 / 3) * (qx - curX);
+    const y1 = curY + (2 / 3) * (qy - curY);
+    const x2 = ex + (2 / 3) * (qx - ex);
+    const y2 = ey + (2 / 3) * (qy - ey);
+    out.push({ type: 'C', x0: curX, y0: curY, x1, y1, x2, y2, x3: ex, y3: ey });
+    lastCpX = qx;
+    lastCpY = qy;
+    curX = ex;
+    curY = ey;
+  };
+
+  const pushArcAsCubics = (
+    rxIn: number,
+    ryIn: number,
+    xAxisRotDeg: number,
+    largeArcFlag: number,
+    sweepFlag: number,
+    ex: number,
+    ey: number
+  ) => {
+    let rx = Math.abs(rxIn);
+    let ry = Math.abs(ryIn);
+    if (rx === 0 || ry === 0 || (curX === ex && curY === ey)) {
+      out.push({ type: 'L', x: ex, y: ey });
+      curX = ex;
+      curY = ey;
+      return;
+    }
+    const phi = (xAxisRotDeg * Math.PI) / 180;
+    const cosPhi = Math.cos(phi);
+    const sinPhi = Math.sin(phi);
+    const dx2 = (curX - ex) / 2;
+    const dy2 = (curY - ey) / 2;
+    const x1p = cosPhi * dx2 + sinPhi * dy2;
+    const y1p = -sinPhi * dx2 + cosPhi * dy2;
+    let rxSq = rx * rx;
+    let rySq = ry * ry;
+    const x1pSq = x1p * x1p;
+    const y1pSq = y1p * y1p;
+    const lam = x1pSq / rxSq + y1pSq / rySq;
+    if (lam > 1) {
+      const s = Math.sqrt(lam);
+      rx *= s;
+      ry *= s;
+      rxSq = rx * rx;
+      rySq = ry * ry;
+    }
+    const sign = largeArcFlag === sweepFlag ? -1 : 1;
+    const num = Math.max(0, rxSq * rySq - rxSq * y1pSq - rySq * x1pSq);
+    const den = rxSq * y1pSq + rySq * x1pSq || 1e-12;
+    const coef = sign * Math.sqrt(num / den);
+    const cxp = coef * ((rx * y1p) / ry);
+    const cyp = coef * ((-ry * x1p) / rx);
+    const cx = cosPhi * cxp - sinPhi * cyp + (curX + ex) / 2;
+    const cy = sinPhi * cxp + cosPhi * cyp + (curY + ey) / 2;
+
+    const vecAng = (ux: number, uy: number, vx: number, vy: number) => {
+      const dot = ux * vx + uy * vy;
+      const len = Math.hypot(ux, uy) * Math.hypot(vx, vy) || 1;
+      const a = Math.acos(Math.max(-1, Math.min(1, dot / len)));
+      return ux * vy - uy * vx < 0 ? -a : a;
+    };
+    const theta1 = vecAng(1, 0, (x1p - cxp) / rx, (y1p - cyp) / ry);
+    let dTheta = vecAng((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry);
+    if (!sweepFlag && dTheta > 0) dTheta -= Math.PI * 2;
+    if (sweepFlag && dTheta < 0) dTheta += Math.PI * 2;
+
+    const segments = Math.max(1, Math.ceil(Math.abs(dTheta) / (Math.PI / 2)));
+    const segDelta = dTheta / segments;
+    const alpha = (4 / 3) * Math.tan(segDelta / 4);
+    let prevX = curX;
+    let prevY = curY;
+
+    for (let i = 0; i < segments; i++) {
+      const t1 = theta1 + i * segDelta;
+      const t2 = t1 + segDelta;
+      const cos1 = Math.cos(t1);
+      const sin1 = Math.sin(t1);
+      const cos2 = Math.cos(t2);
+      const sin2 = Math.sin(t2);
+
+      const cp1pX = rx * (cos1 - alpha * sin1);
+      const cp1pY = ry * (sin1 + alpha * cos1);
+      const cp2pX = rx * (cos2 + alpha * sin2);
+      const cp2pY = ry * (sin2 - alpha * cos2);
+      const epX = rx * cos2;
+      const epY = ry * sin2;
+
+      const x1 = cosPhi * cp1pX - sinPhi * cp1pY + cx;
+      const y1 = sinPhi * cp1pX + cosPhi * cp1pY + cy;
+      const x2 = cosPhi * cp2pX - sinPhi * cp2pY + cx;
+      const y2 = sinPhi * cp2pX + cosPhi * cp2pY + cy;
+      const x3 = i === segments - 1 ? ex : cosPhi * epX - sinPhi * epY + cx;
+      const y3 = i === segments - 1 ? ey : sinPhi * epX + cosPhi * epY + cy;
+
+      out.push({ type: 'C', x0: prevX, y0: prevY, x1, y1, x2, y2, x3, y3 });
+      prevX = x3;
+      prevY = y3;
+    }
+    curX = ex;
+    curY = ey;
+  };
+
+  for (const cmd of cmds) {
+    if (!Array.isArray(cmd) || cmd.length === 0) continue;
+    const rawOp = String(cmd[0] || '');
+    const up = rawOp.toUpperCase();
+    const isRel = rawOp !== up;
+    if (up === 'M') {
+      const x = Number(cmd[1]) + (isRel ? curX : 0);
+      const y = Number(cmd[2]) + (isRel ? curY : 0);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      curX = x;
+      curY = y;
+      startX = x;
+      startY = y;
+      out.push({ type: 'M', x, y });
+    } else if (up === 'L') {
+      const x = Number(cmd[1]) + (isRel ? curX : 0);
+      const y = Number(cmd[2]) + (isRel ? curY : 0);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      curX = x;
+      curY = y;
+      out.push({ type: 'L', x, y });
+    } else if (up === 'H') {
+      const x = Number(cmd[1]) + (isRel ? curX : 0);
+      if (!Number.isFinite(x)) continue;
+      curX = x;
+      out.push({ type: 'L', x, y: curY });
+    } else if (up === 'V') {
+      const y = Number(cmd[1]) + (isRel ? curY : 0);
+      if (!Number.isFinite(y)) continue;
+      curY = y;
+      out.push({ type: 'L', x: curX, y });
+    } else if (up === 'C') {
+      const x1 = Number(cmd[1]) + (isRel ? curX : 0);
+      const y1 = Number(cmd[2]) + (isRel ? curY : 0);
+      const x2 = Number(cmd[3]) + (isRel ? curX : 0);
+      const y2 = Number(cmd[4]) + (isRel ? curY : 0);
+      const x3 = Number(cmd[5]) + (isRel ? curX : 0);
+      const y3 = Number(cmd[6]) + (isRel ? curY : 0);
+      if (![x1, y1, x2, y2, x3, y3].every(Number.isFinite)) continue;
+      out.push({ type: 'C', x0: curX, y0: curY, x1, y1, x2, y2, x3, y3 });
+      lastCpX = x2;
+      lastCpY = y2;
+      curX = x3;
+      curY = y3;
+    } else if (up === 'S') {
+      const reflX = lastOp === 'C' || lastOp === 'S' ? 2 * curX - lastCpX : curX;
+      const reflY = lastOp === 'C' || lastOp === 'S' ? 2 * curY - lastCpY : curY;
+      const x2 = Number(cmd[1]) + (isRel ? curX : 0);
+      const y2 = Number(cmd[2]) + (isRel ? curY : 0);
+      const x3 = Number(cmd[3]) + (isRel ? curX : 0);
+      const y3 = Number(cmd[4]) + (isRel ? curY : 0);
+      if (![reflX, reflY, x2, y2, x3, y3].every(Number.isFinite)) continue;
+      out.push({ type: 'C', x0: curX, y0: curY, x1: reflX, y1: reflY, x2, y2, x3, y3 });
+      lastCpX = x2;
+      lastCpY = y2;
+      curX = x3;
+      curY = y3;
+    } else if (up === 'Q') {
+      const qx = Number(cmd[1]) + (isRel ? curX : 0);
+      const qy = Number(cmd[2]) + (isRel ? curY : 0);
+      const ex = Number(cmd[3]) + (isRel ? curX : 0);
+      const ey = Number(cmd[4]) + (isRel ? curY : 0);
+      if (![qx, qy, ex, ey].every(Number.isFinite)) continue;
+      pushCubicFromQuad(qx, qy, ex, ey);
+    } else if (up === 'T') {
+      const qx = lastOp === 'Q' || lastOp === 'T' ? 2 * curX - lastCpX : curX;
+      const qy = lastOp === 'Q' || lastOp === 'T' ? 2 * curY - lastCpY : curY;
+      const ex = Number(cmd[1]) + (isRel ? curX : 0);
+      const ey = Number(cmd[2]) + (isRel ? curY : 0);
+      if (![qx, qy, ex, ey].every(Number.isFinite)) continue;
+      pushCubicFromQuad(qx, qy, ex, ey);
+    } else if (up === 'A') {
+      const rx = Number(cmd[1]);
+      const ry = Number(cmd[2]);
+      const rot = Number(cmd[3]) || 0;
+      const large = Number(cmd[4]) ? 1 : 0;
+      const sweep = Number(cmd[5]) ? 1 : 0;
+      const ex = Number(cmd[6]) + (isRel ? curX : 0);
+      const ey = Number(cmd[7]) + (isRel ? curY : 0);
+      if (![rx, ry, ex, ey].every(Number.isFinite)) continue;
+      pushArcAsCubics(rx, ry, rot, large, sweep, ex, ey);
+    } else if (up === 'Z') {
+      out.push({ type: 'Z' });
+      curX = startX;
+      curY = startY;
+    }
+    lastOp = up;
+  }
+  return out;
+}
+
 function emitFabricObjectPathToPdf(
   pdf: jsPDF,
   obj: fabric.FabricObject,
@@ -872,71 +1066,25 @@ function emitFabricObjectPathToPdf(
     if (!cmds || cmds.length === 0) return { emitted: false, isOpenLine: false };
     const ox = (obj as any).pathOffset?.x || 0;
     const oy = (obj as any).pathOffset?.y || 0;
-    let curX = 0;
-    let curY = 0;
-    let startX = 0;
-    let startY = 0;
+    const segments = expandPathToBasicSegments(cmds);
     let hasCmd = false;
 
-    for (const cmd of cmds) {
-      const op = String(cmd[0]);
-      const up = op.toUpperCase();
-      if (up === 'M') {
-        curX = Number(cmd[1]);
-        curY = Number(cmd[2]);
-        startX = curX;
-        startY = curY;
-        pdf.moveTo(...tx(curX - ox, curY - oy));
+    for (const seg of segments) {
+      if (seg.type === 'M') {
+        pdf.moveTo(...tx(seg.x - ox, seg.y - oy));
         hasCmd = true;
-      } else if (up === 'L') {
-        curX = Number(cmd[1]);
-        curY = Number(cmd[2]);
-        pdf.lineTo(...tx(curX - ox, curY - oy));
+      } else if (seg.type === 'L') {
+        pdf.lineTo(...tx(seg.x - ox, seg.y - oy));
         hasCmd = true;
-      } else if (up === 'H') {
-        curX = Number(cmd[1]);
-        pdf.lineTo(...tx(curX - ox, curY - oy));
-        hasCmd = true;
-      } else if (up === 'V') {
-        curY = Number(cmd[1]);
-        pdf.lineTo(...tx(curX - ox, curY - oy));
-        hasCmd = true;
-      } else if (up === 'C') {
-        const x1 = Number(cmd[1]);
-        const y1 = Number(cmd[2]);
-        const x2 = Number(cmd[3]);
-        const y2 = Number(cmd[4]);
-        const x3 = Number(cmd[5]);
-        const y3 = Number(cmd[6]);
+      } else if (seg.type === 'C') {
         pdf.curveTo(
-          ...tx(x1 - ox, y1 - oy),
-          ...tx(x2 - ox, y2 - oy),
-          ...tx(x3 - ox, y3 - oy)
+          ...tx(seg.x1 - ox, seg.y1 - oy),
+          ...tx(seg.x2 - ox, seg.y2 - oy),
+          ...tx(seg.x3 - ox, seg.y3 - oy)
         );
-        curX = x3;
-        curY = y3;
         hasCmd = true;
-      } else if (up === 'Q') {
-        const cx = Number(cmd[1]);
-        const cy = Number(cmd[2]);
-        const x = Number(cmd[3]);
-        const y = Number(cmd[4]);
-        const cp1x = curX + (2 / 3) * (cx - curX);
-        const cp1y = curY + (2 / 3) * (cy - curY);
-        const cp2x = x + (2 / 3) * (cx - x);
-        const cp2y = y + (2 / 3) * (cy - y);
-        pdf.curveTo(
-          ...tx(cp1x - ox, cp1y - oy),
-          ...tx(cp2x - ox, cp2y - oy),
-          ...tx(x - ox, y - oy)
-        );
-        curX = x;
-        curY = y;
-        hasCmd = true;
-      } else if (up === 'Z') {
+      } else if (seg.type === 'Z') {
         pdf.close();
-        curX = startX;
-        curY = startY;
       }
     }
     return { emitted: hasCmd, isOpenLine: false };
@@ -1004,11 +1152,35 @@ function renderFabricObjectToPdf(
 
   const grayscale = settings.outputColor === 'Grayscale';
 
-  // Groups & ActiveSelections: recursively render child vector objects with composed matrix
+  // Groups & ActiveSelections: recursively render child vector objects (preserving vector PowerClip clipPaths)
   if (obj.type === 'group' || obj.type === 'activeselection') {
-    const children = (obj as fabric.Group).getObjects?.() || [];
-    for (const child of children) {
-      renderFabricObjectToPdf(pdf, child, bounds, marginPt, settings, effectiveOpacity);
+    const clipObj = obj.clipPath;
+    if (clipObj) {
+      pdf.saveGraphicsState();
+      const parentM = obj.calcTransformMatrix(false);
+      const clipM = clipObj.absolutePositioned
+        ? clipObj.calcTransformMatrix(false)
+        : fabric.util.multiplyTransformMatrices(parentM, clipObj.calcOwnMatrix());
+      const clipTx = (lx: number, ly: number): [number, number] => [
+        marginPt + (clipM[0] * lx + clipM[2] * ly + clipM[4] - bounds.left) * PX_TO_PT,
+        marginPt + (clipM[1] * lx + clipM[3] * ly + clipM[5] - bounds.top) * PX_TO_PT,
+      ];
+      const clipRes = emitFabricObjectPathToPdf(pdf, clipObj as fabric.FabricObject, clipTx);
+      if (clipRes.emitted) {
+        if ((clipObj as any).fillRule === 'evenodd') pdf.clipEvenOdd();
+        else pdf.clip();
+        pdf.discardPath();
+      }
+    }
+    try {
+      const children = (obj as fabric.Group).getObjects?.() || [];
+      for (const child of children) {
+        renderFabricObjectToPdf(pdf, child, bounds, marginPt, settings, effectiveOpacity);
+      }
+    } finally {
+      if (clipObj) {
+        pdf.restoreGraphicsState();
+      }
     }
     return;
   }
@@ -1330,7 +1502,7 @@ export function buildPdfBlob(
     title: filename.replace(/\.pdf$/i, ''),
     author: settings.author || 'user',
     keywords: settings.keywords || '',
-    creator: `TraceDraw (${settings.compatibility})`,
+    creator: `NuraDraw (${settings.compatibility})`,
   });
 
   const grayscale = settings.outputColor === 'Grayscale';
@@ -1438,7 +1610,7 @@ export async function exportWithSettings(
   fileHandle?: any | null,
   dirHandle?: any | null,
   extraNdrData?: NdrProjectExtraData
-): Promise<'file_handle' | 'dir_handle' | 'download'> {
+): Promise<'file_handle' | 'dir_handle' | 'download' | 'canceled'> {
   const bounds = getExportBounds(canvas, pageConfig, settings);
   const grayscale = settings.outputColor === 'Grayscale';
   const requestedMult = Math.max(0.5, Math.min(MAX_EXPORT_MULTIPLIER, settings.colorDpi / BASE_CSS_DPI));
@@ -1450,8 +1622,8 @@ export async function exportWithSettings(
     blob = buildPdfBlob(canvas, pageConfig, filename, settings);
   } else if (format.kind === 'json') {
     const projectData = {
-      appName: 'TraceDraw',
-      version: '1.0',
+      appName: 'NuraDraw',
+      version: '2.0',
       createdAt: new Date().toISOString(),
       author: settings.author,
       keywords: settings.keywords,
@@ -1475,17 +1647,12 @@ export async function exportWithSettings(
     const wPt = bounds.width * PX_TO_PT;
     const hPt = bounds.height * PX_TO_PT;
     const svgString = buildCorelCleanSvgString(canvas, pageConfig, bounds, settings);
-    const header = `%!PS-Adobe-3.0 EPSF-3.0\n%%Title: ${filename}\n%%Creator: TraceDraw (${settings.author})\n%%BoundingBox: 0 0 ${Math.round(wPt)} ${Math.round(hPt)}\n%%EndComments\n% Embedded Vector SVG Payload\n`;
+    const header = `%!PS-Adobe-3.0 EPSF-3.0\n%%Title: ${filename}\n%%Creator: NuraDraw (${settings.author})\n%%BoundingBox: 0 0 ${Math.round(wPt)} ${Math.round(hPt)}\n%%EndComments\n% Embedded Vector SVG Payload\n`;
     blob = new Blob([header + svgString], { type: format.mime });
   } else if (format.ext === 'doc') {
-    const el = await renderCanvasToRealElement(canvas, bounds, multiplier, grayscale, '#ffffff');
-    try {
-      const pngUrl = el.toDataURL('image/png');
-      const htmlDoc = `<html><head><meta charset="utf-8"><title>${filename}</title></head><body><img src="${pngUrl}" width="${Math.round(bounds.width)}" height="${Math.round(bounds.height)}" /></body></html>`;
-      blob = new Blob([htmlDoc], { type: 'application/msword' });
-    } finally {
-      releaseCanvas(el);
-    }
+    const svgString = buildCorelCleanSvgString(canvas, pageConfig, bounds, settings);
+    const htmlDoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeXmlAttr(filename)}</title></head><body style="margin:0;padding:0;">${svgString}</body></html>`;
+    blob = new Blob([htmlDoc], { type: 'application/msword' });
   } else if (format.ext === 'bmp') {
     const el = await renderCanvasToRealElement(canvas, bounds, multiplier, grayscale, '#ffffff');
     try {
@@ -1666,6 +1833,7 @@ export function buildCorelCleanSvgString(
   const defs: string[] = [];
   const body: string[] = [];
   let gradCounter = 0;
+  let clipCounter = 0;
 
   // Include explicit non-white / non-transparent page artboard fill only when intentional
   const bgRgb = parseCssColorToRgb(pageConfig.backgroundColor, grayscale);
@@ -1822,6 +1990,72 @@ export function buildCorelCleanSvgString(
       ? fabric.util.multiplyTransformMatrices(parentMatrix, obj.calcOwnMatrix())
       : obj.calcTransformMatrix(false);
 
+    const emitClipPathDef = (clipObj: fabric.FabricObject, ownerWorldM: fabric.TMat2D): string | null => {
+      const clipWorldM = clipObj.absolutePositioned
+        ? clipObj.calcTransformMatrix(false)
+        : fabric.util.multiplyTransformMatrices(ownerWorldM, clipObj.calcOwnMatrix());
+      const clipToMm = makeTransformMm(clipWorldM);
+      const kClip = 0.552284749831;
+      const ptClip = (lx: number, ly: number) => {
+        const p = clipToMm(lx, ly);
+        return `${fmtMm(p.x)} ${fmtMm(p.y)}`;
+      };
+      let clipD = '';
+      if (clipObj.type === 'rect') {
+        const w = Number(clipObj.width || 0);
+        const h = Number(clipObj.height || 0);
+        clipD = `M ${ptClip(-w / 2, -h / 2)} L ${ptClip(w / 2, -h / 2)} L ${ptClip(w / 2, h / 2)} L ${ptClip(-w / 2, h / 2)} Z`;
+      } else if (clipObj.type === 'circle' || clipObj.type === 'ellipse') {
+        const rx =
+          clipObj.type === 'circle'
+            ? Number((clipObj as fabric.Circle).radius || (clipObj.width || 0) / 2)
+            : Number((clipObj as fabric.Ellipse).rx || (clipObj.width || 0) / 2);
+        const ry =
+          clipObj.type === 'circle'
+            ? Number((clipObj as fabric.Circle).radius || (clipObj.height || 0) / 2)
+            : Number((clipObj as fabric.Ellipse).ry || (clipObj.height || 0) / 2);
+        if (rx > 0 && ry > 0) {
+          const ox = rx * kClip;
+          const oy = ry * kClip;
+          clipD = [
+            `M ${ptClip(rx, 0)}`,
+            `C ${ptClip(rx, oy)} ${ptClip(ox, ry)} ${ptClip(0, ry)}`,
+            `C ${ptClip(-ox, ry)} ${ptClip(-rx, oy)} ${ptClip(-rx, 0)}`,
+            `C ${ptClip(-rx, -oy)} ${ptClip(-ox, -ry)} ${ptClip(0, -ry)}`,
+            `C ${ptClip(ox, -ry)} ${ptClip(rx, -oy)} ${ptClip(rx, 0)}`,
+            'Z',
+          ].join(' ');
+        }
+      } else if (clipObj.type === 'polygon' || clipObj.type === 'polyline') {
+        const pts = (clipObj as any).points as { x: number; y: number }[] | undefined;
+        if (pts && pts.length >= 2) {
+          const ox = Number((clipObj as any).pathOffset?.x || 0);
+          const oy = Number((clipObj as any).pathOffset?.y || 0);
+          clipD = `${pts.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${ptClip(pt.x - ox, pt.y - oy)}`).join(' ')} Z`;
+        }
+      } else if (clipObj.type === 'path') {
+        const segs = expandPathToBasicSegments((clipObj as fabric.Path).path || []);
+        const ox = Number((clipObj as any).pathOffset?.x || 0);
+        const oy = Number((clipObj as any).pathOffset?.y || 0);
+        const parts: string[] = [];
+        for (const seg of segs) {
+          if (seg.type === 'M') parts.push(`M ${ptClip(seg.x - ox, seg.y - oy)}`);
+          else if (seg.type === 'L') parts.push(`L ${ptClip(seg.x - ox, seg.y - oy)}`);
+          else if (seg.type === 'C')
+            parts.push(
+              `C ${ptClip(seg.x1 - ox, seg.y1 - oy)} ${ptClip(seg.x2 - ox, seg.y2 - oy)} ${ptClip(seg.x3 - ox, seg.y3 - oy)}`
+            );
+          else if (seg.type === 'Z') parts.push('Z');
+        }
+        clipD = parts.join(' ');
+      }
+      if (!clipD) return null;
+      const clipId = `nd_clip_${++clipCounter}`;
+      const ruleAttr = (clipObj as any).fillRule === 'evenodd' ? ' clip-rule="evenodd"' : '';
+      defs.push(`    <clipPath id="${clipId}">\n      <path d="${clipD}"${ruleAttr} />\n    </clipPath>`);
+      return `url(#${clipId})`;
+    };
+
     if (obj.type === 'group' || obj.type === 'activeselection') {
       const children = (obj as fabric.Group).getObjects?.() || [];
       const childLines: string[] = [];
@@ -1830,7 +2064,9 @@ export function buildCorelCleanSvgString(
       }
       if (childLines.length === 0) return [];
       const idAttr = (obj as any).id ? ` id="${escapeXmlAttr(String((obj as any).id))}"` : '';
-      return [`${indent}<g${idAttr}>`, ...childLines, `${indent}</g>`];
+      const clipRef = obj.clipPath ? emitClipPathDef(obj.clipPath as fabric.FabricObject, worldM) : null;
+      const clipAttr = clipRef ? ` clip-path="${clipRef}"` : '';
+      return [`${indent}<g${idAttr}${clipAttr}>`, ...childLines, `${indent}</g>`];
     }
 
     const toMm = makeTransformMm(worldM);
@@ -1938,10 +2174,7 @@ export function buildCorelCleanSvgString(
       if (!cmds || cmds.length === 0) return [];
       const ox = Number((obj as any).pathOffset?.x || 0);
       const oy = Number((obj as any).pathOffset?.y || 0);
-      let curX = 0;
-      let curY = 0;
-      let startX = 0;
-      let startY = 0;
+      const segments = expandPathToBasicSegments(cmds);
       const parts: string[] = [];
 
       const ptStr = (lx: number, ly: number) => {
@@ -1949,56 +2182,15 @@ export function buildCorelCleanSvgString(
         return `${fmtMm(p.x)} ${fmtMm(p.y)}`;
       };
 
-      for (const cmd of cmds) {
-        const up = String(cmd[0] || '').toUpperCase();
-        if (up === 'M') {
-          curX = Number(cmd[1]);
-          curY = Number(cmd[2]);
-          if (!Number.isFinite(curX) || !Number.isFinite(curY)) continue;
-          startX = curX;
-          startY = curY;
-          parts.push(`M ${ptStr(curX, curY)}`);
-        } else if (up === 'L') {
-          curX = Number(cmd[1]);
-          curY = Number(cmd[2]);
-          if (!Number.isFinite(curX) || !Number.isFinite(curY)) continue;
-          parts.push(`L ${ptStr(curX, curY)}`);
-        } else if (up === 'H') {
-          curX = Number(cmd[1]);
-          if (!Number.isFinite(curX)) continue;
-          parts.push(`L ${ptStr(curX, curY)}`);
-        } else if (up === 'V') {
-          curY = Number(cmd[1]);
-          if (!Number.isFinite(curY)) continue;
-          parts.push(`L ${ptStr(curX, curY)}`);
-        } else if (up === 'C') {
-          const x1 = Number(cmd[1]);
-          const y1 = Number(cmd[2]);
-          const x2 = Number(cmd[3]);
-          const y2 = Number(cmd[4]);
-          const x3 = Number(cmd[5]);
-          const y3 = Number(cmd[6]);
-          if (![x1, y1, x2, y2, x3, y3].every(Number.isFinite)) continue;
-          parts.push(`C ${ptStr(x1, y1)} ${ptStr(x2, y2)} ${ptStr(x3, y3)}`);
-          curX = x3;
-          curY = y3;
-        } else if (up === 'Q') {
-          const cx = Number(cmd[1]);
-          const cy = Number(cmd[2]);
-          const x = Number(cmd[3]);
-          const y = Number(cmd[4]);
-          if (![cx, cy, x, y].every(Number.isFinite)) continue;
-          const cp1x = curX + (2 / 3) * (cx - curX);
-          const cp1y = curY + (2 / 3) * (cy - curY);
-          const cp2x = x + (2 / 3) * (cx - x);
-          const cp2y = y + (2 / 3) * (cy - y);
-          parts.push(`C ${ptStr(cp1x, cp1y)} ${ptStr(cp2x, cp2y)} ${ptStr(x, y)}`);
-          curX = x;
-          curY = y;
-        } else if (up === 'Z') {
+      for (const seg of segments) {
+        if (seg.type === 'M') {
+          parts.push(`M ${ptStr(seg.x, seg.y)}`);
+        } else if (seg.type === 'L') {
+          parts.push(`L ${ptStr(seg.x, seg.y)}`);
+        } else if (seg.type === 'C') {
+          parts.push(`C ${ptStr(seg.x1, seg.y1)} ${ptStr(seg.x2, seg.y2)} ${ptStr(seg.x3, seg.y3)}`);
+        } else if (seg.type === 'Z') {
           parts.push('Z');
-          curX = startX;
-          curY = startY;
         }
       }
       if (parts.length === 0) return [];
@@ -2377,24 +2569,29 @@ export async function importFromJSON(
           }));
           const pageCanvases: Record<number, string> = {};
           cdrRes.pages.forEach((pg, idx) => {
-            pageCanvases[idx] = JSON.stringify({
-              version: '7.4.0',
-              objects: pg.objects.map((o) =>
-                o.toObject([
-                  'id',
-                  'name',
-                  'isPowerClip',
-                  'customType',
-                  'isCombinedContentGroup',
-                  'isCurve',
-                  'strokeUniform',
-                  'fillRule',
-                  'subTargetCheck',
-                  'cdrLayerName',
-                  'cdrLayerIndex',
-                ] as any)
-              ),
-            });
+            if (pg.objects.length > 2500) return;
+            try {
+              pageCanvases[idx] = JSON.stringify({
+                version: '7.4.0',
+                objects: pg.objects.map((o) =>
+                  o.toObject([
+                    'id',
+                    'name',
+                    'isPowerClip',
+                    'customType',
+                    'isCombinedContentGroup',
+                    'isCurve',
+                    'strokeUniform',
+                    'fillRule',
+                    'subTargetCheck',
+                    'cdrLayerName',
+                    'cdrLayerIndex',
+                  ] as any)
+                ),
+              });
+            } catch {
+              // Skip snapshotting oversized page to avoid OOM crash
+            }
           });
           onPageConfigLoaded(loadedPages[0], {
             pages: loadedPages,
@@ -2412,11 +2609,17 @@ export async function importFromJSON(
           });
         }
         canvas.clear();
-        cdrRes.objects.forEach((o) => {
-          disableObjectCaching(o);
-          canvas.add(o);
-        });
-        canvas.renderAll();
+        const prevRenderOnAdd = canvas.renderOnAddRemove;
+        canvas.renderOnAddRemove = false;
+        try {
+          cdrRes.objects.forEach((o) => {
+            disableObjectCaching(o);
+            canvas.add(o);
+          });
+        } finally {
+          canvas.renderOnAddRemove = prevRenderOnAdd;
+        }
+        canvas.requestRenderAll();
         return true;
       }
       (canvas as any).__lastCdrError =
@@ -2539,6 +2742,43 @@ export async function importFromJSON(
             const Ctor = isClosed ? fabric.Polygon : fabric.Polyline;
             imported.push(new Ctor(pts, { fill: 'transparent', stroke: '#111827', strokeWidth: 1.5 }));
           }
+        } else if (curType === 'ARC') {
+          const cx = getNum(10);
+          const cy = pageH - getNum(20);
+          const r = Math.max(0.5, getNum(40, 10));
+          const a0 = (getNum(50, 0) * Math.PI) / 180;
+          let a1 = (getNum(51, 90) * Math.PI) / 180;
+          if (a1 <= a0) a1 += Math.PI * 2;
+          const sx = cx + r * Math.cos(a0);
+          const sy = cy - r * Math.sin(a0);
+          const ex = cx + r * Math.cos(a1);
+          const ey = cy - r * Math.sin(a1);
+          const large = a1 - a0 > Math.PI ? 1 : 0;
+          const d = `M ${sx.toFixed(3)} ${sy.toFixed(3)} A ${r.toFixed(3)} ${r.toFixed(3)} 0 ${large} 0 ${ex.toFixed(3)} ${ey.toFixed(3)}`;
+          imported.push(new fabric.Path(d, { fill: 'transparent', stroke: '#111827', strokeWidth: 1.5 }));
+        } else if (curType === 'ELLIPSE') {
+          const cx = getNum(10);
+          const cy = pageH - getNum(20);
+          const mjX = getNum(11, 20);
+          const mjY = -getNum(21, 0);
+          const ratio = Math.max(0.01, Math.min(1, getNum(40, 0.5)));
+          const rx = Math.max(0.5, Math.hypot(mjX, mjY));
+          const ry = Math.max(0.5, rx * ratio);
+          const angle = (Math.atan2(mjY, mjX) * 180) / Math.PI;
+          imported.push(
+            new fabric.Ellipse({
+              left: cx,
+              top: cy,
+              originX: 'center',
+              originY: 'center',
+              rx,
+              ry,
+              angle,
+              fill: 'transparent',
+              stroke: '#111827',
+              strokeWidth: 1.5,
+            })
+          );
         } else if (curType === 'TEXT') {
           const x = getNum(10);
           const y = pageH - getNum(20);
@@ -2766,6 +3006,43 @@ export async function extractImportObjectFromFile(
             const Ctor = isClosed ? fabric.Polygon : fabric.Polyline;
             imported.push(new Ctor(pts, { fill: 'transparent', stroke: '#111827', strokeWidth: 1.5 }));
           }
+        } else if (curType === 'ARC') {
+          const cx = getNum(10);
+          const cy = pageH - getNum(20);
+          const r = Math.max(0.5, getNum(40, 10));
+          const a0 = (getNum(50, 0) * Math.PI) / 180;
+          let a1 = (getNum(51, 90) * Math.PI) / 180;
+          if (a1 <= a0) a1 += Math.PI * 2;
+          const sx = cx + r * Math.cos(a0);
+          const sy = cy - r * Math.sin(a0);
+          const ex = cx + r * Math.cos(a1);
+          const ey = cy - r * Math.sin(a1);
+          const large = a1 - a0 > Math.PI ? 1 : 0;
+          const d = `M ${sx.toFixed(3)} ${sy.toFixed(3)} A ${r.toFixed(3)} ${r.toFixed(3)} 0 ${large} 0 ${ex.toFixed(3)} ${ey.toFixed(3)}`;
+          imported.push(new fabric.Path(d, { fill: 'transparent', stroke: '#111827', strokeWidth: 1.5 }));
+        } else if (curType === 'ELLIPSE') {
+          const cx = getNum(10);
+          const cy = pageH - getNum(20);
+          const mjX = getNum(11, 20);
+          const mjY = -getNum(21, 0);
+          const ratio = Math.max(0.01, Math.min(1, getNum(40, 0.5)));
+          const rx = Math.max(0.5, Math.hypot(mjX, mjY));
+          const ry = Math.max(0.5, rx * ratio);
+          const angle = (Math.atan2(mjY, mjX) * 180) / Math.PI;
+          imported.push(
+            new fabric.Ellipse({
+              left: cx,
+              top: cy,
+              originX: 'center',
+              originY: 'center',
+              rx,
+              ry,
+              angle,
+              fill: 'transparent',
+              stroke: '#111827',
+              strokeWidth: 1.5,
+            })
+          );
         } else if (curType === 'TEXT') {
           const x = getNum(10);
           const y = pageH - getNum(20);

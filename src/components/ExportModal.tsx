@@ -370,6 +370,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         }
       );
 
+      if (method === 'canceled') {
+        return;
+      }
+
       const newEntry: SavedFileEntry = {
         name: fullTargetFilename,
         folderId: selectedFolderId,
@@ -442,7 +446,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <span className="flex items-center gap-2 font-normal text-[12px]">
               {isSaveMode && (
                 <img
-                  src="/assets/aistudio/file_icon_4603f4b9.png"
+                  src="./assets/aistudio/file_icon_4603f4b9.png"
                   alt=""
                   className="w-4 h-4 object-contain shrink-0"
                   draggable={false}
@@ -594,7 +598,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                         >
                           {isNdr ? (
                             <img
-                              src="/assets/aistudio/file_icon_4603f4b9.png"
+                              src="./assets/aistudio/file_icon_4603f4b9.png"
                               alt={entry.name}
                               className="w-11 h-12 object-contain mb-1.5"
                               draggable={false}
@@ -642,7 +646,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                         <span className="col-span-6 truncate flex items-center gap-1.5">
                           {entry.name.toLowerCase().endsWith('.ndr') ? (
                             <img
-                              src="/assets/aistudio/file_icon_4603f4b9.png"
+                              src="./assets/aistudio/file_icon_4603f4b9.png"
                               alt=""
                               className="w-3.5 h-3.5 object-contain shrink-0"
                               draggable={false}
@@ -721,7 +725,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   <span className="truncate flex items-center gap-1.5">
                     {selectedFormat.ext === 'ndr' && (
                       <img
-                        src="/assets/aistudio/file_icon_4603f4b9.png"
+                        src="./assets/aistudio/file_icon_4603f4b9.png"
                         alt=""
                         className="w-3.5 h-3.5 object-contain shrink-0"
                         draggable={false}
@@ -758,7 +762,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                         >
                           {fmt.ext === 'ndr' && (
                             <img
-                              src="/assets/aistudio/file_icon_4603f4b9.png"
+                              src="./assets/aistudio/file_icon_4603f4b9.png"
                               alt=""
                               className="w-3.5 h-3.5 object-contain shrink-0"
                               draggable={false}

@@ -227,7 +227,8 @@ function isZlibHeaderAt(bytes: Uint8Array, i: number): boolean {
   );
 }
 
-function tryDecompressZlib(slice: Uint8Array): Uint8Array | null {
+function tryDecompressZlib(slice: Uint8Array, maxInputBytes = 40 * 1024 * 1024): Uint8Array | null {
+  if (!slice || slice.length < 2 || slice.length > maxInputBytes) return null;
   try {
     return unzlibSync(slice);
   } catch {
@@ -977,7 +978,7 @@ function applyJsonTextStyle(jsonText: string, outStyle: CdrCharacterStyle, regis
 // ============================================================================
 
 function dibBytesToBmpDataUrl(dibBytes: Uint8Array, widthHint = 0, heightHint = 0): string | null {
-  if (dibBytes.length < 40) return null;
+  if (dibBytes.length < 40 || dibBytes.length > 6 * 1024 * 1024) return null;
   const dv = new DataView(dibBytes.buffer, dibBytes.byteOffset, dibBytes.byteLength);
   const headerSize = dv.getUint32(0, true);
   if (headerSize !== 40 && headerSize !== 108 && headerSize !== 124) return null;
@@ -986,7 +987,7 @@ function dibBytesToBmpDataUrl(dibBytes: Uint8Array, widthHint = 0, heightHint = 
   const h = Math.abs(dv.getInt32(8, true)) || heightHint;
   const bpp = dv.getUint16(14, true);
   const compression = dv.getUint32(16, true);
-  if (w <= 0 || h <= 0 || w > 12000 || h > 12000) return null;
+  if (w <= 0 || h <= 0 || w > 6000 || h > 6000) return null;
   if (bpp !== 1 && bpp !== 4 && bpp !== 8 && bpp !== 16 && bpp !== 24 && bpp !== 32) return null;
 
   const colorsUsed = dv.getUint32(32, true);
@@ -1525,14 +1526,17 @@ class LibCdrParser {
         if (cursor.tell() + 8 > endPos) break;
       }
 
+      if (level > 64) break;
       const fourCC = cursor.readFourCC();
       let length = cursor.readU32(bigEndian);
       if (blockLengths.length > 0 && length < blockLengths.length) {
         length = blockLengths[length];
       }
+      if (!Number.isFinite(length) || length < 0) break;
 
       const dataStart = cursor.tell();
       const dataEnd = Math.min(endPos, dataStart + length);
+      if (dataEnd < dataStart) break;
 
       if (fourCC === 'LIST') {
         if (dataStart + 4 <= dataEnd) {
@@ -1552,8 +1556,8 @@ class LibCdrParser {
       if (blockLengths.length === 0 && (length & 1) === 1 && nextPos < endPos) {
         nextPos += 1;
       }
-      if (nextPos <= cursor.tell() && nextPos === dataStart && length === 0) {
-        cursor.seek(dataStart);
+      if (nextPos <= dataStart && length === 0) {
+        cursor.seek(Math.min(endPos, dataStart + 1));
       } else {
         cursor.seek(nextPos);
       }
@@ -1740,9 +1744,12 @@ class LibCdrParser {
 
     if (blocksOffset < 0 || !isZlibHeaderAt(raw, blocksOffset)) {
       const scanStart = Math.max(dataOffset + 4, cmprSize > 4 ? dataOffset + cmprSize - 32 : dataOffset + 4);
-      for (let k = scanStart; k + 6 < raw.length; k++) {
+      const scanEnd = Math.min(raw.length - 6, scanStart + 256);
+      let probes = 0;
+      for (let k = scanStart; k < scanEnd && probes < 8; k++) {
         if (isZlibHeaderAt(raw, k)) {
-          const decTest = tryDecompressZlib(raw.subarray(k));
+          probes++;
+          const decTest = tryDecompressZlib(raw.subarray(k), 4 * 1024 * 1024);
           if (decTest && decTest.length >= 4 && decTest.length % 4 === 0) {
             blocksOffset = k;
             break;
@@ -1757,7 +1764,9 @@ class LibCdrParser {
       blocksOffset > dataOffset
         ? raw.subarray(dataOffset, blocksOffset)
         : raw.subarray(dataOffset);
-    const decompressedMain = tryDecompressZlib(cmprSlice) || tryDecompressZlib(raw.subarray(dataOffset));
+    const decompressedMain =
+      tryDecompressZlib(cmprSlice) ||
+      (blocksOffset > dataOffset ? tryDecompressZlib(raw.subarray(dataOffset)) : null);
     if (!decompressedMain || decompressedMain.length < 8) return;
 
     const blockLengths: number[] = [];
@@ -3233,21 +3242,30 @@ class LibCdrParser {
               originX: 'left',
               originY: 'top',
               subTargetCheck: true,
+              objectCaching: false,
             });
             (contentGroup as any).isCombinedContentGroup = true;
             disableObjectCaching(contentGroup);
 
-            const clipShape = new fabric.Path(d, {
-              stroke: 'transparent',
-              fill: 'black',
-            });
-            fabric.util.sendObjectToPlane(clipShape, undefined, contentGroup.calcTransformMatrix());
-            contentGroup.clipPath = clipShape;
+            try {
+              const clipShape = new fabric.Path(d, {
+                stroke: 'transparent',
+                fill: 'black',
+                originX: framePath.originX,
+                originY: framePath.originY,
+                objectCaching: false,
+              });
+              fabric.util.sendObjectToPlane(clipShape, undefined, contentGroup.calcTransformMatrix());
+              contentGroup.clipPath = clipShape;
+            } catch {
+              // Keep content visible even if clip plane transform cannot be computed
+            }
 
             const powerClipGrp = new fabric.Group([framePath, contentGroup], {
               originX: 'left',
               originY: 'top',
               subTargetCheck: true,
+              objectCaching: false,
             });
             (powerClipGrp as any).isPowerClip = true;
             (powerClipGrp as any).customType = 'powerclip';
@@ -3387,7 +3405,7 @@ class LibCdrParser {
                   angle: -(totalAngleRad * 180) / Math.PI,
                   opacity,
                   originX: align === 'center' ? 'center' : align === 'right' ? 'right' : 'left',
-                  originY: 'bottom',
+                  originY: fullText.includes('\n') ? 'top' : 'bottom',
                 });
           (textObj as any).name = fullText.slice(0, 24);
           disableObjectCaching(textObj);
@@ -3418,14 +3436,35 @@ class LibCdrParser {
         const targetW = Math.max(4, cx1 - cx0);
         const targetH = Math.max(4, cy1 - cy0);
         const imgEl = new Image();
+        imgEl.decoding = 'async';
+        const natW = Math.max(1, bmpSpec.width || targetW);
+        const natH = Math.max(1, bmpSpec.height || targetH);
         imgEl.src = bmpSpec.dataUrl;
         const fImg = new fabric.FabricImage(imgEl, {
           left: cx0,
           top: cy0,
-          scaleX: bmpSpec.width > 0 ? targetW / bmpSpec.width : 1,
-          scaleY: bmpSpec.height > 0 ? targetH / bmpSpec.height : 1,
+          width: natW,
+          height: natH,
+          scaleX: targetW / natW,
+          scaleY: targetH / natH,
+          originX: 'left',
+          originY: 'top',
           opacity,
+          objectCaching: false,
         });
+        imgEl.onload = () => {
+          const rw = imgEl.naturalWidth || natW;
+          const rh = imgEl.naturalHeight || natH;
+          fImg.set({
+            width: rw,
+            height: rh,
+            scaleX: targetW / Math.max(1, rw),
+            scaleY: targetH / Math.max(1, rh),
+            dirty: true,
+          });
+          fImg.setCoords();
+          fImg.canvas?.requestRenderAll();
+        };
         disableObjectCaching(fImg);
         this.pushRenderedNode({ kind: 'object', obj: fImg });
       }
@@ -3766,18 +3805,38 @@ export async function parseCdrFile(
   file: File,
   fallbackPage: PageConfig
 ): Promise<CdrParseResult | null> {
-  // Optional Electron/desktop backend lossless SVG bridge (e.g., Inkscape/UniConvertor)
+  // Optional Electron/desktop backend lossless SVG bridge (e.g., Inkscape/LibreOffice)
   const nativeSvg = await tryNativeDesktopCdrToSvg(file);
   if (nativeSvg) {
     try {
+      const parseSvgLenPx = (raw: string | undefined): number | null => {
+        if (!raw) return null;
+        const m = raw.trim().match(/^([\d.]+)\s*(mm|cm|in|pt|px)?$/i);
+        if (!m) return null;
+        const v = Number(m[1]);
+        if (!Number.isFinite(v) || v <= 0) return null;
+        const unit = (m[2] || 'px').toLowerCase();
+        if (unit === 'mm') return Math.round((v / 25.4) * 96);
+        if (unit === 'cm') return Math.round((v / 2.54) * 96);
+        if (unit === 'in') return Math.round(v * 96);
+        if (unit === 'pt') return Math.round((v / 72) * 96);
+        return Math.round(v);
+      };
+      const svgTag = nativeSvg.match(/<svg\b[^>]*>/i)?.[0] || '';
+      const wAttr = svgTag.match(/\bwidth\s*=\s*["']([^"']+)["']/i)?.[1];
+      const hAttr = svgTag.match(/\bheight\s*=\s*["']([^"']+)["']/i)?.[1];
+      const vbMatch = svgTag.match(/\bviewBox\s*=\s*["']\s*[-.\d]+\s+[-.\d]+\s+([\d.]+)\s+([\d.]+)\s*["']/i);
+      const parsedW = parseSvgLenPx(wAttr) || (vbMatch ? Math.round(Number(vbMatch[1])) : null);
+      const parsedH = parseSvgLenPx(hAttr) || (vbMatch ? Math.round(Number(vbMatch[2])) : null);
+
       const res = await fabric.loadSVGFromString(nativeSvg);
       const objs = (res.objects || []).filter(Boolean) as fabric.FabricObject[];
       objs.forEach((o) => disableObjectCaching(o));
       if (objs.length > 0) {
         return {
           objects: objs,
-          pageWidthPx: fallbackPage.width,
-          pageHeightPx: fallbackPage.height,
+          pageWidthPx: parsedW && parsedW >= 32 ? parsedW : fallbackPage.width,
+          pageHeightPx: parsedH && parsedH >= 32 ? parsedH : fallbackPage.height,
           sourceKind: 'svg',
         };
       }
@@ -3797,7 +3856,17 @@ export async function parseCdrFile(
   // 1. PKZIP Container (CorelDRAW X4 - 2025 .cdr)
   if (bytes[0] === 0x50 && bytes[1] === 0x4b && (bytes[2] === 0x03 || bytes[2] === 0x05)) {
     try {
-      const files = unzipSync(bytes);
+      const files = unzipSync(bytes, {
+        filter(file) {
+          const norm = file.name.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+          // Skip previews, thumbnails, metadata, color profiles, and fonts to avoid OOM crashes on 15MB+ CDRs
+          if (/^(previews?|thumbnails?|metadata|color|styles|fonts?)\//.test(norm)) return false;
+          if (/\.(png|jpe?g|gif|webp|bmp|tiff?|icc|icm|xml|pdf|eps|ps)$/i.test(norm)) return false;
+          // Skip single streams over 32MB uncompressed
+          if (file.originalSize > 32 * 1024 * 1024) return false;
+          return true;
+        },
+      });
       const entries = Object.entries(files);
 
       // Parse primary RIFF/DAT vector stream first

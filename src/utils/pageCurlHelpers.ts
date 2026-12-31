@@ -1,5 +1,6 @@
 import * as fabric from 'fabric';
 import { disableObjectCaching, ensureObjectId } from './canvasHelpers';
+import { applyVectorPageCurl, isPureVectorWarpTarget } from './vectorEffectWarp';
 import { normalizeHex } from './colorConversion';
 
 export type PageCurlCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
@@ -301,9 +302,9 @@ async function getSourceCanvasForTarget(
   if (!sourceDataUrl) {
     sourceDataUrl = target.toDataURL({
       format: 'png',
-      multiplier: 1,
+      multiplier: 2,
       withoutShadow: true,
-      enableRetinaScaling: false,
+      enableRetinaScaling: true,
     });
   }
 
@@ -328,6 +329,9 @@ export async function applyPageCurlParamsToTarget(
   rawParams: Partial<PageCurlParams>
 ): Promise<fabric.FabricObject> {
   const params = sanitizePageCurlParams(rawParams);
+  if (isPureVectorWarpTarget(target) && !(target as any).pageCurlSourceDataUrl) {
+    return applyVectorPageCurl(canvas, target, params);
+  }
   const existingFlight = inFlightConversion.get(target);
   if (existingFlight) {
     const resolved = await existingFlight;

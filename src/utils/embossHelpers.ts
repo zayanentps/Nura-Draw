@@ -1,5 +1,6 @@
 import * as fabric from 'fabric';
 import { disableObjectCaching, ensureObjectId } from './canvasHelpers';
+import { applyVectorEmboss, isPureVectorWarpTarget } from './vectorEffectWarp';
 import { normalizeHex, rgbToHex } from './colorConversion';
 
 export type EmbossColorMode = 'original' | 'gray' | 'black' | 'other';
@@ -210,9 +211,9 @@ async function getSourceCanvasForTarget(
   if (!sourceDataUrl) {
     sourceDataUrl = target.toDataURL({
       format: 'png',
-      multiplier: 1,
+      multiplier: 2,
       withoutShadow: true,
-      enableRetinaScaling: false,
+      enableRetinaScaling: true,
     });
   }
 
@@ -237,6 +238,9 @@ export async function applyEmbossParamsToTarget(
   rawParams: Partial<EmbossParams>
 ): Promise<fabric.FabricObject> {
   const params = sanitizeEmbossParams(rawParams);
+  if (isPureVectorWarpTarget(target) || target.type === 'i-text' || target.type === 'textbox' || target.type === 'text') {
+    return applyVectorEmboss(canvas, target, params);
+  }
   const existingFlight = inFlightConversion.get(target);
   if (existingFlight) {
     const resolved = await existingFlight;

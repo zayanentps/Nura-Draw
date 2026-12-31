@@ -44,7 +44,38 @@ import {
 } from './components/dockers/DockersSidebar';
 import { ExportModal } from './components/ExportModal';
 import { SettingsModal, type SettingsTabId } from './components/SettingsModal';
+import { NuraUserGuideModal, type GuideSectionId } from './components/NuraUserGuideModal';
+import { TextOpenTypePopup, type ActiveTextSelectionInfo } from './components/TextOpenTypePopup';
+import {
+  applyTextScriptAction,
+  computeTextSelectionAnchor,
+  getSelectionScriptMode,
+  hasCharacterStyleOverrides,
+  type TextScriptAction,
+} from './utils/textScriptFormat';
 import { PageSetupModal } from './components/PageSetupModal';
+import {
+  DEFAULT_DISTORT_PARAMS,
+  applyLiveDistortion,
+  bakeDistortionForStack,
+  clearDistortionFromObject,
+  type DistortParams,
+} from './utils/distortEngine';
+import type { DistortActionPatch } from './components/DistortPropertyBar';
+import type { EnvelopeActionPatch } from './components/EnvelopePropertyBar';
+import type { TransparencyActionPatch } from './components/TransparencyPropertyBar';
+import {
+  DEFAULT_TRANSPARENCY_PARAMS,
+  applyTransparencyToObject,
+  clearTransparencyFromObject,
+  extractTransparencyParams,
+  type TransparencyParams,
+} from './utils/transparencyEngine';
+import {
+  DEFAULT_INTERACTIVE_FILL_CONFIG,
+  applyInteractiveFillToTarget,
+  type InteractiveFillConfig,
+} from './utils/interactiveFillEngine';
 import { importFromJSON, extractImportObjectFromFile, exportAsSVG, exportAsPNG, exportAsPDF, exportAsNDR, exportAsDWG } from './utils/exportUtils';
 import {
   writeSelectionToSystemClipboard,
@@ -488,6 +519,26 @@ export default function App() {
   });
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>('appearance');
+  const [showUserGuideModal, setShowUserGuideModal] = useState<boolean>(false);
+  const [userGuideSection, setUserGuideSection] = useState<GuideSectionId>('getting_started');
+  const openUserGuide = useCallback((section: GuideSectionId = 'getting_started') => {
+    setUserGuideSection(section);
+    setShowUserGuideModal(true);
+  }, []);
+  const [textOpenTypeInfo, setTextOpenTypeInfo] = useState<ActiveTextSelectionInfo | null>(null);
+  const [showTextOpenTypeMenu, setShowTextOpenTypeMenu] = useState<boolean>(false);
+  const textOpenTypeTargetRef = useRef<fabric.IText | fabric.Textbox | null>(null);
+  const [distortParams, setDistortParams] = useState<DistortParams>(DEFAULT_DISTORT_PARAMS);
+  const [hasCopiedDistort, setHasCopiedDistort] = useState<boolean>(false);
+  const copiedDistortRef = useRef<DistortParams | null>(null);
+  const [hasCopiedEnvelope, setHasCopiedEnvelope] = useState<boolean>(false);
+  const copiedEnvelopeRef = useRef<{ mode: EnvelopeMode; normCage: any } | null>(null);
+  const [transparencyParams, setTransparencyParams] = useState<TransparencyParams>(DEFAULT_TRANSPARENCY_PARAMS);
+  const [hasCopiedTransparency, setHasCopiedTransparency] = useState<boolean>(false);
+  const copiedTransparencyRef = useRef<TransparencyParams | null>(null);
+  const [interactiveFillConfig, setInteractiveFillConfig] = useState<InteractiveFillConfig>(
+    DEFAULT_INTERACTIVE_FILL_CONFIG
+  );
   const [customShortcuts, setCustomShortcuts] = useState<CustomShortcutMap>(() => loadCustomShortcuts());
   const customShortcutsRef = useRef<CustomShortcutMap>(customShortcuts);
   customShortcutsRef.current = customShortcuts;
@@ -1465,6 +1516,10 @@ export default function App() {
     'extrudeId',
     'extrudeParentId',
     'envelopeConfig',
+    'distortConfig',
+    'transparencyConfig',
+    'interactiveFillConfig',
+    'vectorWarpBaseline',
     'blockShadowConfig',
     'isBlockShadow',
     'blockShadowId',
@@ -4208,6 +4263,156 @@ export default function App() {
     setZoomLevel(Number(targetZoom.toFixed(4)));
   }, [canvas]);
 
+  const refreshTextOpenTypeInfo = useCallback(
+    (explicitTarget?: fabric.FabricObject | null) => {
+      if (!canvas) {
+        textOpenTypeTargetRef.current = null;
+        setTextOpenTypeInfo(null);
+        setShowTextOpenTypeMenu(false);
+        return;
+      }
+      const obj = (explicitTarget ?? canvas.getActiveObject()) as any;
+      if (
+        !obj ||
+        (obj.type !== 'i-text' && obj.type !== 'textbox') ||
+        !obj.isEditing ||
+        typeof obj.selectionStart !== 'number' ||
+        typeof obj.selectionEnd !== 'number' ||
+        obj.selectionEnd <= obj.selectionStart
+      ) {
+        textOpenTypeTargetRef.current = null;
+        setTextOpenTypeInfo(null);
+        setShowTextOpenTypeMenu(false);
+        return;
+      }
+
+      const tObj = obj as fabric.IText | fabric.Textbox;
+      const s = tObj.selectionStart;
+      const e = tObj.selectionEnd;
+      const anchor = computeTextSelectionAnchor(canvas, tObj, s, e);
+      if (!anchor) {
+        textOpenTypeTargetRef.current = null;
+        setTextOpenTypeInfo(null);
+        setShowTextOpenTypeMenu(false);
+        return;
+      }
+      const selectedText = (tObj.text || '').slice(s, e);
+      const mode = getSelectionScriptMode(tObj, s, e);
+      const hasOverrides = hasCharacterStyleOverrides(tObj, s, e);
+      textOpenTypeTargetRef.current = tObj;
+      setTextOpenTypeInfo({
+        selectedText,
+        fontFamily: String(tObj.fontFamily || 'Arial'),
+        mode,
+        hasOverrides,
+        anchor,
+        start: s,
+        end: e,
+      });
+    },
+    [canvas]
+  );
+
+  // Track active IText character selection to show the blue OpenType / Numerator-Denominator chevron
+  useEffect(() => {
+    if (!canvas) return;
+    const onSelChanged = (ev: any) => {
+      window.requestAnimationFrame(() => refreshTextOpenTypeInfo(ev?.target));
+    };
+    const onEditEntered = (ev: any) => {
+      window.requestAnimationFrame(() => refreshTextOpenTypeInfo(ev?.target));
+    };
+    const onEditExited = () => {
+      textOpenTypeTargetRef.current = null;
+      setTextOpenTypeInfo(null);
+      setShowTextOpenTypeMenu(false);
+    };
+    const onTextChanged = (ev: any) => {
+      window.requestAnimationFrame(() => refreshTextOpenTypeInfo(ev?.target));
+    };
+    const onViewportChange = () => {
+      if (textOpenTypeTargetRef.current && (textOpenTypeTargetRef.current as any).isEditing) {
+        refreshTextOpenTypeInfo(textOpenTypeTargetRef.current);
+      }
+    };
+    const onSelCleared = () => {
+      textOpenTypeTargetRef.current = null;
+      setTextOpenTypeInfo(null);
+      setShowTextOpenTypeMenu(false);
+    };
+
+    canvas.on('text:selection:changed', onSelChanged);
+    canvas.on('text:editing:entered', onEditEntered);
+    canvas.on('text:editing:exited', onEditExited);
+    canvas.on('text:changed', onTextChanged);
+    canvas.on('selection:cleared', onSelCleared);
+    canvas.on('mouse:wheel', onViewportChange);
+    canvas.on('mouse:up', onSelChanged);
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('scroll', onViewportChange, true);
+
+    return () => {
+      canvas.off('text:selection:changed', onSelChanged);
+      canvas.off('text:editing:entered', onEditEntered);
+      canvas.off('text:editing:exited', onEditExited);
+      canvas.off('text:changed', onTextChanged);
+      canvas.off('selection:cleared', onSelCleared);
+      canvas.off('mouse:wheel', onViewportChange);
+      canvas.off('mouse:up', onSelChanged);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
+    };
+  }, [canvas, refreshTextOpenTypeInfo]);
+
+  useEffect(() => {
+    if (textOpenTypeTargetRef.current && (textOpenTypeTargetRef.current as any).isEditing) {
+      refreshTextOpenTypeInfo(textOpenTypeTargetRef.current);
+    }
+  }, [zoomLevel, refreshTextOpenTypeInfo]);
+
+  const handleApplyTextScriptAction = useCallback(
+    (action: TextScriptAction) => {
+      if (!canvas) return;
+      if (action === 'original') {
+        setShowTextOpenTypeMenu(false);
+        return;
+      }
+      const activeObj = (textOpenTypeTargetRef.current || canvas.getActiveObject()) as any;
+      if (!activeObj || (activeObj.type !== 'i-text' && activeObj.type !== 'textbox' && activeObj.type !== 'text')) {
+        return;
+      }
+      const tObj = activeObj as fabric.IText | fabric.Textbox;
+      const isEditing = Boolean((tObj as any).isEditing);
+      const hasRange =
+        isEditing &&
+        typeof tObj.selectionStart === 'number' &&
+        typeof tObj.selectionEnd === 'number' &&
+        tObj.selectionEnd > tObj.selectionStart;
+
+      const s = hasRange ? tObj.selectionStart : undefined;
+      const e = hasRange ? tObj.selectionEnd : undefined;
+      const changed = applyTextScriptAction(tObj, action, s, e);
+      if (changed) {
+        socketService.sendCanvasUpdate(canvas.toJSON(), 'modify');
+        const labelMap: Record<TextScriptAction, string> = {
+          original: 'Original',
+          numerator: 'Numerator (Superscript)',
+          denominator: 'Denominator (Subscript)',
+          remove_numerator: 'Remove Numerator',
+          remove_denominator: 'Remove Denominator',
+          remove_all: 'Remove Formatting',
+        };
+        pushHistory(labelMap[action]);
+        showToast(`Applied: ${labelMap[action]}`);
+      }
+      setShowTextOpenTypeMenu(false);
+      if (hasRange) {
+        window.requestAnimationFrame(() => refreshTextOpenTypeInfo(tObj));
+      }
+    },
+    [canvas, pushHistory, showToast, refreshTextOpenTypeInfo]
+  );
+
   const handleToggleTextStyle = useCallback(
     (styleKind: 'bold' | 'italic' | 'underline' | 'linethrough') => {
       if (!canvas) return;
@@ -4536,7 +4741,7 @@ export default function App() {
         return;
       }
 
-      if (showSettingsModal) {
+      if (showSettingsModal || showUserGuideModal) {
         return;
       }
 
@@ -5827,6 +6032,7 @@ export default function App() {
     curveEditState.selectedNodeCount,
     fullScreenPreviewUrl,
     showSettingsModal,
+    showUserGuideModal,
     showFountainFillModal,
     showOutlineColorModal,
     powerClipPicking,
@@ -6604,17 +6810,69 @@ export default function App() {
   );
 
   const handleUpdateEnvelope = useCallback(
-    (
-      patch: {
-        presetId?: string;
-        mode?: EnvelopeMode;
-        mirrorOpposite?: boolean;
-        reset?: boolean;
-        remove?: boolean;
-      },
-      commit: boolean = true
-    ) => {
-      if (patch.mirrorOpposite !== undefined && !patch.presetId && !patch.mode && !patch.reset && !patch.remove) {
+    (patch: EnvelopeActionPatch, commit: boolean = true) => {
+      if (patch.copy) {
+        const cfg = (selectedObject as any)?.envelopeConfig;
+        if (!cfg?.cage) {
+          showToast('Select an enveloped object to copy');
+          return;
+        }
+        const cage = cfg.cage;
+        const xs = [cage.tl.x, cage.tr.x, cage.br.x, cage.bl.x, cage.tm.x, cage.bm.x, cage.lm.x, cage.rm.x];
+        const ys = [cage.tl.y, cage.tr.y, cage.br.y, cage.bl.y, cage.tm.y, cage.bm.y, cage.lm.y, cage.rm.y];
+        const minX = Math.min(...xs);
+        const minY = Math.min(...ys);
+        const w = Math.max(1, Math.max(...xs) - minX);
+        const h = Math.max(1, Math.max(...ys) - minY);
+        const norm = (p: { x: number; y: number }): [number, number] => [(p.x - minX) / w, (p.y - minY) / h];
+        copiedEnvelopeRef.current = {
+          mode: cfg.mode || DEFAULT_ENVELOPE_MODE,
+          normCage: {
+            tl: norm(cage.tl), tm: norm(cage.tm), tr: norm(cage.tr), rm: norm(cage.rm),
+            br: norm(cage.br), bm: norm(cage.bm), bl: norm(cage.bl), lm: norm(cage.lm),
+          },
+        };
+        setHasCopiedEnvelope(true);
+        showToast('Copied envelope properties');
+        return;
+      }
+
+      if (patch.convertToCurves) {
+        if (selectedObject) handleConvertToCurves();
+        return;
+      }
+
+      if (patch.selectionMode) {
+        showToast(`Envelope selection: ${patch.selectionMode === 'freehand' ? 'Freehand' : 'Rectangular'}`);
+        return;
+      }
+
+      if (patch.mappingMode) {
+        showToast(`Envelope mapping: ${patch.mappingMode.charAt(0).toUpperCase() + patch.mappingMode.slice(1)}`);
+        return;
+      }
+
+      if (patch.infoAction && !patch.mode && !patch.mirrorOpposite) {
+        const msgMap: Record<string, string> = {
+          add_node: 'Drag any of the 8 cage handles to shape the envelope',
+          delete_node: 'Use Clear Envelope or Reset to remove deformations',
+          create_from: 'Select a preset from Presets... or Copy/Paste from another object',
+        };
+        if (msgMap[patch.infoAction]) showToast(msgMap[patch.infoAction]);
+        return;
+      }
+
+      if (
+        patch.mirrorOpposite !== undefined &&
+        !patch.presetId &&
+        !patch.customPreset &&
+        !patch.mode &&
+        !patch.reset &&
+        !patch.remove &&
+        !patch.addNew &&
+        !patch.paste &&
+        patch.keepLines === undefined
+      ) {
         setProperties((prev) => ({ ...prev, envelopeMirror: patch.mirrorOpposite }));
         return;
       }
@@ -6654,19 +6912,79 @@ export default function App() {
           pushHistory('Clear Envelope');
           socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
         }
+        showToast('Cleared envelope');
         return;
       }
 
-      if (patch.reset) {
+      if (patch.reset || patch.addNew) {
         result = resetEnvelopeOnTarget(canvas, target, {
           lockForEnvelopeTool: activeTool === 'envelope',
         });
         setSelectedObject(result);
         (canvas as any).fire('envelope:updated', { target: result });
         if (commit) {
-          pushHistory('Reset Envelope');
+          pushHistory(patch.addNew ? 'Add New Envelope' : 'Reset Envelope');
           socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
         }
+        if (patch.addNew) showToast('New envelope added');
+        return;
+      }
+
+      const applyNormCage = (mode: EnvelopeMode, normCage: any, label: string) => {
+        const cur = extractOrInitEnvelopeConfig(target);
+        const { minX, minY, width, height } = cur.base;
+        const denorm = (pair: [number, number]) => ({
+          x: minX + pair[0] * width,
+          y: minY + pair[1] * height,
+        });
+        const nextCage = {
+          tl: denorm(normCage.tl), tm: denorm(normCage.tm), tr: denorm(normCage.tr), rm: denorm(normCage.rm),
+          br: denorm(normCage.br), bm: denorm(normCage.bm), bl: denorm(normCage.bl), lm: denorm(normCage.lm),
+        };
+        result = applyEnvelopeCageToTarget(canvas, target, nextCage, mode, {
+          activeNode: cur.activeNode,
+          lockForEnvelopeTool: activeTool === 'envelope',
+        });
+        setProperties((prev) => ({ ...prev, envelopeMode: mode }));
+        setSelectedObject(result);
+        (canvas as any).fire('envelope:updated', { target: result });
+        if (symmetryEditingConfigRef.current) void syncSymmetryMirrors();
+        if (commit) {
+          pushHistory(label);
+          socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+        }
+      };
+
+      if (patch.paste && copiedEnvelopeRef.current) {
+        applyNormCage(copiedEnvelopeRef.current.mode, copiedEnvelopeRef.current.normCage, 'Paste Envelope');
+        showToast('Applied copied envelope');
+        return;
+      }
+
+      if (patch.customPreset) {
+        applyNormCage(patch.customPreset.mode, patch.customPreset.normCage, `Envelope: ${patch.customPreset.label}`);
+        return;
+      }
+
+      if (patch.keepLines !== undefined) {
+        const cur = extractOrInitEnvelopeConfig(target);
+        if ((target as any).envelopeConfig) {
+          (target as any).envelopeConfig.keepLines = patch.keepLines;
+        }
+        result = applyEnvelopeCageToTarget(canvas, target, cur.cage, cur.mode, {
+          activeNode: cur.activeNode,
+          lockForEnvelopeTool: activeTool === 'envelope',
+        });
+        if ((result as any).envelopeConfig) {
+          (result as any).envelopeConfig.keepLines = patch.keepLines;
+        }
+        setSelectedObject(result);
+        (canvas as any).fire('envelope:updated', { target: result });
+        if (commit) {
+          pushHistory('Envelope Keep Lines');
+          socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+        }
+        showToast(patch.keepLines ? 'Keep lines: ON' : 'Keep lines: OFF');
         return;
       }
 
@@ -6704,7 +7022,202 @@ export default function App() {
         }
       }
     },
-    [selectedObject, canvas, activeTool, pushHistory, syncSymmetryMirrors]
+    [selectedObject, canvas, activeTool, pushHistory, syncSymmetryMirrors, handleConvertToCurves, showToast]
+  );
+
+  const handleUpdateDistort = useCallback(
+    async (patch: DistortActionPatch, commit: boolean = true) => {
+      if (patch.copy) {
+        const cur = (selectedObject as any)?.distortConfig?.params || distortParams;
+        copiedDistortRef.current = { ...cur };
+        setHasCopiedDistort(true);
+        showToast('Copied distortion properties');
+        return;
+      }
+
+      if (patch.convertToCurves) {
+        if (selectedObject) {
+          handleConvertToCurves();
+        }
+        return;
+      }
+
+      if (patch.clear) {
+        if (!canvas || !selectedObject) return;
+        const restored = await clearDistortionFromObject(canvas, selectedObject);
+        if (restored) {
+          setSelectedObject(restored);
+          syncSelectedObjectProperties(restored);
+          if (commit) {
+            pushHistory('Clear Distortion');
+            socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+          }
+          showToast('Cleared distortion');
+        }
+        return;
+      }
+
+      if (patch.addNew) {
+        if (!canvas || !selectedObject) return;
+        bakeDistortionForStack(selectedObject);
+        const nextBase = { ...distortParams };
+        const stacked = applyLiveDistortion(canvas, selectedObject, nextBase);
+        setSelectedObject(stacked);
+        syncSelectedObjectProperties(stacked);
+        if (commit) {
+          pushHistory('Add New Distortion');
+          socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+        }
+        showToast('Stacked new distortion layer');
+        return;
+      }
+
+      const targetParamsBase =
+        patch.paste && copiedDistortRef.current
+          ? { ...copiedDistortRef.current }
+          : (selectedObject as any)?.distortConfig?.params || distortParams;
+
+      const mergedParams: DistortParams = {
+        ...targetParamsBase,
+        ...(patch.params || {}),
+        ...(patch.center ? { originOffsetX: 0, originOffsetY: 0 } : {}),
+      };
+      setDistortParams(mergedParams);
+
+      if (!canvas || !selectedObject) return;
+      if ((selectedObject as any).isGuideline || (selectedObject as any).isDimension || selectedObject.type === 'activeselection') {
+        return;
+      }
+
+      const updated = applyLiveDistortion(canvas, selectedObject, mergedParams);
+      setSelectedObject(updated);
+      syncSelectedObjectProperties(updated);
+      if (commit) {
+        pushHistory(`Distort (${mergedParams.mode})`);
+        socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+      }
+      if (patch.paste) showToast('Applied copied distortion');
+      if (patch.center) showToast('Centered distortion');
+    },
+    [canvas, selectedObject, distortParams, pushHistory, syncSelectedObjectProperties, handleConvertToCurves, showToast]
+  );
+
+  const handleUpdateTransparency = useCallback(
+    (patch: TransparencyActionPatch, commit: boolean = true) => {
+      const target =
+        selectedObject && !(selectedObject as any).isGuideline && !(selectedObject as any).isDimension
+          ? selectedObject
+          : null;
+      const curParams = extractTransparencyParams(target, transparencyParams);
+
+      if (patch.copy) {
+        copiedTransparencyRef.current = { ...curParams };
+        setHasCopiedTransparency(true);
+        showToast('Copied transparency properties');
+        return;
+      }
+
+      if (patch.clear) {
+        const cleared: TransparencyParams = {
+          ...curParams,
+          type: 'none',
+          startTransparency: 0,
+          endTransparency: 0,
+          presetId: undefined,
+          editing: false,
+        };
+        setTransparencyParams(cleared);
+        if (target && canvas) {
+          clearTransparencyFromObject(canvas, target);
+          syncSelectedObjectProperties(target);
+          if (commit) {
+            pushHistory('Clear Transparency');
+            socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+          }
+        }
+        showToast('Cleared transparency');
+        return;
+      }
+
+      if (patch.toggleEdit) {
+        const nextEditing = !curParams.editing;
+        const nextParams: TransparencyParams = { ...curParams, editing: nextEditing };
+        setTransparencyParams(nextParams);
+        if (target && (target as any).transparencyConfig) {
+          (target as any).transparencyConfig.params = { ...nextParams };
+        }
+        showToast(nextEditing ? 'Transparency edit mode active' : 'Exited transparency edit mode');
+        return;
+      }
+
+      if (patch.addQuick) {
+        const nextPct = curParams.type === 'none' ? 35 : Math.min(100, Math.round(curParams.startTransparency + 15) % 105);
+        const nextParams: TransparencyParams = {
+          ...curParams,
+          type: nextPct === 0 ? 'none' : curParams.type === 'none' ? 'uniform' : curParams.type,
+          startTransparency: nextPct,
+        };
+        setTransparencyParams(nextParams);
+        if (target && canvas) {
+          applyTransparencyToObject(canvas, target, nextParams);
+          syncSelectedObjectProperties(target);
+          if (commit) {
+            pushHistory('Transparency Step');
+            socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+          }
+        }
+        return;
+      }
+
+      const base =
+        patch.paste && copiedTransparencyRef.current
+          ? { ...copiedTransparencyRef.current }
+          : { ...curParams };
+
+      const merged: TransparencyParams = {
+        ...base,
+        ...(patch.params || {}),
+      };
+
+      // If user selects a preset or changes mergeMode while type was 'none', activate it automatically
+      if (merged.type === 'none' && (patch.preset || (patch.params?.mergeMode && patch.params.mergeMode !== 'Normal'))) {
+        merged.type = patch.preset?.params?.type || 'uniform';
+        if (merged.startTransparency === 0 && merged.type === 'uniform') {
+          merged.startTransparency = 35;
+        }
+      }
+
+      setTransparencyParams(merged);
+      if (!target || !canvas) return;
+
+      applyTransparencyToObject(canvas, target, merged);
+      syncSelectedObjectProperties(target);
+      if (commit) {
+        pushHistory(`Transparency (${merged.type})`);
+        socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+      }
+      if (patch.paste) showToast('Applied copied transparency');
+      if (patch.preset) showToast(`Applied ${patch.preset.name}`);
+    },
+    [canvas, selectedObject, transparencyParams, pushHistory, syncSelectedObjectProperties, showToast]
+  );
+
+  const handleUpdateInteractiveFill = useCallback(
+    (nextCfg: InteractiveFillConfig, commit: boolean = true) => {
+      setInteractiveFillConfig(nextCfg);
+      const target =
+        selectedObject && !(selectedObject as any).isGuideline && !(selectedObject as any).isDimension
+          ? selectedObject
+          : null;
+      if (!target || !canvas) return;
+      applyInteractiveFillToTarget(canvas, target, nextCfg);
+      syncSelectedObjectProperties(target);
+      if (commit) {
+        pushHistory(`Interactive Fill (${nextCfg.mode})`);
+        socketService.sendCanvasUpdate(canvas.toObject(SERIALIZE_PROPERTIES as any), 'modify');
+      }
+    },
+    [canvas, selectedObject, pushHistory, syncSelectedObjectProperties]
   );
 
   const handleUpdateBlockShadow = useCallback(
@@ -10928,6 +11441,10 @@ export default function App() {
         theme={theme}
         activeTool={activeTool}
         onOpenSettings={() => openSettings('appearance')}
+        onOpenUserGuide={openUserGuide}
+        onOpenShortcutSettings={() => openSettings('shortcuts')}
+        onTextScriptAction={handleApplyTextScriptAction}
+        activeTextScriptMode={textOpenTypeInfo?.mode || 'normal'}
         onToggleTheme={() => handleThemeChange(theme === 'dark' ? 'light' : 'dark')}
         onUndo={handleUndo}
         onRedo={handleRedo}
@@ -11239,8 +11756,17 @@ export default function App() {
         onUpdateContour={handleUpdateContour}
         onUpdateBlend={handleUpdateBlend}
         onUpdateExtrude={handleUpdateExtrude}
+        hasCopiedEnvelope={hasCopiedEnvelope}
         onUpdateEnvelope={handleUpdateEnvelope}
         onUpdateBlockShadow={handleUpdateBlockShadow}
+        distortParams={distortParams}
+        hasCopiedDistort={hasCopiedDistort}
+        onUpdateDistort={handleUpdateDistort}
+        transparencyParams={transparencyParams}
+        hasCopiedTransparency={hasCopiedTransparency}
+        onUpdateTransparency={handleUpdateTransparency}
+        interactiveFillConfig={interactiveFillConfig}
+        onUpdateInteractiveFill={handleUpdateInteractiveFill}
       />
 
       {/* Floating Print Merge Dialog (Matches Reference Tool Window, Zero Blur) */}
@@ -11286,6 +11812,8 @@ export default function App() {
           objectOrigin={objectOrigin}
           onSampleColors={handleSampleColors}
           onSelectionChange={setSelectedObject}
+          interactiveFillConfig={interactiveFillConfig}
+          onInteractiveFillChange={setInteractiveFillConfig}
           zoomLevel={zoomLevel}
           onZoomChange={setZoomLevel}
           showGrid={showGrid}
@@ -11904,7 +12432,7 @@ export default function App() {
                               </text>
                             </svg>
                             <img
-                              src="/assets/aistudio/file_icon_4603f4b9.png"
+                              src="./assets/aistudio/file_icon_4603f4b9.png"
                               alt=""
                               className="w-5 h-5 object-contain absolute left-1/2 top-[44%] -translate-x-1/2 -translate-y-1/2 pointer-events-none"
                               draggable={false}
@@ -12004,7 +12532,7 @@ export default function App() {
                         }`}
                       >
                         <img
-                          src="/assets/aistudio/file_icon_4603f4b9.png"
+                          src="./assets/aistudio/file_icon_4603f4b9.png"
                           alt=""
                           className="w-4 h-4 object-contain shrink-0"
                           draggable={false}
@@ -12078,6 +12606,7 @@ export default function App() {
           onCloseDocker={closeDockerById}
           onResetDockers={resetDockers}
           onOpenAiSettings={() => openSettings('ai')}
+          onOpenUserGuide={() => openUserGuide('getting_started')}
           findReplaceState={{
             tab: findReplaceTab,
             onChangeTab: setFindReplaceTab,
@@ -12519,6 +13048,26 @@ export default function App() {
         onUpdateUserName={handleUpdateUserName}
         customShortcuts={customShortcuts}
         onShortcutsChange={setCustomShortcuts}
+      />
+
+      {/* NuraDraw Complete User Guide Modal */}
+      <NuraUserGuideModal
+        isOpen={showUserGuideModal}
+        onClose={() => setShowUserGuideModal(false)}
+        initialSection={userGuideSection}
+        theme={theme}
+        customShortcuts={customShortcuts}
+        onOpenShortcutSettings={() => openSettings('shortcuts')}
+      />
+
+      {/* Interactive Text Character Feature Popup (Numerator / Denominator / Remove) */}
+      <TextOpenTypePopup
+        info={textOpenTypeInfo}
+        isOpen={showTextOpenTypeMenu}
+        onToggleOpen={() => setShowTextOpenTypeMenu((v) => !v)}
+        onClose={() => setShowTextOpenTypeMenu(false)}
+        onApplyAction={handleApplyTextScriptAction}
+        theme={theme}
       />
 
       {/* NuraDraw Page Setup Modal */}

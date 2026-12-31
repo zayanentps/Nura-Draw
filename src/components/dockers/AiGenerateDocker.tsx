@@ -10,6 +10,7 @@ import {
   getSavedUserApiKey,
   hasSavedUserApiKey,
 } from '../../utils/localAiKey';
+import { isFileOrigin } from '../../utils/desktopBridge';
 
 interface AiGenerateDockerProps {
   canvas: fabric.Canvas | null;
@@ -56,6 +57,11 @@ export const AiGenerateDocker: React.FC<AiGenerateDockerProps> = ({
         // Call Gemini directly from the browser using the user's saved key (never sent to /api/*).
         svgMarkup = await generateVectorDirectFromClient(prompt.trim(), style, userApiKey);
       } else {
+        if (isFileOrigin()) {
+          throw new Error(
+            'Desktop mode requires your personal Gemini API key. Add it in Settings > AI & API Key.'
+          );
+        }
         const response = await fetch('/api/ai/generate-vector', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

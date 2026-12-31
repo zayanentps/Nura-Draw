@@ -1,5 +1,6 @@
 import * as fabric from 'fabric';
 import { disableObjectCaching, ensureObjectId } from './canvasHelpers';
+import { applyVectorZigZag, isPureVectorWarpTarget } from './vectorEffectWarp';
 
 export type ZigZagType = 'pond_ripples' | 'out_from_center' | 'around_center';
 export type ZigZagOptimize = 'speed' | 'quality';
@@ -267,9 +268,9 @@ async function getSourceCanvasForTarget(
   if (!sourceDataUrl) {
     sourceDataUrl = target.toDataURL({
       format: 'png',
-      multiplier: 1,
+      multiplier: 2,
       withoutShadow: true,
-      enableRetinaScaling: false,
+      enableRetinaScaling: true,
     });
   }
 
@@ -294,6 +295,9 @@ export async function applyZigZagParamsToTarget(
   rawParams: Partial<ZigZagParams>
 ): Promise<fabric.FabricObject> {
   const params = sanitizeZigZagParams(rawParams);
+  if (isPureVectorWarpTarget(target)) {
+    return applyVectorZigZag(canvas, target, params);
+  }
   const existingFlight = inFlightConversion.get(target);
   if (existingFlight) {
     const resolved = await existingFlight;

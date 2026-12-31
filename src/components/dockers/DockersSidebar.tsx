@@ -200,6 +200,7 @@ interface DockersSidebarProps {
   onResetDockers?: () => void;
   onRefresh?: () => void;
   onOpenAiSettings?: () => void;
+  onOpenUserGuide?: () => void;
   activeTool?: any;
   activeEffectDialog?: EffectDialogState;
   onCloseEffectDialog?: () => void;
@@ -374,6 +375,7 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
   onResetDockers,
   onRefresh,
   onOpenAiSettings,
+  onOpenUserGuide,
   activeTool = 'pick',
   activeEffectDialog = null,
   onCloseEffectDialog,
@@ -578,6 +580,7 @@ export const DockersSidebar: React.FC<DockersSidebarProps> = ({
               <HintsDocker
                 theme={theme}
                 activeTool={activeTool}
+                onOpenUserGuide={onOpenUserGuide}
               />
             )}
 

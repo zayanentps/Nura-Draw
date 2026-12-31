@@ -1,5 +1,6 @@
 import * as fabric from 'fabric';
 import { disableObjectCaching, ensureObjectId } from './canvasHelpers';
+import { applyVectorPinchPunch, isPureVectorWarpTarget } from './vectorEffectWarp';
 
 export interface PinchPunchParams {
   enabled: boolean;
@@ -199,9 +200,9 @@ async function getSourceCanvasForTarget(
   if (!sourceDataUrl) {
     sourceDataUrl = target.toDataURL({
       format: 'png',
-      multiplier: 1,
+      multiplier: 2,
       withoutShadow: true,
-      enableRetinaScaling: false,
+      enableRetinaScaling: true,
     });
   }
 
@@ -226,6 +227,9 @@ export async function applyPinchPunchParamsToTarget(
   rawParams: Partial<PinchPunchParams>
 ): Promise<fabric.FabricObject> {
   const params = sanitizePinchPunchParams(rawParams);
+  if (isPureVectorWarpTarget(target)) {
+    return applyVectorPinchPunch(canvas, target, params);
+  }
   const existingFlight = inFlightConversion.get(target);
   if (existingFlight) {
     const resolved = await existingFlight;

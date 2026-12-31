@@ -1,5 +1,6 @@
 import * as fabric from 'fabric';
 import { disableObjectCaching, ensureObjectId } from './canvasHelpers';
+import { applyVectorRotate3D, isPureVectorWarpTarget } from './vectorEffectWarp';
 
 export interface Rotate3DParams {
   enabled: boolean;
@@ -449,9 +450,9 @@ async function getSourceCanvasForTarget(
   if (!sourceDataUrl) {
     sourceDataUrl = target.toDataURL({
       format: 'png',
-      multiplier: 1,
+      multiplier: 2,
       withoutShadow: true,
-      enableRetinaScaling: false,
+      enableRetinaScaling: true,
     });
   }
 
@@ -476,6 +477,9 @@ export async function applyRotate3DParamsToTarget(
   rawParams: Partial<Rotate3DParams>
 ): Promise<fabric.FabricObject> {
   const params = sanitizeRotate3DParams(rawParams);
+  if (isPureVectorWarpTarget(target)) {
+    return applyVectorRotate3D(canvas, target, params);
+  }
   const existingFlight = inFlightConversion.get(target);
   if (existingFlight) {
     const resolved = await existingFlight;
